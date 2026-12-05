@@ -1,53 +1,42 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>L12：大语言模型评估体系、基准与污染治理 | Stanford CS336 (Spring 2026) 完整讲义版</title>
+  <title>L12：大语言模型评估体系、基准与污染治理 · 完整讲义版 · CS336 Spring 2026</title>
   <meta name="description" content="ARC-AGI / Arena / Cybench、数据污染检验与能力-成本前沿" />
   <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('cs336-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-full">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="../index.html">
-        <span class="brand-badge">讲义版</span>
-        <span class="brand-title">CS336 · Spring 2026</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
     </div>
-    <div class="topbar-right">
-      <div class="version-switch" role="group" aria-label="版本切换">
-        <a class="version-pill" href="../guide/evaluation/" title="结构化卡片 + 推导展开 + 交互实验">交互精学版</a>
-        <a class="version-pill active" href="./" title="完整讲义、代码与作业覆盖">完整讲义版</a>
-      </div>
-      <a class="topbar-link" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/evaluation/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与基础</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与基础</div>
 <a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>2026 课程总览与日程</span></a>
 <a class="nav-link" href="../basics-tokenization-accounting/"><span class="nav-part">P1</span><span>分词与资源核算 (L1–2)</span></a>
 <a class="nav-link" href="../architectures-moe/"><span class="nav-part">P2</span><span>现代架构与 MoE (L3–4)</span></a>
@@ -62,19 +51,19 @@
 <div class="sidebar-group-title">对齐、多模态与作业</div>
 <a class="nav-link" href="../post-training-rlvr/"><span class="nav-part">P9</span><span>后训练与 RLVR (L15–16)</span></a>
 <a class="nav-link" href="../multimodality/"><span class="nav-part">P10</span><span>多模态基础模型 (L17)</span></a>
-<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 7</span>
-            <span class="edition-tag tag-full">完整讲义版 · 17 讲与 5 大作业全覆盖</span>
-          </div>
-          <h1>L12：大语言模型评估体系、基准与污染治理</h1>
-          <p class="chapter-subtitle">ARC-AGI / Arena / Cybench、数据污染检验与能力-成本前沿</p>
-        </header>
-        <div class="chapter-body"><p>在前面章节中，我们已经系统讨论了构建大语言模型所需的架构设计、训练机制、并行系统、缩放定律与推理优化。但在进入下一阶段——<strong>预训练数据工程（Data Engineering）</strong>——之前，必须先回答一个更根本的问题：<strong>给定一个训练好的语言模型，我们如何定义并度量它究竟有多“好”？</strong></p>
+<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 7 · 完整讲义版</div>
+        <h1 class="chapter-title">L12：大语言模型评估体系、基准与污染治理</h1>
+        <p class="chapter-subtitle">ARC-AGI / Arena / Cybench、数据污染检验与能力-成本前沿</p>
+        <div class="chapter-meta">
+          <span>原课程：<a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336 Spring 2026 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/evaluation/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>在前面章节中，我们已经系统讨论了构建大语言模型所需的架构设计、训练机制、并行系统、缩放定律与推理优化。但在进入下一阶段——<strong>预训练数据工程（Data Engineering）</strong>——之前，必须先回答一个更根本的问题：<strong>给定一个训练好的语言模型，我们如何定义并度量它究竟有多“好”？</strong></p>
 <p>数据直接塑造模型行为（代码能力、多语言能力、专业领域推理等），而评估（Evaluation）则定义了我们期望的行为目标与反馈闭环。本讲基于 Stanford CS336 (Spring 2026) Lecture 12（Percy Liang），全面拆解大语言模型评估的理论框架、核心基准谱系（从困惑度、考试基准、开放对话到智能体与纯推理）、安全与生态效度，以及数据污染检测与评估治理。</p>
 <hr>
 <h2 id="1-评估框架什么是好模型">1. 评估框架：什么是“好”模型？</h2>
@@ -481,20 +470,16 @@
 <li><strong>三大设计支柱</strong>：优秀的评估体系必须在<strong>难度（Difficulty，抗饱和）</strong>、<strong>真实性（Realism，高生态效度）</strong>与<strong>效度（Validity，防污染、去偏与高质量审计）</strong>之间取得平衡。</li>
 </ol>
 </div>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <a class="pager-card pager-prev" href="../inference/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 6：LLM 推理系统 (L10)</span></a>
-    <a class="pager-card pager-next" href="../data-engineering/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 8：预训练数据工程 (L13–14)</span></a>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336: Language Modeling from Scratch (Spring 2026)</a> 整理编写（Percy Liang &amp; Tatsunori Hashimoto）。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../inference/"><span class="pager-dir">← 上一章 (Part 6)</span><span class="pager-title">LLM 推理系统 (L10)</span></a>
+        <a class="pager-card next" href="../data-engineering/"><span class="pager-dir">下一章 (Part 8) →</span><span class="pager-title">预训练数据工程 (L13–14)</span></a>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-评估框架什么是好模型">1. 评估框架：什么是“好”模型？</a></li><li class="toc-h3"><a href="#11-综合能力基准榜单">1.1 综合能力基准榜单</a></li><li class="toc-h3"><a href="#12-能力-成本帕累托前沿capability-vs-cost-pareto-frontier">1.2 能力-成本帕累托前沿（Capability-vs-Cost Pareto Frontier）</a></li><li class="toc-h3"><a href="#13-人类主观偏好与真实市场采用">1.3 人类主观偏好与真实市场采用</a></li><li class="toc-h2"><a href="#2-基座模型评估困惑度perplexity与每字节比特数bpb">2. 基座模型评估：困惑度（Perplexity）与每字节比特数（BPB）</a></li><li class="toc-h3"><a href="#21-从分布内评估到-gpt-2-的零样本分布外评估">2.1 从分布内评估到 GPT-2 的零样本分布外评估</a></li><li class="toc-h3"><a href="#22-为什么跨词表比较必须使用-bits-per-byte-bpb">2.2 为什么跨词表比较必须使用 Bits-Per-Byte (BPB)？</a></li><li class="toc-h3"><a href="#23-困惑度的理论极限局限与风险">2.3 困惑度的理论极限、局限与风险</a></li><li class="toc-h2"><a href="#3-知识推理与代码考试基准">3. 知识、推理与代码考试基准</a></li><li class="toc-h3"><a href="#31-知识与综合学科基准的演进与抗饱和">3.1 知识与综合学科基准的演进与抗饱和</a></li><li class="toc-h3"><a href="#32-数学推理与代码生成基准passk">3.2 数学推理与代码生成基准（Pass@k）</a></li><li class="toc-h2"><a href="#4-开放式对话与人类偏好评估">4. 开放式对话与人类偏好评估</a></li><li class="toc-h3"><a href="#41-chatbot-arena现-arena-ai与-bradley-terry-elo-评分">4.1 Chatbot Arena（现 Arena AI）与 Bradley-Terry / Elo 评分</a></li><li class="toc-h3"><a href="#42-llm-as-a-judgealpacaeval-20-与-wildbench">4.2 LLM-as-a-Judge：AlpacaEval 2.0 与 WildBench</a></li><li class="toc-h2"><a href="#5-智能体评估agentic-benchmarks从说什么到做什么">5. 智能体评估（Agentic Benchmarks）：从“说什么”到“做什么”</a></li><li class="toc-h3"><a href="#51-四大代表性智能体基准">5.1 四大代表性智能体基准</a></li><li class="toc-h3"><a href="#52-现代智能体脚手架deep-agents-agents-20的核心要素">5.2 现代智能体脚手架（Deep Agents / Agents 2.0）的核心要素</a></li><li class="toc-h2"><a href="#6-纯推理基准pure-reasoning-benchmarks剥离知识与推理">6. 纯推理基准（Pure Reasoning Benchmarks）：剥离知识与推理</a></li><li class="toc-h3"><a href="#61-arc-agi-1-与-arc-agi-2预训练停滞与推理模型拐点">6.1 ARC-AGI-1 与 ARC-AGI-2：预训练停滞与推理模型拐点</a></li><li class="toc-h3"><a href="#62-arc-agi-32026-年-3-月未知交互式环境的残酷试金石">6.2 ARC-AGI-3（2026 年 3 月）：未知交互式环境的残酷试金石</a></li><li class="toc-h2"><a href="#7-安全性真实性与生态效度safety-amp-ecological-validity">7. 安全性、真实性与生态效度（Safety &amp;amp; Ecological Validity）</a></li><li class="toc-h3"><a href="#71-安全基准对抗越狱与双重用途困境">7.1 安全基准、对抗越狱与双重用途困境</a></li><li class="toc-h3"><a href="#72-生态效度与真实世界工作流评测">7.2 生态效度与真实世界工作流评测</a></li><li class="toc-h2"><a href="#8-评估效度威胁与数据污染治理">8. 评估效度威胁与数据污染治理</a></li><li class="toc-h3"><a href="#81-应对训练-测试污染的四条路线">8.1 应对训练-测试污染的四条路线</a></li><li class="toc-h3"><a href="#82-数据集与智能体评测质量审计">8.2 数据集与智能体评测质量审计</a></li><li class="toc-h2"><a href="#9-评估方法论总结界定游戏规则">9. 评估方法论总结：界定“游戏规则”</a></li><li class="toc-h3"><a href="#91-评估方法-vs-评估模型系统">9.1 评估“方法” vs. 评估“模型/系统”</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>
   
 </body>

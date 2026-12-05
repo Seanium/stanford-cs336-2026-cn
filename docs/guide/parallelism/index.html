@@ -1,53 +1,42 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>L7–L8：集合通信与分布式并行训练（DDP/ZeRO/TP/PP） | Stanford CS336 (Spring 2026) 交互精学版</title>
+  <title>L7–L8：集合通信与分布式并行训练（DDP/ZeRO/TP/PP） · 交互精学版 · CS336 Spring 2026</title>
   <meta name="description" content="AllReduce/ReduceScatter、ZeRO 1–3/FSDP、张量/流水线与多维并行" />
   <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('cs336-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-guide">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="../index.html">
-        <span class="brand-badge">精学版</span>
-        <span class="brand-title">CS336 · Spring 2026</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>交互精学版</span></a>
     </div>
-    <div class="topbar-right">
-      <div class="version-switch" role="group" aria-label="版本切换">
-        <a class="version-pill active" href="./" title="结构化卡片 + 推导展开 + 交互实验">交互精学版</a>
-        <a class="version-pill" href="../../parallelism/" title="完整讲义、代码与作业覆盖">完整讲义版</a>
-      </div>
-      <a class="topbar-link" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../parallelism/" class="">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与基础</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与基础</div>
 <a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>2026 课程总览与日程</span></a>
 <a class="nav-link" href="../basics-tokenization-accounting/"><span class="nav-part">P1</span><span>分词与资源核算 (L1–2)</span></a>
 <a class="nav-link" href="../architectures-moe/"><span class="nav-part">P2</span><span>现代架构与 MoE (L3–4)</span></a>
@@ -62,19 +51,19 @@
 <div class="sidebar-group-title">对齐、多模态与作业</div>
 <a class="nav-link" href="../post-training-rlvr/"><span class="nav-part">P9</span><span>后训练与 RLVR (L15–16)</span></a>
 <a class="nav-link" href="../multimodality/"><span class="nav-part">P10</span><span>多模态基础模型 (L17)</span></a>
-<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 4</span>
-            <span class="edition-tag tag-guide">交互精学版 · 概念拆解 + 推导 + 实验</span>
-          </div>
-          <h1>L7–L8：集合通信与分布式并行训练（DDP/ZeRO/TP/PP）</h1>
-          <p class="chapter-subtitle">AllReduce/ReduceScatter、ZeRO 1–3/FSDP、张量/流水线与多维并行</p>
-        </header>
-        <div class="chapter-body"><p>当单张 GPU 的算力与 HBM 容量撞上千亿参数模型的双墙时，分布式并行训练成为唯一出路。本精学版将 Lecture 7（集合通信与分布式原语实战）与 Lecture 8（多维并行系统理论与前沿集群拓扑）拆解为 <strong>5 个递进模块</strong>：先建立硬件带宽层级与集合通信代数，再通过公式推导与交互实验吃透 DDP/ZeRO/FSDP、TP/SP、PP 与 EP/CP，最终掌握为真实 GPU 集群设计 3D/4D/5D 并行拓扑的量化方法。</p>
+<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 4 · 交互精学版</div>
+        <h1 class="chapter-title">L7–L8：集合通信与分布式并行训练（DDP/ZeRO/TP/PP）</h1>
+        <p class="chapter-subtitle">AllReduce/ReduceScatter、ZeRO 1–3/FSDP、张量/流水线与多维并行</p>
+        <div class="chapter-meta">
+          <span>原课程：<a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336 Spring 2026 ↗</a></span>
+          <span>·</span>
+          <a href="../../parallelism/">切换至完整讲义版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>当单张 GPU 的算力与 HBM 容量撞上千亿参数模型的双墙时，分布式并行训练成为唯一出路。本精学版将 Lecture 7（集合通信与分布式原语实战）与 Lecture 8（多维并行系统理论与前沿集群拓扑）拆解为 <strong>5 个递进模块</strong>：先建立硬件带宽层级与集合通信代数，再通过公式推导与交互实验吃透 DDP/ZeRO/FSDP、TP/SP、PP 与 EP/CP，最终掌握为真实 GPU 集群设计 3D/4D/5D 并行拓扑的量化方法。</p>
 <div class="guide-hero-grid">
   <div class="guide-card accent-blue">
     <div class="guide-card-title">1. 硬件层级与集合通信</div>
@@ -533,20 +522,16 @@ f_{\text{bubble}} = \frac{P - 1}{M + P - 1} = \frac{4 - 1}{256 + 4 - 1} = \frac{
 \]
 气泡几乎可以忽略不计，同时 TP 严格锁在机内 NVLink、PP 仅在 4 节点间做 P2P 通信、DP=2 在 256 微批次梯度累积后仅同步一次梯度，是一个高度均衡的高 MFU 3D 并行方案。</p>
 </div></details>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <a class="pager-card pager-prev" href="../gpus-kernels-triton/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 3：GPU/TPU 与 Triton (L5–6)</span></a>
-    <a class="pager-card pager-next" href="../scaling-laws/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 5：Scaling Laws (L9 &amp; 11)</span></a>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336: Language Modeling from Scratch (Spring 2026)</a> 整理编写（Percy Liang &amp; Tatsunori Hashimoto）。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../gpus-kernels-triton/"><span class="pager-dir">← 上一章 (Part 3)</span><span class="pager-title">GPU/TPU 与 Triton (L5–6)</span></a>
+        <a class="pager-card next" href="../scaling-laws/"><span class="pager-dir">下一章 (Part 5) →</span><span class="pager-title">Scaling Laws (L9 &amp; 11)</span></a>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#模块一硬件带宽层级与集合通信的带宽下界">模块一：硬件带宽层级与集合通信的带宽下界</a></li><li class="toc-h3"><a href="#step-1-集合通信原语与-allreduce-reducescatter-allgather">Step 1 集合通信原语与 AllReduce = ReduceScatter + AllGather</a></li><li class="toc-h2"><a href="#模块二数据并行ddp与-zero-13-fsdp-显存通信推导">模块二：数据并行（DDP）与 ZeRO 1–3 / FSDP 显存通信推导</a></li><li class="toc-h3"><a href="#step-2-静态显存-16psi-账本与-ddp-zero-13-演进">Step 2 静态显存 $16\Psi$ 账本与 DDP → ZeRO 1–3 演进</a></li><li class="toc-h3"><a href="#交互实验实时对比-ddp-zero-13-单卡静态显存与通信量">交互实验：实时对比 DDP / ZeRO 1–3 单卡静态显存与通信量</a></li><li class="toc-h3"><a href="#step-3-ddp-通信隐藏从朴素同步到分桶异步重叠">Step 3 DDP 通信隐藏：从朴素同步到分桶异步重叠</a></li><li class="toc-h2"><a href="#模块三张量并行tp与序列并行sp的通信临界与激活压缩">模块三：张量并行（TP）与序列并行（SP）的通信临界与激活压缩</a></li><li class="toc-h3"><a href="#step-4-megatron-lm-列并行-行并行与计算-通信阈值推导">Step 4 Megatron-LM 列并行 + 行并行与计算-通信阈值推导</a></li><li class="toc-h3"><a href="#step-5-激活显存拆解与序列并行sp的零增量压缩">Step 5 激活显存拆解与序列并行（SP）的零增量压缩</a></li><li class="toc-h2"><a href="#模块四流水线并行pp气泡推导与-ep-cp-扩展">模块四：流水线并行（PP）气泡推导与 EP / CP 扩展</a></li><li class="toc-h3"><a href="#step-6-gpipe-1f1b-interleaved-zero-bubble-气泡公式推导">Step 6 GPipe / 1F1B / Interleaved / Zero-Bubble 气泡公式推导</a></li><li class="toc-h3"><a href="#step-7-moe-专家并行ep上下文并行cp与激活重计算">Step 7 MoE 专家并行（EP）、上下文并行（CP）与激活重计算</a></li><li class="toc-h2"><a href="#模块五3d-4d-5d-拓扑设计法则与前沿集群蓝图">模块五：3D / 4D / 5D 拓扑设计法则与前沿集群蓝图</a></li><li class="toc-h3"><a href="#真实万卡集群配置速查">真实万卡集群配置速查</a></li><li class="toc-h2"><a href="#定量自测思考题">定量自测思考题</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>
   <script src="../../assets/widgets.js"></script>
 </body>

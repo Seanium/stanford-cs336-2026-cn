@@ -1,53 +1,42 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>L5–L6：GPU/TPU 硬件微架构、Profiling 与 Triton 核函数 | Stanford CS336 (Spring 2026) 完整讲义版</title>
+  <title>L5–L6：GPU/TPU 硬件微架构、Profiling 与 Triton 核函数 · 完整讲义版 · CS336 Spring 2026</title>
   <meta name="description" content="H100/B200 与 TPU MXU、Roofline、FlashAttention 与手写 Triton" />
   <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('cs336-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-full">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="../index.html">
-        <span class="brand-badge">讲义版</span>
-        <span class="brand-title">CS336 · Spring 2026</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
     </div>
-    <div class="topbar-right">
-      <div class="version-switch" role="group" aria-label="版本切换">
-        <a class="version-pill" href="../guide/gpus-kernels-triton/" title="结构化卡片 + 推导展开 + 交互实验">交互精学版</a>
-        <a class="version-pill active" href="./" title="完整讲义、代码与作业覆盖">完整讲义版</a>
-      </div>
-      <a class="topbar-link" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/gpus-kernels-triton/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与基础</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与基础</div>
 <a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>2026 课程总览与日程</span></a>
 <a class="nav-link" href="../basics-tokenization-accounting/"><span class="nav-part">P1</span><span>分词与资源核算 (L1–2)</span></a>
 <a class="nav-link" href="../architectures-moe/"><span class="nav-part">P2</span><span>现代架构与 MoE (L3–4)</span></a>
@@ -62,19 +51,19 @@
 <div class="sidebar-group-title">对齐、多模态与作业</div>
 <a class="nav-link" href="../post-training-rlvr/"><span class="nav-part">P9</span><span>后训练与 RLVR (L15–16)</span></a>
 <a class="nav-link" href="../multimodality/"><span class="nav-part">P10</span><span>多模态基础模型 (L17)</span></a>
-<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 3</span>
-            <span class="edition-tag tag-full">完整讲义版 · 17 讲与 5 大作业全覆盖</span>
-          </div>
-          <h1>L5–L6：GPU/TPU 硬件微架构、Profiling 与 Triton 核函数</h1>
-          <p class="chapter-subtitle">H100/B200 与 TPU MXU、Roofline、FlashAttention 与手写 Triton</p>
-        </header>
-        <div class="chapter-body"><p>大语言模型的训练与推理吞吐量高度受限于底层加速器的微架构特征与存储层级。本讲义完整涵盖 Stanford CS336 (Spring 2026) 的 <strong>Lecture 5（Tatsunori Hashimoto：GPUs &amp; TPUs）</strong> 与 <strong>Lecture 6（Percy Liang：Benchmarking, Profiling &amp; Kernels in CUDA/Triton）</strong>，并结合 <strong>Assignment 2（Systems）</strong> 中的 Nsight Systems 性能剖析、<code>weighted_sum</code> 块指针（Block Pointer）核函数与 FlashAttention-2 实现模式，系统阐述从硬件执行模型、Roofline 性能分析到自定义 GPU 核函数工程落地的全链路技术。</p>
+<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 3 · 完整讲义版</div>
+        <h1 class="chapter-title">L5–L6：GPU/TPU 硬件微架构、Profiling 与 Triton 核函数</h1>
+        <p class="chapter-subtitle">H100/B200 与 TPU MXU、Roofline、FlashAttention 与手写 Triton</p>
+        <div class="chapter-meta">
+          <span>原课程：<a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336 Spring 2026 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/gpus-kernels-triton/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>大语言模型的训练与推理吞吐量高度受限于底层加速器的微架构特征与存储层级。本讲义完整涵盖 Stanford CS336 (Spring 2026) 的 <strong>Lecture 5（Tatsunori Hashimoto：GPUs &amp; TPUs）</strong> 与 <strong>Lecture 6（Percy Liang：Benchmarking, Profiling &amp; Kernels in CUDA/Triton）</strong>，并结合 <strong>Assignment 2（Systems）</strong> 中的 Nsight Systems 性能剖析、<code>weighted_sum</code> 块指针（Block Pointer）核函数与 FlashAttention-2 实现模式，系统阐述从硬件执行模型、Roofline 性能分析到自定义 GPU 核函数工程落地的全链路技术。</p>
 <hr>
 <h2 id="一计算扩展内存墙与-gputpu-硬件微架构lecture-5">一、计算扩展、内存墙与 GPU/TPU 硬件微架构（Lecture 5）</h2>
 <h3 id="11-从-dennard-缩放到并行算力扩展">1.1 从 Dennard 缩放到并行算力扩展</h3>
@@ -1001,20 +990,16 @@ gelu_ext = load_inline(
 <li><strong>现代大模型系统优化的本质是减少 HBM 数据搬运</strong>：算子融合（Fusion）、低精度量化（BF16/FP8/MXFP8）、重计算（Activation Checkpointing）与片上分块（Tiling），以及三者合体的 FlashAttention，均指向同一核心目标——最大化算术强度 $I = \text{FLOPs}/\text{Bytes}$。</li>
 <li><strong>先 Profiling 再优化，优先编译后手写</strong>：遵循 <code>Benchmark (CUDA Event + sync) → Profile (torch.profiler / nsys) → torch.compile → 手写 Triton / CUDA</code> 的工程阶梯，仅在编译器无法自动生成高效分块策略（如 FlashAttention、自定义融合量化核）时投入底层核函数开发。</li>
 </ol>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <a class="pager-card pager-prev" href="../architectures-moe/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 2：现代架构与 MoE (L3–4)</span></a>
-    <a class="pager-card pager-next" href="../parallelism/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 4：分布式并行训练 (L7–8)</span></a>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336: Language Modeling from Scratch (Spring 2026)</a> 整理编写（Percy Liang &amp; Tatsunori Hashimoto）。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../architectures-moe/"><span class="pager-dir">← 上一章 (Part 2)</span><span class="pager-title">现代架构与 MoE (L3–4)</span></a>
+        <a class="pager-card next" href="../parallelism/"><span class="pager-dir">下一章 (Part 4) →</span><span class="pager-title">分布式并行训练 (L7–8)</span></a>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一计算扩展内存墙与-gputpu-硬件微架构lecture-5">一、计算扩展、内存墙与 GPU/TPU 硬件微架构（Lecture 5）</a></li><li class="toc-h3"><a href="#11-从-dennard-缩放到并行算力扩展">1.1 从 Dennard 缩放到并行算力扩展</a></li><li class="toc-h3"><a href="#12-gpu-硬件解剖与多级存储层级">1.2 GPU 硬件解剖与多级存储层级</a></li><li class="toc-h3"><a href="#13-gpu-编程模型与执行模型">1.3 GPU 编程模型与执行模型</a></li><li class="toc-h3"><a href="#14-硬件与编程模型的深度交互">1.4 硬件与编程模型的深度交互</a></li><li class="toc-h3"><a href="#15-tpu-架构及与-gpu-的核心权衡">1.5 TPU 架构及与 GPU 的核心权衡</a></li><li class="toc-h2"><a href="#二内存墙roofline-模型与-gpu-性能优化六大法则">二、内存墙、Roofline 模型与 GPU 性能优化六大法则</a></li><li class="toc-h3"><a href="#21-内存墙与-roofline-模型">2.1 内存墙与 Roofline 模型</a></li><li class="toc-h3"><a href="#22-提升-gpu-性能的六大核心技术">2.2 提升 GPU 性能的六大核心技术</a></li><li class="toc-h2"><a href="#三综合实战解构-flashattention-的-io-感知算法lecture-5-part-3">三、综合实战：解构 FlashAttention 的 IO 感知算法（Lecture 5 Part 3）</a></li><li class="toc-h2"><a href="#四gpu-基准测试benchmarking与性能剖析profilinglecture-6">四、GPU 基准测试（Benchmarking）与性能剖析（Profiling）（Lecture 6）</a></li><li class="toc-h3"><a href="#41-严谨的-gpu-基准测试方法">4.1 严谨的 GPU 基准测试方法</a></li><li class="toc-h3"><a href="#42-使用-torchprofiler-与-nsight-systems-透视底层核函数">4.2 使用 torch.profiler 与 Nsight Systems 透视底层核函数</a></li><li class="toc-h3"><a href="#43-算子融合实证naivegelu-vs-builtingelu-vs-torchcompile">4.3 算子融合实证：naive_gelu vs builtin_gelu vs torch.compile</a></li><li class="toc-h2"><a href="#五编写自定义-gpu-核函数cuda-c-扩展与-triton-实战lecture-6">五、编写自定义 GPU 核函数：CUDA C++ 扩展与 Triton 实战（Lecture 6）</a></li><li class="toc-h3"><a href="#51-pytorch-内联-cuda-c-扩展loadinline">5.1 PyTorch 内联 CUDA C++ 扩展（load_inline）</a></li><li class="toc-h3"><a href="#52-triton-实战-1逐元素算子-tritongelu-与-ptx-汇编透视">5.2 Triton 实战 1：逐元素算子 triton_gelu 与 PTX 汇编透视</a></li><li class="toc-h3"><a href="#53-triton-实战-2整行可容纳的归约算子-tritonsoftmax">5.3 Triton 实战 2：整行可容纳的归约算子 triton_softmax</a></li><li class="toc-h3"><a href="#54-triton-实战-3超长行分块归约-tritonrowsum">5.4 Triton 实战 3：超长行分块归约 triton_row_sum</a></li><li class="toc-h3"><a href="#55-triton-实战-42d-块指针block-pointer与前反向-autograd-集成weightedsum">5.5 Triton 实战 4：2D 块指针（Block Pointer）与前反向 Autograd 集成（weighted_sum）</a></li><li class="toc-h3"><a href="#56-triton-实战-52d-分块矩阵乘法融合-relutritonmatmulrelu">5.6 Triton 实战 5：2D 分块矩阵乘法融合 ReLU（triton_matmul_relu）</a></li><li class="toc-h2"><a href="#六本讲核心工程总结">六、本讲核心工程总结</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>
   
 </body>

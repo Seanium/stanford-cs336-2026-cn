@@ -1,53 +1,42 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Spring 2026 五大课程作业全解（A1–A5） | Stanford CS336 (Spring 2026) 完整讲义版</title>
+  <title>Spring 2026 五大课程作业全解（A1–A5） · 完整讲义版 · CS336 Spring 2026</title>
   <meta name="description" content="Basics / Systems / Scaling / Data / Alignment &amp; Reasoning RL" />
   <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('cs336-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-full">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="../index.html">
-        <span class="brand-badge">讲义版</span>
-        <span class="brand-title">CS336 · Spring 2026</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
     </div>
-    <div class="topbar-right">
-      <div class="version-switch" role="group" aria-label="版本切换">
-        <a class="version-pill" href="../guide/assignments/" title="结构化卡片 + 推导展开 + 交互实验">交互精学版</a>
-        <a class="version-pill active" href="./" title="完整讲义、代码与作业覆盖">完整讲义版</a>
-      </div>
-      <a class="topbar-link" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/assignments/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与基础</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与基础</div>
 <a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>2026 课程总览与日程</span></a>
 <a class="nav-link" href="../basics-tokenization-accounting/"><span class="nav-part">P1</span><span>分词与资源核算 (L1–2)</span></a>
 <a class="nav-link" href="../architectures-moe/"><span class="nav-part">P2</span><span>现代架构与 MoE (L3–4)</span></a>
@@ -62,19 +51,19 @@
 <div class="sidebar-group-title">对齐、多模态与作业</div>
 <a class="nav-link" href="../post-training-rlvr/"><span class="nav-part">P9</span><span>后训练与 RLVR (L15–16)</span></a>
 <a class="nav-link" href="../multimodality/"><span class="nav-part">P10</span><span>多模态基础模型 (L17)</span></a>
-<a class="nav-link active" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 11</span>
-            <span class="edition-tag tag-full">完整讲义版 · 17 讲与 5 大作业全覆盖</span>
-          </div>
-          <h1>Spring 2026 五大课程作业全解（A1–A5）</h1>
-          <p class="chapter-subtitle">Basics / Systems / Scaling / Data / Alignment &amp; Reasoning RL</p>
-        </header>
-        <div class="chapter-body"><p>Stanford CS336 (Spring 2026) 的核心教学理念是“<strong>从零构建（From Scratch）</strong>”：五次主作业加一次可选安全与 RLHF 补充作业构成了一条完整的大语言模型全栈工程链路——从字节级 BPE 分词器与手写 Transformer 起步，经由 Triton GPU 算子与分布式并行训练（DDP / ZeRO / FSDP），再进入基于真实 B200 算力预算的 Scaling Laws 外推实验、Common Crawl 预训练数据过滤去重流水线，最终完成基于可验证奖励的推理强化学习（GRPO / Dr. GRPO / RFT / MaxRL / GSPO）与通用对话对齐（SFT / DPO / 安全红队测试）。</p>
+<a class="nav-link active" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 11 · 完整讲义版</div>
+        <h1 class="chapter-title">Spring 2026 五大课程作业全解（A1–A5）</h1>
+        <p class="chapter-subtitle">Basics / Systems / Scaling / Data / Alignment &amp; Reasoning RL</p>
+        <div class="chapter-meta">
+          <span>原课程：<a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336 Spring 2026 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/assignments/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>Stanford CS336 (Spring 2026) 的核心教学理念是“<strong>从零构建（From Scratch）</strong>”：五次主作业加一次可选安全与 RLHF 补充作业构成了一条完整的大语言模型全栈工程链路——从字节级 BPE 分词器与手写 Transformer 起步，经由 Triton GPU 算子与分布式并行训练（DDP / ZeRO / FSDP），再进入基于真实 B200 算力预算的 Scaling Laws 外推实验、Common Crawl 预训练数据过滤去重流水线，最终完成基于可验证奖励的推理强化学习（GRPO / Dr. GRPO / RFT / MaxRL / GSPO）与通用对话对齐（SFT / DPO / 安全红队测试）。</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -689,20 +678,16 @@ resp = requests.post(<span class="hljs-string">f&quot;<span class="hljs-subst">{
 <ul>
 <li><strong>双卡显存友好训练与对齐税分析</strong>：因需同时驻留策略模型 $\pi_\theta$（GPU 0）与冻结参考模型 $\pi_{\text{ref}}$（GPU 1），作业采用<strong>单样本前向 + 梯度累积至有效 BS=64</strong>，并以 <strong>RMSprop</strong> 替代 AdamW 节省一半优化器状态显存（$\beta = 0.1$，<code>lr=1e-6</code>，1 epoch，按 200 条验证集隐式奖励分类准确率保存最佳检查点）。最终对比 DPO 模型在 AlpacaEval / SimpleSafetyTests 的增益与在 MMLU / GSM8K 上是否出现<strong>对齐税（Alignment Tax）</strong>。</li>
 </ul>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <a class="pager-card pager-prev" href="../multimodality/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 10：多模态基础模型 (L17)</span></a>
-    <div></div>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336: Language Modeling from Scratch (Spring 2026)</a> 整理编写（Percy Liang &amp; Tatsunori Hashimoto）。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../multimodality/"><span class="pager-dir">← 上一章 (Part 10)</span><span class="pager-title">多模态基础模型 (L17)</span></a>
+        <div></div>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-assignment-1-basics从零构建-transformer-语言模型">1. Assignment 1 (Basics)：从零构建 Transformer 语言模型</a></li><li class="toc-h3"><a href="#11-unicode-编码与字节级-bpe-分词器">1.1 Unicode 编码与字节级 BPE 分词器</a></li><li class="toc-h3"><a href="#12-从零构建现代-pre-norm-transformer-lm">1.2 从零构建现代 Pre-Norm Transformer LM</a></li><li class="toc-h3"><a href="#13-训练栈cross-entropyadamw调度裁剪与资源核算">1.3 训练栈：Cross-Entropy、AdamW、调度、裁剪与资源核算</a></li><li class="toc-h3"><a href="#14-tinystories-openwebtext-实验与消融矩阵">1.4 TinyStories / OpenWebText 实验与消融矩阵</a></li><li class="toc-h2"><a href="#2-assignment-2-systemsgpu-性能剖析triton-核函数与分布式并行">2. Assignment 2 (Systems)：GPU 性能剖析、Triton 核函数与分布式并行</a></li><li class="toc-h3"><a href="#21-基准测试nsight-systems-与混合精度剖析">2.1 基准测试、Nsight Systems 与混合精度剖析</a></li><li class="toc-h3"><a href="#22-单卡显存优化算子融合与激活检查点spring-2026-新增核心模块">2.2 单卡显存优化：算子融合与激活检查点（Spring 2026 新增核心模块）</a></li><li class="toc-h3"><a href="#23-triton-核函数与-flashattention-2-前反向实现">2.3 Triton 核函数与 FlashAttention-2 前反向实现</a></li><li class="toc-h3"><a href="#24-分布式数据并行ddp优化器分片与-fsdp">2.4 分布式数据并行（DDP）、优化器分片与 FSDP</a></li><li class="toc-h3"><a href="#25-并行策略理论建模与-8b-长上下文排行榜">2.5 并行策略理论建模与 8B 长上下文排行榜</a></li><li class="toc-h2"><a href="#3-assignment-3-scaling缩放定律拟合与真实-b200-算力预算外推">3. Assignment 3 (Scaling)：缩放定律拟合与真实 B200 算力预算外推</a></li><li class="toc-h3"><a href="#31-chinchilla-isoflops-拟合复现">3.1 Chinchilla IsoFLOPs 拟合复现</a></li><li class="toc-h3"><a href="#32-spring-2026-真实-b200-training-api-与-12h-48h-预算挑战">3.2 Spring 2026 真实 B200 Training API 与 12h → 48h 预算挑战</a></li><li class="toc-h2"><a href="#4-assignment-4-datacommon-crawl-预训练数据工程全流水线">4. Assignment 4 (Data)：Common Crawl 预训练数据工程全流水线</a></li><li class="toc-h3"><a href="#41-原始网页清洗与多级过滤原语">4.1 原始网页清洗与多级过滤原语</a></li><li class="toc-h3"><a href="#42-两级去重精确行去重与-minhash-lsh-模糊文档去重">4.2 两级去重：精确行去重与 MinHash + LSH 模糊文档去重</a></li><li class="toc-h3"><a href="#43-端到端并行清洗分词与-430m-模型实证训练">4.3 端到端并行清洗、分词与 430M 模型实证训练</a></li><li class="toc-h2"><a href="#5-assignment-5-alignment-amp-reasoning-rl推理强化学习与安全对齐全栈">5. Assignment 5 (Alignment &amp;amp; Reasoning RL)：推理强化学习与安全对齐全栈</a></li><li class="toc-h3"><a href="#51-提示工程基线与双卡-vllm-同步架构">5.1 提示工程基线与双卡 vLLM 同步架构</a></li><li class="toc-h3"><a href="#52-on-policy-grpo-及其三大变体dr-grpo-rft-maxrl">5.2 On-Policy GRPO 及其三大变体（Dr. GRPO / RFT / MaxRL）</a></li><li class="toc-h3"><a href="#53-32-off-policy-rltoken-级裁剪gspo-与自定义估计器">5.3 32× Off-Policy RL：Token 级裁剪、GSPO 与自定义估计器</a></li><li class="toc-h3"><a href="#54-可选补充作业safety-amp-rlhf通用指令微调红队与-dpo">5.4 可选补充作业（Safety &amp;amp; RLHF）：通用指令微调、红队与 DPO</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>
   
 </body>

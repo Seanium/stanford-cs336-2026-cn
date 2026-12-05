@@ -1,53 +1,42 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>L13–L14：数据来源、过滤、去重、配比与合成数据 | Stanford CS336 (Spring 2026) 完整讲义版</title>
+  <title>L13–L14：数据来源、过滤、去重、配比与合成数据 · 完整讲义版 · CS336 Spring 2026</title>
   <meta name="description" content="DCLM / Dolmino / CommonPile、MinHash 去重、RegMix 与 OpenThoughts" />
   <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('cs336-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-full">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="../index.html">
-        <span class="brand-badge">讲义版</span>
-        <span class="brand-title">CS336 · Spring 2026</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
     </div>
-    <div class="topbar-right">
-      <div class="version-switch" role="group" aria-label="版本切换">
-        <a class="version-pill" href="../guide/data-engineering/" title="结构化卡片 + 推导展开 + 交互实验">交互精学版</a>
-        <a class="version-pill active" href="./" title="完整讲义、代码与作业覆盖">完整讲义版</a>
-      </div>
-      <a class="topbar-link" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/data-engineering/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与基础</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与基础</div>
 <a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>2026 课程总览与日程</span></a>
 <a class="nav-link" href="../basics-tokenization-accounting/"><span class="nav-part">P1</span><span>分词与资源核算 (L1–2)</span></a>
 <a class="nav-link" href="../architectures-moe/"><span class="nav-part">P2</span><span>现代架构与 MoE (L3–4)</span></a>
@@ -62,19 +51,19 @@
 <div class="sidebar-group-title">对齐、多模态与作业</div>
 <a class="nav-link" href="../post-training-rlvr/"><span class="nav-part">P9</span><span>后训练与 RLVR (L15–16)</span></a>
 <a class="nav-link" href="../multimodality/"><span class="nav-part">P10</span><span>多模态基础模型 (L17)</span></a>
-<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 8</span>
-            <span class="edition-tag tag-full">完整讲义版 · 17 讲与 5 大作业全覆盖</span>
-          </div>
-          <h1>L13–L14：数据来源、过滤、去重、配比与合成数据</h1>
-          <p class="chapter-subtitle">DCLM / Dolmino / CommonPile、MinHash 去重、RegMix 与 OpenThoughts</p>
-        </header>
-        <div class="chapter-body"><p>在前面的课程中，我们系统地讨论了“<strong>给定数据后如何训练语言模型</strong>”——包括分词、Transformer 与 MoE 架构、GPU/TPU 核函数优化、分布式并行以及 Scaling Laws。从 Lecture 13 与 Lecture 14 开始，课程焦点转向决定大语言模型（LLM）能力上限的核心变量：<strong>我们究竟应该在什么数据上训练模型？</strong></p>
+<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 8 · 完整讲义版</div>
+        <h1 class="chapter-title">L13–L14：数据来源、过滤、去重、配比与合成数据</h1>
+        <p class="chapter-subtitle">DCLM / Dolmino / CommonPile、MinHash 去重、RegMix 与 OpenThoughts</p>
+        <div class="chapter-meta">
+          <span>原课程：<a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336 Spring 2026 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/data-engineering/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>在前面的课程中，我们系统地讨论了“<strong>给定数据后如何训练语言模型</strong>”——包括分词、Transformer 与 MoE 架构、GPU/TPU 核函数优化、分布式并行以及 Scaling Laws。从 Lecture 13 与 Lecture 14 开始，课程焦点转向决定大语言模型（LLM）能力上限的核心变量：<strong>我们究竟应该在什么数据上训练模型？</strong></p>
 <p>正如 Percy Liang 在课堂上强调的，<strong>数据是大语言模型研发中最关键、也最具差异化的要素</strong>。这一判断最直接的证据来自工业界的信息披露模式：以 Llama 3 等开源权重（Open-weight）模型为例，研发团队几乎完全公开了模型架构细节甚至训练配方，却对预训练数据的具体来源与构建流程守口如瓶。</p>
 <figure class="book-figure"><img src="../assets/images/llama3-data.png" alt="Llama 3 技术报告中关于预训练数据组成的高度概括式披露" loading="lazy" /><figcaption>Llama 3 技术报告中关于预训练数据组成的高度概括式披露</figcaption></figure>
 <p>工业界对训练数据高度保密主要出于两个原因：</p>
@@ -693,20 +682,16 @@ downsampled_source_token_counts = {
 <li><strong>哈希算法让十亿级去重在线性时间内成为可能</strong>：精确去重依靠哈希分组与布隆过滤器，模糊去重依靠 MinHash + LSH 的 S 型相变曲线与并查集聚类，子串去重依靠后缀数组。</li>
 <li><strong>配比与合成数据决定前沿上限</strong>：多源配比必须通过 Epoch 上限（UniMax）或模拟重复（Simulated Epoching）规避小规模代理实验的尺度失配；而在后训练阶段，以 OpenThoughts、SWE-smith 与 SWE-Zero 为代表的合成推理与无执行代理轨迹正打开全新的数据扩展维度。</li>
 </ol>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <a class="pager-card pager-prev" href="../evaluation/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 7：模型评估体系 (L12)</span></a>
-    <a class="pager-card pager-next" href="../post-training-rlvr/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 9：后训练与 RLVR (L15–16)</span></a>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336: Language Modeling from Scratch (Spring 2026)</a> 整理编写（Percy Liang &amp; Tatsunori Hashimoto）。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../evaluation/"><span class="pager-dir">← 上一章 (Part 7)</span><span class="pager-title">模型评估体系 (L12)</span></a>
+        <a class="pager-card next" href="../post-training-rlvr/"><span class="pager-dir">下一章 (Part 9) →</span><span class="pager-title">后训练与 RLVR (L15–16)</span></a>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一大语言模型的数据生命周期与三阶段演进">一、大语言模型的数据生命周期与三阶段演进</a></li><li class="toc-h2"><a href="#二原始数据采集爬虫机制与版权法律边界lecture-13">二、原始数据采集、爬虫机制与版权法律边界（Lecture 13）</a></li><li class="toc-h3"><a href="#21-万维网采集的现实壁垒">2.1 万维网采集的现实壁垒</a></li><li class="toc-h3"><a href="#22-版权法许可协议合理使用与标志性诉讼">2.2 版权法、许可协议、合理使用与标志性诉讼</a></li><li class="toc-h2"><a href="#三核心数据源与代表性预训练数据集演进">三、核心数据源与代表性预训练数据集演进</a></li><li class="toc-h3"><a href="#31-common-crawl-与网页文本提取">3.1 Common Crawl 与网页文本提取</a></li><li class="toc-h3"><a href="#32-专业高质数据源">3.2 专业高质数据源</a></li><li class="toc-h3"><a href="#33-经典与前沿预训练数据集演进图谱20192026">3.3 经典与前沿预训练数据集演进图谱（2019–2026）</a></li><li class="toc-h2"><a href="#四数据过滤与清洗算法框架lecture-14">四、数据过滤与清洗算法框架（Lecture 14）</a></li><li class="toc-h3"><a href="#41-质量过滤的统一算法范式">4.1 质量过滤的统一算法范式</a></li><li class="toc-h3"><a href="#42-启发式规则毒性过滤与-pii-脱敏">4.2 启发式规则、毒性过滤与 PII 脱敏</a></li><li class="toc-h3"><a href="#43-过滤阈值的尺度依赖效应">4.3 过滤阈值的尺度依赖效应</a></li><li class="toc-h2"><a href="#五大规模数据去重算法lecture-14">五、大规模数据去重算法（Lecture 14）</a></li><li class="toc-h3"><a href="#51-去重设计空间与哈希函数选型">5.1 去重设计空间与哈希函数选型</a></li><li class="toc-h3"><a href="#52-精确去重mapreduce-哈希分组行级去重与布隆过滤器">5.2 精确去重：MapReduce 哈希分组、行级去重与布隆过滤器</a></li><li class="toc-h3"><a href="#53-模糊去重shingling-minhash-lsh-分带-连通分量">5.3 模糊去重：Shingling → MinHash → LSH 分带 → 连通分量</a></li><li class="toc-h3"><a href="#54-后缀数组子串去重suffix-array-substring-deduplication">5.4 后缀数组子串去重（Suffix-Array Substring Deduplication）</a></li><li class="toc-h2"><a href="#六数据配比多轮过拟合与课程退火lecture-14">六、数据配比、多轮过拟合与课程退火（Lecture 14）</a></li><li class="toc-h3"><a href="#61-基线配比策略与有限数据源过拟合陷阱">6.1 基线配比策略与“有限数据源过拟合陷阱”</a></li><li class="toc-h3"><a href="#62-自动化数据配比优化doremi-与-regmix">6.2 自动化数据配比优化：DoReMi 与 RegMix</a></li><li class="toc-h3"><a href="#63-小规模代理实验的尺度失配与模拟重复simulated-epoching">6.3 小规模代理实验的尺度失配与模拟重复（Simulated Epoching）</a></li><li class="toc-h3"><a href="#64-中期训练与高质量退火mid-training-cooldown-annealing">6.4 中期训练与高质量退火（Mid-training / Cooldown Annealing）</a></li><li class="toc-h2"><a href="#七后训练与前沿合成数据工程spring-2026-重点">七、后训练与前沿合成数据工程（Spring 2026 重点）</a></li><li class="toc-h3"><a href="#71-推理轨迹蒸馏openthoughts2025">7.1 推理轨迹蒸馏：OpenThoughts（2025）</a></li><li class="toc-h3"><a href="#72-软件工程swe代理轨迹合成从半合成到无执行规模化">7.2 软件工程（SWE）代理轨迹合成：从半合成到无执行规模化</a></li><li class="toc-h2"><a href="#八cs336-assignment-4-端到端数据工程实战要点">八、CS336 Assignment 4 端到端数据工程实战要点</a></li><li class="toc-h2"><a href="#本章核心总结">本章核心总结</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>
   
 </body>

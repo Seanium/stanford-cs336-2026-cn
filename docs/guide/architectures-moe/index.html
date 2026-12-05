@@ -1,53 +1,42 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>L3–L4：Transformer 架构演进、注意力变体与 MoE | Stanford CS336 (Spring 2026) 交互精学版</title>
+  <title>L3–L4：Transformer 架构演进、注意力变体与 MoE · 交互精学版 · CS336 Spring 2026</title>
   <meta name="description" content="Pre-Norm/RMSNorm/SwiGLU/RoPE、GQA/MLA/SSM 与稀疏专家路由" />
   <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('cs336-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-guide">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="../index.html">
-        <span class="brand-badge">精学版</span>
-        <span class="brand-title">CS336 · Spring 2026</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>交互精学版</span></a>
     </div>
-    <div class="topbar-right">
-      <div class="version-switch" role="group" aria-label="版本切换">
-        <a class="version-pill active" href="./" title="结构化卡片 + 推导展开 + 交互实验">交互精学版</a>
-        <a class="version-pill" href="../../architectures-moe/" title="完整讲义、代码与作业覆盖">完整讲义版</a>
-      </div>
-      <a class="topbar-link" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../architectures-moe/" class="">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与基础</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与基础</div>
 <a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>2026 课程总览与日程</span></a>
 <a class="nav-link" href="../basics-tokenization-accounting/"><span class="nav-part">P1</span><span>分词与资源核算 (L1–2)</span></a>
 <a class="nav-link active" href="../architectures-moe/"><span class="nav-part">P2</span><span>现代架构与 MoE (L3–4)</span></a>
@@ -62,19 +51,19 @@
 <div class="sidebar-group-title">对齐、多模态与作业</div>
 <a class="nav-link" href="../post-training-rlvr/"><span class="nav-part">P9</span><span>后训练与 RLVR (L15–16)</span></a>
 <a class="nav-link" href="../multimodality/"><span class="nav-part">P10</span><span>多模态基础模型 (L17)</span></a>
-<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 2</span>
-            <span class="edition-tag tag-guide">交互精学版 · 概念拆解 + 推导 + 实验</span>
-          </div>
-          <h1>L3–L4：Transformer 架构演进、注意力变体与 MoE</h1>
-          <p class="chapter-subtitle">Pre-Norm/RMSNorm/SwiGLU/RoPE、GQA/MLA/SSM 与稀疏专家路由</p>
-        </header>
-        <div class="chapter-body"><p>本精学版聚焦 Stanford CS336 (Spring 2026) <strong>Lecture 3–4</strong> 背后的四大底层主线：<strong>骨干架构的系统级收敛、相对位置旋转代数、长上下文与 KV Cache 压缩几何、以及稀疏专家的条件计算与均衡动力学</strong>。所有推导均从线性代数与硬件访存第一性原理出发，配套 4 道量化自测题。</p>
+<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 2 · 交互精学版</div>
+        <h1 class="chapter-title">L3–L4：Transformer 架构演进、注意力变体与 MoE</h1>
+        <p class="chapter-subtitle">Pre-Norm/RMSNorm/SwiGLU/RoPE、GQA/MLA/SSM 与稀疏专家路由</p>
+        <div class="chapter-meta">
+          <span>原课程：<a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336 Spring 2026 ↗</a></span>
+          <span>·</span>
+          <a href="../../architectures-moe/">切换至完整讲义版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本精学版聚焦 Stanford CS336 (Spring 2026) <strong>Lecture 3–4</strong> 背后的四大底层主线：<strong>骨干架构的系统级收敛、相对位置旋转代数、长上下文与 KV Cache 压缩几何、以及稀疏专家的条件计算与均衡动力学</strong>。所有推导均从线性代数与硬件访存第一性原理出发，配套 4 道量化自测题。</p>
 <div class="guide-hero-grid">
   <div class="guide-card accent-blue">
     <div class="guide-card-title">1. 现代骨干与系统收敛</div>
@@ -549,20 +538,16 @@ L \times n \times 2 = 64 \times 131{,}072 \times 2 = 16{,}777{,}216\text{ B} \ap
 </li>
 </ol>
 </div></details>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <a class="pager-card pager-prev" href="../basics-tokenization-accounting/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 1：分词与资源核算 (L1–2)</span></a>
-    <a class="pager-card pager-next" href="../gpus-kernels-triton/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 3：GPU/TPU 与 Triton (L5–6)</span></a>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336: Language Modeling from Scratch (Spring 2026)</a> 整理编写（Percy Liang &amp; Tatsunori Hashimoto）。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../basics-tokenization-accounting/"><span class="pager-dir">← 上一章 (Part 1)</span><span class="pager-title">分词与资源核算 (L1–2)</span></a>
+        <a class="pager-card next" href="../gpus-kernels-triton/"><span class="pager-dir">下一章 (Part 3) →</span><span class="pager-title">GPU/TPU 与 Triton (L5–6)</span></a>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一现代-transformer-骨干演进与超参数逻辑">一、现代 Transformer 骨干演进与超参数逻辑</a></li><li class="toc-h3"><a href="#11-归一化拓扑与算子选择">1.1 归一化拓扑与算子选择</a></li><li class="toc-h3"><a href="#12-推导一swiglu-的-frac83-dtextmodel-参数量匹配">1.2 推导一：SwiGLU 的 $\frac{8}{3} d_{\text{model}}$ 参数量匹配</a></li><li class="toc-h3"><a href="#13-推导二rope-的复数旋转与严格相对位置不变性">1.3 推导二：RoPE 的复数旋转与严格相对位置不变性</a></li><li class="toc-h3"><a href="#14-超参数甜点区与-softmax-稳定性三件套">1.4 超参数甜点区与 Softmax 稳定性三件套</a></li><li class="toc-h2"><a href="#二注意力变体kv-cache-压缩与线性混合长上下文">二、注意力变体：KV Cache 压缩与线性/混合长上下文</a></li><li class="toc-h3"><a href="#21-推导三gqa-与-deepseek-mla-的-kv-cache-压缩比及权重吸收">2.1 推导三：GQA 与 DeepSeek MLA 的 KV Cache 压缩比及权重吸收</a></li><li class="toc-h3"><a href="#22-破除-mathcalon2稀疏索引滑动窗口与线性状态空间混合架构">2.2 破除 $\mathcal{O}(n^2)$：稀疏索引、滑动窗口与线性/状态空间混合架构</a></li><li class="toc-h2"><a href="#三混合专家模型moe路由细粒度专家与负载均衡推导">三、混合专家模型（MoE）：路由、细粒度专家与负载均衡推导</a></li><li class="toc-h3"><a href="#31-现代-moe-架构演进从粗粒度-8-选-2到细粒度-共享专家">3.1 现代 MoE 架构演进：从“粗粒度 8 选 2”到“细粒度 + 共享专家”</a></li><li class="toc-h3"><a href="#32-推导四moe-负载均衡辅助损失的极值与梯度动力学">3.2 推导四：MoE 负载均衡辅助损失的极值与梯度动力学</a></li><li class="toc-h2"><a href="#四定量自测与思考题">四、定量自测与思考题</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>
   <script src="../../assets/widgets.js"></script>
 </body>

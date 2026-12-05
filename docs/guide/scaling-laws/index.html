@@ -1,53 +1,42 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>L9 &amp; L11：Scaling Laws、IsoFLOP 与超参迁移 | Stanford CS336 (Spring 2026) 交互精学版</title>
+  <title>L9 &amp; L11：Scaling Laws、IsoFLOP 与超参迁移 · 交互精学版 · CS336 Spring 2026</title>
   <meta name="description" content="Kaplan vs Chinchilla、IsoFLOP 拟合、推理最优缩放与 μP" />
   <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('cs336-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-guide">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="../index.html">
-        <span class="brand-badge">精学版</span>
-        <span class="brand-title">CS336 · Spring 2026</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>交互精学版</span></a>
     </div>
-    <div class="topbar-right">
-      <div class="version-switch" role="group" aria-label="版本切换">
-        <a class="version-pill active" href="./" title="结构化卡片 + 推导展开 + 交互实验">交互精学版</a>
-        <a class="version-pill" href="../../scaling-laws/" title="完整讲义、代码与作业覆盖">完整讲义版</a>
-      </div>
-      <a class="topbar-link" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../scaling-laws/" class="">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与基础</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与基础</div>
 <a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>2026 课程总览与日程</span></a>
 <a class="nav-link" href="../basics-tokenization-accounting/"><span class="nav-part">P1</span><span>分词与资源核算 (L1–2)</span></a>
 <a class="nav-link" href="../architectures-moe/"><span class="nav-part">P2</span><span>现代架构与 MoE (L3–4)</span></a>
@@ -62,19 +51,19 @@
 <div class="sidebar-group-title">对齐、多模态与作业</div>
 <a class="nav-link" href="../post-training-rlvr/"><span class="nav-part">P9</span><span>后训练与 RLVR (L15–16)</span></a>
 <a class="nav-link" href="../multimodality/"><span class="nav-part">P10</span><span>多模态基础模型 (L17)</span></a>
-<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 5</span>
-            <span class="edition-tag tag-guide">交互精学版 · 概念拆解 + 推导 + 实验</span>
-          </div>
-          <h1>L9 &amp; L11：Scaling Laws、IsoFLOP 与超参迁移</h1>
-          <p class="chapter-subtitle">Kaplan vs Chinchilla、IsoFLOP 拟合、推理最优缩放与 μP</p>
-        </header>
-        <div class="chapter-body"><div class="guide-hero-grid">
+<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 5 · 交互精学版</div>
+        <h1 class="chapter-title">L9 &amp; L11：Scaling Laws、IsoFLOP 与超参迁移</h1>
+        <p class="chapter-subtitle">Kaplan vs Chinchilla、IsoFLOP 拟合、推理最优缩放与 μP</p>
+        <div class="chapter-meta">
+          <span>原课程：<a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336 Spring 2026 ↗</a></span>
+          <span>·</span>
+          <a href="../../scaling-laws/">切换至完整讲义版 →</a>
+        </div>
+      </header>
+      <article class="prose"><div class="guide-hero-grid">
 <div class="guide-card accent-blue"><div class="guide-card-title">1. 幂律本质与数据边界</div>
     <p>为什么交叉熵损失在双对数坐标下呈直线？从参数均值估计（$1/n$）到非参数流形维度（$n^{-1/d}$），再到有限数据多轮重复的指数饱和 $D'$。</p></div>
 <div class="guide-card accent-green"><div class="guide-card-title">2. Chinchilla 推导与过训练</div>
@@ -408,20 +397,16 @@ D' = 1 + 15\left(1 - e^{-15/15}\right) = 1 + 15(1 - e^{-1}) \approx 1 + 15 \time
 <li>Lecture 11 实证表明，<strong>强权重衰减（0.1）</strong>与<strong>可学习 RMSNorm gain</strong>是破坏 $\mu$P 零样本学习率迁移的两大主要诱因：在 $d = 2048$ 下，原封不动沿用 $\eta_0 = 8\times 10^{-3}$ 很可能导致最优学习率峰值发生显著漂移甚至训练次优。工程上应关闭 RMSNorm 可学习 gain，并降低权重衰减或采用 independent weight decay（保持 $\eta \lambda$ 随宽度恒定）。</li>
 </ol>
 </div></details>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <a class="pager-card pager-prev" href="../parallelism/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 4：分布式并行训练 (L7–8)</span></a>
-    <a class="pager-card pager-next" href="../inference/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 6：LLM 推理系统 (L10)</span></a>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336: Language Modeling from Scratch (Spring 2026)</a> 整理编写（Percy Liang &amp; Tatsunori Hashimoto）。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../parallelism/"><span class="pager-dir">← 上一章 (Part 4)</span><span class="pager-title">分布式并行训练 (L7–8)</span></a>
+        <a class="pager-card next" href="../inference/"><span class="pager-dir">下一章 (Part 6) →</span><span class="pager-title">LLM 推理系统 (L10)</span></a>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一为什么误差服从幂律数据缩放与瓶颈机制">一、为什么误差服从幂律？数据缩放与瓶颈机制</a></li><li class="toc-h3"><a href="#数据受限与尺度自适应筛选">数据受限与尺度自适应筛选</a></li><li class="toc-h3"><a href="#临界批次大小与下游涌现陷阱">临界批次大小与下游“涌现”陷阱</a></li><li class="toc-h2"><a href="#二chinchilla-isoflop-最优分配与推理过训练的完整数学推导">二、Chinchilla IsoFLOP 最优分配与推理过训练的完整数学推导</a></li><li class="toc-h3"><a href="#推导-1拉格朗日乘数法求解-nc-与-dc">推导 1：拉格朗日乘数法求解 $N^*(C)$ 与 $D^*(C)$</a></li><li class="toc-h3"><a href="#推导-2为什么-isoflop-曲线在-log-n-坐标下呈-u-型抛物线">推导 2：为什么 IsoFLOP 曲线在 $\log N$ 坐标下呈 U 型抛物线？</a></li><li class="toc-h3"><a href="#推导-3面向推理摊销的总成本最小化sardana-et-al-2024">推导 3：面向推理摊销的总成本最小化（Sardana et al. 2024）</a></li><li class="toc-h3"><a href="#交互实验室chinchilla-最优分配-vs-面向推理过训练">交互实验室：Chinchilla 最优分配 vs 面向推理过训练</a></li><li class="toc-h3"><a href="#复盘为何-kaplan-2020-与-chinchilla-2022-给出截然不同的结论">复盘：为何 Kaplan (2020) 与 Chinchilla (2022) 给出截然不同的结论？</a></li><li class="toc-h2"><a href="#三前沿实战缩放配方wsddeepseek精度缩放与-muon">三、前沿实战缩放配方：WSD、DeepSeek、精度缩放与 Muon</a></li><li class="toc-h3"><a href="#扩展维度moe低精度fp8fp4与优化器-muon">扩展维度：MoE、低精度（FP8/FP4）与优化器 Muon</a></li><li class="toc-h2"><a href="#四mupmaximal-update-parameterization谱条件完整推导">四、$\mu$P（Maximal Update Parameterization）谱条件完整推导</a></li><li class="toc-h2"><a href="#五isoflop-实践陷阱与-assignment-348-b200-hours策略清单">五、IsoFLOP 实践陷阱与 Assignment 3（48 B200-Hours）策略清单</a></li><li class="toc-h2"><a href="#六定量自测思考题">六、定量自测思考题</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>
   <script src="../../assets/widgets.js"></script>
 </body>

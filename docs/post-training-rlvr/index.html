@@ -1,53 +1,42 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>L15–L16：中/后训练（SFT/RLHF/DPO）与推理 RLVR | Stanford CS336 (Spring 2026) 完整讲义版</title>
+  <title>L15–L16：中/后训练（SFT/RLHF/DPO）与推理 RLVR · 完整讲义版 · CS336 Spring 2026</title>
   <meta name="description" content="SFT、奖励模型、PPO/DPO、GRPO 与可验证奖励推理强化学习" />
   <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('cs336-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-full">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="../index.html">
-        <span class="brand-badge">讲义版</span>
-        <span class="brand-title">CS336 · Spring 2026</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
     </div>
-    <div class="topbar-right">
-      <div class="version-switch" role="group" aria-label="版本切换">
-        <a class="version-pill" href="../guide/post-training-rlvr/" title="结构化卡片 + 推导展开 + 交互实验">交互精学版</a>
-        <a class="version-pill active" href="./" title="完整讲义、代码与作业覆盖">完整讲义版</a>
-      </div>
-      <a class="topbar-link" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/post-training-rlvr/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与基础</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与基础</div>
 <a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>2026 课程总览与日程</span></a>
 <a class="nav-link" href="../basics-tokenization-accounting/"><span class="nav-part">P1</span><span>分词与资源核算 (L1–2)</span></a>
 <a class="nav-link" href="../architectures-moe/"><span class="nav-part">P2</span><span>现代架构与 MoE (L3–4)</span></a>
@@ -62,19 +51,19 @@
 <div class="sidebar-group-title">对齐、多模态与作业</div>
 <a class="nav-link active" href="../post-training-rlvr/"><span class="nav-part">P9</span><span>后训练与 RLVR (L15–16)</span></a>
 <a class="nav-link" href="../multimodality/"><span class="nav-part">P10</span><span>多模态基础模型 (L17)</span></a>
-<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 9</span>
-            <span class="edition-tag tag-full">完整讲义版 · 17 讲与 5 大作业全覆盖</span>
-          </div>
-          <h1>L15–L16：中/后训练（SFT/RLHF/DPO）与推理 RLVR</h1>
-          <p class="chapter-subtitle">SFT、奖励模型、PPO/DPO、GRPO 与可验证奖励推理强化学习</p>
-        </header>
-        <div class="chapter-body"><p>预训练（Pre-training）赋予语言模型广泛的知识覆盖与统计先验，但仅凭下一个 token 预测（Next-Token Prediction）得到的基座模型（Base Model，如 GPT-3、DeepSeek-V3-Base、OLMo-2-1B）本质上只是互联网文本分布的续写器，并不能可靠地充当遵循指令、诚实安全、具备深度推理能力的助手。<strong>Lecture 15</strong> 与 <strong>Lecture 16</strong>（由 Tatsu Hashimoto 主讲）系统拆解了预训练之后的完整演进链路：<strong>中训练（Mid-training）→ 监督微调（SFT）→ 基于人类反馈的强化学习与偏好优化（RLHF / PPO / DPO）→ 基于可验证奖励的推理强化学习（RLVR / GRPO / Dr. GRPO / DAPO / Agentic RL）</strong>，并直接衔接课程的 <strong>Assignment 5（Alignment &amp; Reasoning RL）</strong>。</p>
+<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 9 · 完整讲义版</div>
+        <h1 class="chapter-title">L15–L16：中/后训练（SFT/RLHF/DPO）与推理 RLVR</h1>
+        <p class="chapter-subtitle">SFT、奖励模型、PPO/DPO、GRPO 与可验证奖励推理强化学习</p>
+        <div class="chapter-meta">
+          <span>原课程：<a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336 Spring 2026 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/post-training-rlvr/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>预训练（Pre-training）赋予语言模型广泛的知识覆盖与统计先验，但仅凭下一个 token 预测（Next-Token Prediction）得到的基座模型（Base Model，如 GPT-3、DeepSeek-V3-Base、OLMo-2-1B）本质上只是互联网文本分布的续写器，并不能可靠地充当遵循指令、诚实安全、具备深度推理能力的助手。<strong>Lecture 15</strong> 与 <strong>Lecture 16</strong>（由 Tatsu Hashimoto 主讲）系统拆解了预训练之后的完整演进链路：<strong>中训练（Mid-training）→ 监督微调（SFT）→ 基于人类反馈的强化学习与偏好优化（RLHF / PPO / DPO）→ 基于可验证奖励的推理强化学习（RLVR / GRPO / Dr. GRPO / DAPO / Agentic RL）</strong>，并直接衔接课程的 <strong>Assignment 5（Alignment &amp; Reasoning RL）</strong>。</p>
 <hr>
 <h2 id="一从基座模型到助手与推理模型预训练之后的范式演进">一、从基座模型到助手与推理模型：预训练之后的范式演进</h2>
 <p>在课程前十四讲中，我们完成了从分词、Transformer/MoE 架构、GPU 核函数、多维并行、Scaling Laws 到预训练数据工程的完整技术栈——这能够将模型带到 GPT-3 级别的基座能力。然而，实际部署要求模型具备更精细、更可控的输出行为（Tighter Control over LM Output）：</p>
@@ -581,20 +570,16 @@ Schulman (2023) 与 Gekhman et al. (2023) 的研究表明：<strong>用基座模
 </tbody>
 </table></div>
 <p>至此，我们打通了现代大语言模型从预训练基座到通用对话助手、再到深度推理与多轮智能体的完整后训练体系。核心结论可归结为三点：第一，中训练退火与小体量高质量 SFT 决定了基座能力的提取上限，切忌向模型强灌长尾未知事实；第二，人类偏好 RLHF/DPO 受限于标注偏差、长度膨胀与代理奖励过度优化；第三，RLVR 依托确定性验证器打破了奖励黑客瓶颈，而 GRPO 及其无偏演进（Dr. GRPO / DAPO / MaxRL / GSPO）配合高质量冷启动数据、难度课程与高效异步推理基础设施，共同构成了当代推理大模型的核心驱动力。</p>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <a class="pager-card pager-prev" href="../data-engineering/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 8：预训练数据工程 (L13–14)</span></a>
-    <a class="pager-card pager-next" href="../multimodality/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 10：多模态基础模型 (L17)</span></a>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336: Language Modeling from Scratch (Spring 2026)</a> 整理编写（Percy Liang &amp; Tatsunori Hashimoto）。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../data-engineering/"><span class="pager-dir">← 上一章 (Part 8)</span><span class="pager-title">预训练数据工程 (L13–14)</span></a>
+        <a class="pager-card next" href="../multimodality/"><span class="pager-dir">下一章 (Part 10) →</span><span class="pager-title">多模态基础模型 (L17)</span></a>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一从基座模型到助手与推理模型预训练之后的范式演进">一、从基座模型到助手与推理模型：预训练之后的范式演进</a></li><li class="toc-h3"><a href="#11-中训练mid-training-two-phase-training与退火">1.1 中训练（Mid-training / Two-Phase Training）与退火</a></li><li class="toc-h2"><a href="#二监督微调sft数据演进风格偏差事实性与安全">二、监督微调（SFT）：数据演进、风格偏差、事实性与安全</a></li><li class="toc-h3"><a href="#21-开源指令数据的演进脉络">2.1 开源指令数据的演进脉络</a></li><li class="toc-h3"><a href="#22-风格差异长度偏差与知识幻觉">2.2 风格差异、长度偏差与知识幻觉</a></li><li class="toc-h3"><a href="#23-sft-工程实现对话模板loss-masking-与梯度累积">2.3 SFT 工程实现：对话模板、Loss Masking 与梯度累积</a></li><li class="toc-h2"><a href="#三从模仿到优化rlhf奖励模型ppo-与-dpo">三、从模仿到优化：RLHF、奖励模型、PPO 与 DPO</a></li><li class="toc-h3"><a href="#31-为什么-sft-不够生成器-验证器鸿沟g-v-gap">3.1 为什么 SFT 不够？生成器-验证器鸿沟（G-V Gap）</a></li><li class="toc-h3"><a href="#32-偏好数据采集人类标注众包偏差与-rlaif">3.2 偏好数据采集：人类标注、众包偏差与 RLAIF</a></li><li class="toc-h3"><a href="#33-bradley-terry-奖励模型与-kl-约束下的-ppo">3.3 Bradley-Terry 奖励模型与 KL 约束下的 PPO</a></li><li class="toc-h3"><a href="#34-dpo直接偏好优化无奖励模型无-critic-的闭式等价">3.4 DPO（直接偏好优化）：无奖励模型、无 Critic 的闭式等价</a></li><li class="toc-h3"><a href="#35-rlhf-的核心副作用过度优化与模式坍缩">3.5 RLHF 的核心副作用：过度优化与模式坍缩</a></li><li class="toc-h2"><a href="#四rlvr-与推理强化学习从-ppo-到-grpodr-grpo-与-dapo">四、RLVR 与推理强化学习：从 PPO 到 GRPO、Dr. GRPO 与 DAPO</a></li><li class="toc-h3"><a href="#41-范式跃迁基于可验证奖励的强化学习rlvr">4.1 范式跃迁：基于可验证奖励的强化学习（RLVR）</a></li><li class="toc-h3"><a href="#42-策略梯度基础与基线方差缩减">4.2 策略梯度基础与基线方差缩减</a></li><li class="toc-h3"><a href="#43-grpogroup-relative-policy-optimization">4.3 GRPO（Group Relative Policy Optimization）</a></li><li class="toc-h3"><a href="#44-grpo-的隐蔽偏差与现代演进dr-grpodapomaxrl-与-gspo">4.4 GRPO 的隐蔽偏差与现代演进：Dr. GRPO、DAPO、MaxRL 与 GSPO</a></li><li class="toc-h2"><a href="#五前沿推理与智能体-rl-案例深度剖析">五、前沿推理与智能体 RL 案例深度剖析</a></li><li class="toc-h3"><a href="#51-deepseek-r1-zerodeepseek-r1-与蒸馏">5.1 DeepSeek-R1-Zero、DeepSeek-R1 与蒸馏</a></li><li class="toc-h3"><a href="#52-kimi-k15课程采样平方损失-rl长度控制与-rl-系统瓶颈">5.2 Kimi k1.5：课程采样、平方损失 RL、长度控制与 RL 系统瓶颈</a></li><li class="toc-h3"><a href="#53-qwen-3-与-qwen-3-coder-next极少数据-rlvr思考模式融合与智能体-rl">5.3 Qwen 3 与 Qwen 3 Coder Next：极少数据 RLVR、思考模式融合与智能体 RL</a></li><li class="toc-h2"><a href="#六直连课程实践spring-2026-assignment-5-全景">六、直连课程实践：Spring 2026 Assignment 5 全景</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>
   
 </body>

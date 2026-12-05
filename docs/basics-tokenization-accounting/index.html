@@ -1,53 +1,42 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>L1–L2：课程全景、BPE 分词与 PyTorch 资源核算 | Stanford CS336 (Spring 2026) 完整讲义版</title>
+  <title>L1–L2：课程全景、BPE 分词与 PyTorch 资源核算 · 完整讲义版 · CS336 Spring 2026</title>
   <meta name="description" content="Byte-level BPE、einops、FLOPs / 显存账本与数值格式（FP8/BF16）" />
   <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('cs336-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-full">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="../index.html">
-        <span class="brand-badge">讲义版</span>
-        <span class="brand-title">CS336 · Spring 2026</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
     </div>
-    <div class="topbar-right">
-      <div class="version-switch" role="group" aria-label="版本切换">
-        <a class="version-pill" href="../guide/basics-tokenization-accounting/" title="结构化卡片 + 推导展开 + 交互实验">交互精学版</a>
-        <a class="version-pill active" href="./" title="完整讲义、代码与作业覆盖">完整讲义版</a>
-      </div>
-      <a class="topbar-link" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/basics-tokenization-accounting/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与基础</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与基础</div>
 <a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>2026 课程总览与日程</span></a>
 <a class="nav-link active" href="../basics-tokenization-accounting/"><span class="nav-part">P1</span><span>分词与资源核算 (L1–2)</span></a>
 <a class="nav-link" href="../architectures-moe/"><span class="nav-part">P2</span><span>现代架构与 MoE (L3–4)</span></a>
@@ -62,19 +51,19 @@
 <div class="sidebar-group-title">对齐、多模态与作业</div>
 <a class="nav-link" href="../post-training-rlvr/"><span class="nav-part">P9</span><span>后训练与 RLVR (L15–16)</span></a>
 <a class="nav-link" href="../multimodality/"><span class="nav-part">P10</span><span>多模态基础模型 (L17)</span></a>
-<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 1</span>
-            <span class="edition-tag tag-full">完整讲义版 · 17 讲与 5 大作业全覆盖</span>
-          </div>
-          <h1>L1–L2：课程全景、BPE 分词与 PyTorch 资源核算</h1>
-          <p class="chapter-subtitle">Byte-level BPE、einops、FLOPs / 显存账本与数值格式（FP8/BF16）</p>
-        </header>
-        <div class="chapter-body"><p>本讲整合 Stanford CS336（Spring 2026）第 1 讲（课程导论与分词器）与第 2 讲（PyTorch 基础与资源核算）的完整内容。全课围绕一个核心工程命题展开：<strong>在给定的算力（Compute）、显存（Memory）、通信带宽（Communication Bandwidth）与数据（Data）预算下，如何从零构建并训练出性能最优的大语言模型（LLM）？</strong></p>
+<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 1 · 完整讲义版</div>
+        <h1 class="chapter-title">L1–L2：课程全景、BPE 分词与 PyTorch 资源核算</h1>
+        <p class="chapter-subtitle">Byte-level BPE、einops、FLOPs / 显存账本与数值格式（FP8/BF16）</p>
+        <div class="chapter-meta">
+          <span>原课程：<a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336 Spring 2026 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/basics-tokenization-accounting/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲整合 Stanford CS336（Spring 2026）第 1 讲（课程导论与分词器）与第 2 讲（PyTorch 基础与资源核算）的完整内容。全课围绕一个核心工程命题展开：<strong>在给定的算力（Compute）、显存（Memory）、通信带宽（Communication Bandwidth）与数据（Data）预算下，如何从零构建并训练出性能最优的大语言模型（LLM）？</strong></p>
 <hr>
 <h2 id="一课程哲学与-2026-年大语言模型全景lecture-1">一、课程哲学与 2026 年大语言模型全景（Lecture 1）</h2>
 <h3 id="11-为什么必须从零构建">1.1 为什么必须“从零构建”？</h3>
@@ -959,20 +948,16 @@ w2_grad = einsum(h2.grad, h1, <span class="hljs-string">&quot;batch out, batch i
 </tbody>
 </table></div>
 <p>在现代 Transformer 训练中，最常见的做法是在<strong>每个 Transformer Block 的边界</strong>设置检查点（或仅对高显存/低算力的非线性层与 Softmax 执行 Selective Activation Checkpointing），以极小的算力代价释放数倍显存空间，从而容纳更大的 Batch Size 或更长的上下文窗口。</p>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <a class="pager-card pager-prev" href="../index.html"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 0：2026 课程总览与日程</span></a>
-    <a class="pager-card pager-next" href="../architectures-moe/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 2：现代架构与 MoE (L3–4)</span></a>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336: Language Modeling from Scratch (Spring 2026)</a> 整理编写（Percy Liang &amp; Tatsunori Hashimoto）。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../index.html"><span class="pager-dir">← 上一章 (Part 0)</span><span class="pager-title">2026 课程总览与日程</span></a>
+        <a class="pager-card next" href="../architectures-moe/"><span class="pager-dir">下一章 (Part 2) →</span><span class="pager-title">现代架构与 MoE (L3–4)</span></a>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一课程哲学与-2026-年大语言模型全景lecture-1">一、课程哲学与 2026 年大语言模型全景（Lecture 1）</a></li><li class="toc-h3"><a href="#11-为什么必须从零构建">1.1 为什么必须“从零构建”？</a></li><li class="toc-h3"><a href="#12-苦涩的教训the-bitter-lesson与效率视角">1.2 苦涩的教训（The Bitter Lesson）与效率视角</a></li><li class="toc-h3"><a href="#13-语言模型的演进脉络与-2026-开源生态">1.3 语言模型的演进脉络与 2026 开源生态</a></li><li class="toc-h3"><a href="#14-课程五大支柱与五大工程作业">1.4 课程五大支柱与五大工程作业</a></li><li class="toc-h2"><a href="#二分词器演进与-byte-level-bpe-从零实现lecture-1">二、分词器演进与 Byte-Level BPE 从零实现（Lecture 1）</a></li><li class="toc-h3"><a href="#21-分词的形式化定义与关键评估指标">2.1 分词的形式化定义与关键评估指标</a></li><li class="toc-h3"><a href="#22-四代分词范式的演进与对比">2.2 四代分词范式的演进与对比</a></li><li class="toc-h3"><a href="#23-byte-pair-encodingbpe原理与完整代码实现">2.3 Byte-Pair Encoding（BPE）原理与完整代码实现</a></li><li class="toc-h3"><a href="#24-从教学版到生产级-bpeassignment-1-核心升级">2.4 从教学版到生产级 BPE（Assignment 1 核心升级）</a></li><li class="toc-h2"><a href="#三pytorch-内存模型张量布局与低精度数值格式lecture-2">三、PyTorch 内存模型、张量布局与低精度数值格式（Lecture 2）</a></li><li class="toc-h3"><a href="#31-两个热身估算back-of-the-envelope-calculations">3.1 两个热身估算（Back-of-the-Envelope Calculations）</a></li><li class="toc-h3"><a href="#32-张量基础底层存储与步幅memory-representation-amp-strides">3.2 张量基础、底层存储与步幅（Memory Representation &amp;amp; Strides）</a></li><li class="toc-h3"><a href="#33-张量显存与现代浮点格式fp32-fp16-bf16-fp8-nvfp4">3.3 张量显存与现代浮点格式（FP32 / FP16 / BF16 / FP8 / NVFP4）</a></li><li class="toc-h3"><a href="#34-cpu-与-gpu-内存迁移">3.4 CPU 与 GPU 内存迁移</a></li><li class="toc-h2"><a href="#四einops-命名张量操作lecture-2">四、einops 命名张量操作（Lecture 2）</a></li><li class="toc-h2"><a href="#五算力核算flopsmfu-与-roofline-分析lecture-2">五、算力核算（FLOPs）、MFU 与 Roofline 分析（Lecture 2）</a></li><li class="toc-h3"><a href="#51-flops-与-flops-的严格区分">5.1 FLOPs 与 FLOP/s 的严格区分</a></li><li class="toc-h3"><a href="#52-矩阵乘法-flops-与模型算力利用率mfu">5.2 矩阵乘法 FLOPs 与模型算力利用率（MFU）</a></li><li class="toc-h3"><a href="#53-算术强度arithmetic-intensity与-roofline-模型">5.3 算术强度（Arithmetic Intensity）与 Roofline 模型</a></li><li class="toc-h2"><a href="#六训练全流程的-flops显存核算与优化技术lecture-2">六、训练全流程的 FLOPs、显存核算与优化技术（Lecture 2）</a></li><li class="toc-h3"><a href="#61-前向与反向传播的精确-flops2nd-4nd-6nd">6.1 前向与反向传播的精确 FLOPs（$2ND + 4ND = 6ND$）</a></li><li class="toc-h3"><a href="#62-参数初始化优化器adagrad-amp-adamw与训练循环">6.2 参数初始化、优化器（AdaGrad &amp;amp; AdamW）与训练循环</a></li><li class="toc-h3"><a href="#63-训练显存的四大构成16psi-静态显存-动态激活">6.3 训练显存的四大构成（$16\Psi$ 静态显存 + 动态激活）</a></li><li class="toc-h3"><a href="#64-两大核心显存优化技术">6.4 两大核心显存优化技术</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>
   
 </body>

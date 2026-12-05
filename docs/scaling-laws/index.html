@@ -1,53 +1,42 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>L9 &amp; L11：Scaling Laws、IsoFLOP 与超参迁移 | Stanford CS336 (Spring 2026) 完整讲义版</title>
+  <title>L9 &amp; L11：Scaling Laws、IsoFLOP 与超参迁移 · 完整讲义版 · CS336 Spring 2026</title>
   <meta name="description" content="Kaplan vs Chinchilla、IsoFLOP 拟合、推理最优缩放与 μP" />
   <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('cs336-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-full">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="../index.html">
-        <span class="brand-badge">讲义版</span>
-        <span class="brand-title">CS336 · Spring 2026</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
     </div>
-    <div class="topbar-right">
-      <div class="version-switch" role="group" aria-label="版本切换">
-        <a class="version-pill" href="../guide/scaling-laws/" title="结构化卡片 + 推导展开 + 交互实验">交互精学版</a>
-        <a class="version-pill active" href="./" title="完整讲义、代码与作业覆盖">完整讲义版</a>
-      </div>
-      <a class="topbar-link" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/scaling-laws/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与基础</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与基础</div>
 <a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>2026 课程总览与日程</span></a>
 <a class="nav-link" href="../basics-tokenization-accounting/"><span class="nav-part">P1</span><span>分词与资源核算 (L1–2)</span></a>
 <a class="nav-link" href="../architectures-moe/"><span class="nav-part">P2</span><span>现代架构与 MoE (L3–4)</span></a>
@@ -62,19 +51,19 @@
 <div class="sidebar-group-title">对齐、多模态与作业</div>
 <a class="nav-link" href="../post-training-rlvr/"><span class="nav-part">P9</span><span>后训练与 RLVR (L15–16)</span></a>
 <a class="nav-link" href="../multimodality/"><span class="nav-part">P10</span><span>多模态基础模型 (L17)</span></a>
-<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 5</span>
-            <span class="edition-tag tag-full">完整讲义版 · 17 讲与 5 大作业全覆盖</span>
-          </div>
-          <h1>L9 &amp; L11：Scaling Laws、IsoFLOP 与超参迁移</h1>
-          <p class="chapter-subtitle">Kaplan vs Chinchilla、IsoFLOP 拟合、推理最优缩放与 μP</p>
-        </header>
-        <div class="chapter-body"><p>想象这样一个前沿大语言模型研发场景：团队获得了 10,000 张 NVIDIA B200 GPU 为期一个月的算力配额，目标是训练一个开源旗舰语言模型。分布式训练框架与基础设施已就绪（对应 Assignment 2），高质量预训练语料也已完成清洗配比（对应 Assignment 4）。此时面临最昂贵、容错率最低的核心决策：<strong>究竟应当训练多大的模型、喂多少 Token、选择怎样的深度/宽度纵横比，以及如何设置批次大小（Batch Size）与学习率（Learning Rate）？</strong></p>
+<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 5 · 完整讲义版</div>
+        <h1 class="chapter-title">L9 &amp; L11：Scaling Laws、IsoFLOP 与超参迁移</h1>
+        <p class="chapter-subtitle">Kaplan vs Chinchilla、IsoFLOP 拟合、推理最优缩放与 μP</p>
+        <div class="chapter-meta">
+          <span>原课程：<a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336 Spring 2026 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/scaling-laws/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>想象这样一个前沿大语言模型研发场景：团队获得了 10,000 张 NVIDIA B200 GPU 为期一个月的算力配额，目标是训练一个开源旗舰语言模型。分布式训练框架与基础设施已就绪（对应 Assignment 2），高质量预训练语料也已完成清洗配比（对应 Assignment 4）。此时面临最昂贵、容错率最低的核心决策：<strong>究竟应当训练多大的模型、喂多少 Token、选择怎样的深度/宽度纵横比，以及如何设置批次大小（Batch Size）与学习率（Learning Rate）？</strong></p>
 <p>在没有系统化预测方法时，工程团队只有两条路径：要么在大模型上反复试错调参（单次试错即耗费数百万美元），要么盲目照搬既有模型的超参配置（cargo culting）。Stanford CS336（Spring 2026）第 9 讲（<em>Scaling Laws — Basics<em>）与第 11 讲（</em>Scaling — Case Study and Details</em>）由 Tatsunori Hashimoto 主讲，系统回答了这一问题：<strong>利用在小规模模型上拟合出的简单、可外推的经验缩放定律（Scaling Laws），以极低成本预测千亿级训练运行的最优资源分配与超参数配置。</strong></p>
 <hr>
 <h2 id="一缩放定律的历史脉络与理论直觉">一、缩放定律的历史脉络与理论直觉</h2>
@@ -838,20 +827,16 @@ DeepSeek 指出传统 $6N$ 忽略了注意力二次项且受嵌入参数干扰�
 </tr>
 </tbody>
 </table></div>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <a class="pager-card pager-prev" href="../parallelism/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 4：分布式并行训练 (L7–8)</span></a>
-    <a class="pager-card pager-next" href="../inference/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 6：LLM 推理系统 (L10)</span></a>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336: Language Modeling from Scratch (Spring 2026)</a> 整理编写（Percy Liang &amp; Tatsunori Hashimoto）。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../parallelism/"><span class="pager-dir">← 上一章 (Part 4)</span><span class="pager-title">分布式并行训练 (L7–8)</span></a>
+        <a class="pager-card next" href="../inference/"><span class="pager-dir">下一章 (Part 6) →</span><span class="pager-title">LLM 推理系统 (L10)</span></a>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一缩放定律的历史脉络与理论直觉">一、缩放定律的历史脉络与理论直觉</a></li><li class="toc-h3"><a href="#11-从理论样本复杂度上界到神经缩放曲线">1.1 从理论样本复杂度上界到神经缩放曲线</a></li><li class="toc-h3"><a href="#12-双对数线性幂律的数学根源">1.2 双对数线性幂律的数学根源</a></li><li class="toc-h2"><a href="#二进阶数据缩放定律分布偏移配比与有限数据重复">二、进阶数据缩放定律：分布偏移、配比与有限数据重复</a></li><li class="toc-h3"><a href="#21-数据组成与分布偏移hashimoto-2021">2.1 数据组成与分布偏移（Hashimoto 2021）</a></li><li class="toc-h3"><a href="#22-数据受限缩放多轮重复的边际递减muennighoff-et-al-2023">2.2 数据受限缩放：多轮重复的边际递减（Muennighoff et al. 2023）</a></li><li class="toc-h3"><a href="#23-算力不受限场景与尺度自适应数据筛选">2.3 算力不受限场景与尺度自适应数据筛选</a></li><li class="toc-h2"><a href="#三面向模型工程的超参数缩放定律">三、面向模型工程的超参数缩放定律</a></li><li class="toc-h3"><a href="#31-架构与优化器选择">3.1 架构与优化器选择</a></li><li class="toc-h3"><a href="#32-深度宽度纵横比与参数异质性">3.2 深度、宽度、纵横比与参数异质性</a></li><li class="toc-h3"><a href="#33-临界批次大小critical-batch-size-btextcrit">3.3 临界批次大小（Critical Batch Size, $B_{\text{crit}}$）</a></li><li class="toc-h3"><a href="#34-学习率漂移与下游任务的涌现警示">3.4 学习率漂移与下游任务的“涌现”警示</a></li><li class="toc-h2"><a href="#四计算最优缩放kaplan-vs-chinchilla-与三种拟合方法">四、计算最优缩放：Kaplan vs Chinchilla 与三种拟合方法</a></li><li class="toc-h3"><a href="#41-联合模型-数据缩放函数形式">4.1 联合模型-数据缩放函数形式</a></li><li class="toc-h3"><a href="#42-chinchilla-的三种拟合方法">4.2 Chinchilla 的三种拟合方法</a></li><li class="toc-h3"><a href="#43-可执行代码isoflop-拟合approach-2与参数化联合拟合approach-3">4.3 可执行代码：IsoFLOP 拟合（Approach 2）与参数化联合拟合（Approach 3）</a></li><li class="toc-h3"><a href="#44-为何-kaplan-与-chinchilla-结论截然不同">4.4 为何 Kaplan 与 Chinchilla 结论截然不同？</a></li><li class="toc-h3"><a href="#45-超越训练计算最优面向推理的过训练inference-aware-scaling">4.5 超越训练计算最优：面向推理的过训练（Inference-Aware Scaling）</a></li><li class="toc-h2"><a href="#五现代前沿大模型缩放实战剖析lecture-11">五、现代前沿大模型缩放实战剖析（Lecture 11）</a></li><li class="toc-h3"><a href="#51-实战案例一minicpm清华2024-mup-wsd-调度">5.1 实战案例一：MiniCPM（清华，2024）—— $\mu$P + WSD 调度</a></li><li class="toc-h3"><a href="#52-实战案例二deepseek-llm2024-经验超参幂律-多阶段衰减-非嵌入-isoflop">5.2 实战案例二：DeepSeek LLM（2024）—— 经验超参幂律 + 多阶段衰减 + 非嵌入 IsoFLOP</a></li><li class="toc-h3"><a href="#53-20242026-前沿缩放配方与低精度缩放全景">5.3 2024–2026 前沿缩放配方与低精度缩放全景</a></li><li class="toc-h2"><a href="#六优化器缩放超参定律与-muon">六、优化器缩放、超参定律与 Muon</a></li><li class="toc-h3"><a href="#61-stepfun-超参缩放定律研究li-et-al-2025">6.1 StepFun 超参缩放定律研究（Li et al. 2025）</a></li><li class="toc-h3"><a href="#62-优化器基准评测与外推的三大陷阱">6.2 优化器基准评测与外推的三大陷阱</a></li><li class="toc-h3"><a href="#63-muon-优化器与矩阵正交化更新">6.3 Muon 优化器与矩阵正交化更新</a></li><li class="toc-h2"><a href="#七最大更新参数化mup深入解析">七、最大更新参数化（$\mu$P）深入解析</a></li><li class="toc-h3"><a href="#71-动机与实证稳定性cerebras-gpt">7.1 动机与实证稳定性：Cerebras-GPT</a></li><li class="toc-h3"><a href="#72-quotbaby-mupquot基于谱条件的极简推导yang-et-al-2023">7.2 &amp;quot;Baby $\mu$P&amp;quot;：基于谱条件的极简推导（Yang et al. 2023）</a></li><li class="toc-h3"><a href="#73-transformer-各层-mup-vs-标准参数化sp完整对照表">7.3 Transformer 各层 $\mu$P vs 标准参数化（SP）完整对照表</a></li><li class="toc-h3"><a href="#74-mup-的工程鲁棒性与已知失效边界">7.4 $\mu$P 的工程鲁棒性与已知失效边界</a></li><li class="toc-h2"><a href="#八isoflop-拟合实战陷阱与-assignment-3-工程指南">八、IsoFLOP 拟合实战陷阱与 Assignment 3 工程指南</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>
   
 </body>
