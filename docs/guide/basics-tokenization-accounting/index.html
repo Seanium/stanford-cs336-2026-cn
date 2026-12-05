@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L1–L2：课程全景、BPE 分词与 PyTorch 资源核算 | Stanford CS336 (Spring 2026) 交互精学版</title>
+  <meta name="description" content="Byte-level BPE、einops、FLOPs / 显存账本与数值格式（FP8/BF16）" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('cs336-theme');
+        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
+        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
+      } catch (e) {}
+    })();
+    window.MathJax = {
+      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
+      svg: { fontCache: 'global' }
+    };
+  </script>
+  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+</head>
+<body class="edition-guide">
+  <div class="progress-bar" id="progressBar"></div>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-badge">精学版</span>
+        <span class="brand-title">CS336 · Spring 2026</span>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <div class="version-switch" role="group" aria-label="版本切换">
+        <a class="version-pill active" href="./" title="结构化卡片 + 推导展开 + 交互实验">交互精学版</a>
+        <a class="version-pill" href="../../basics-tokenization-accounting/" title="完整讲义、代码与作业覆盖">完整讲义版</a>
+      </div>
+      <a class="topbar-link" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn github-link" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="全书目录">
+      <div class="sidebar-inner"><div class="sidebar-group-title">总览与基础</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>2026 课程总览与日程</span></a>
+<a class="nav-link active" href="../basics-tokenization-accounting/"><span class="nav-part">P1</span><span>分词与资源核算 (L1–2)</span></a>
+<a class="nav-link" href="../architectures-moe/"><span class="nav-part">P2</span><span>现代架构与 MoE (L3–4)</span></a>
+<div class="sidebar-group-title">系统与扩展</div>
+<a class="nav-link" href="../gpus-kernels-triton/"><span class="nav-part">P3</span><span>GPU/TPU 与 Triton (L5–6)</span></a>
+<a class="nav-link" href="../parallelism/"><span class="nav-part">P4</span><span>分布式并行训练 (L7–8)</span></a>
+<a class="nav-link" href="../scaling-laws/"><span class="nav-part">P5</span><span>Scaling Laws (L9 & 11)</span></a>
+<div class="sidebar-group-title">推理、评测与数据</div>
+<a class="nav-link" href="../inference/"><span class="nav-part">P6</span><span>LLM 推理系统 (L10)</span></a>
+<a class="nav-link" href="../evaluation/"><span class="nav-part">P7</span><span>模型评估体系 (L12)</span></a>
+<a class="nav-link" href="../data-engineering/"><span class="nav-part">P8</span><span>预训练数据工程 (L13–14)</span></a>
+<div class="sidebar-group-title">对齐、多模态与作业</div>
+<a class="nav-link" href="../post-training-rlvr/"><span class="nav-part">P9</span><span>后训练与 RLVR (L15–16)</span></a>
+<a class="nav-link" href="../multimodality/"><span class="nav-part">P10</span><span>多模态基础模型 (L17)</span></a>
+<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></div>
+    </aside>
+    <main class="main-content">
+      <article class="chapter-article">
+        <header class="chapter-header">
+          <div class="chapter-meta-row">
+            <span class="chapter-part">Part 1</span>
+            <span class="edition-tag tag-guide">交互精学版 · 概念拆解 + 推导 + 实验</span>
+          </div>
+          <h1>L1–L2：课程全景、BPE 分词与 PyTorch 资源核算</h1>
+          <p class="chapter-subtitle">Byte-level BPE、einops、FLOPs / 显存账本与数值格式（FP8/BF16）</p>
+        </header>
+        <div class="chapter-body"><p>本精学版聚焦 Stanford CS336（Spring 2026）第 1–2 讲最核心的<strong>系统第一性原理与定量推导</strong>：如何将文本高效压缩为离散 Token，如何在写下一行训练代码之前用数学账本精准预测任意 Transformer 的<strong>算力（FLOPs）、硬件瓶颈（Roofline）、静态与激活显存（Bytes）以及多卡训练时长</strong>。</p>
+<div class="guide-hero-grid">
+  <div class="guide-card accent-blue">
+    <div class="guide-card-title">核心公理：效率 × 资源</div>
+    <p>Accuracy = Efficiency × Resources。CS336 五大支柱（Basics / Systems / Scaling / Data / Alignment）全部服务于在固定算力与数据预算下压榨硬件与算法效率。</p>
+  </div>
+  <div class="guide-card accent-green">
+    <div class="guide-card-title">Byte-Level BPE 分词</div>
+    <p>在 256 基础字节上通过预分词正则 + 贪心高频合并构造可控词表，以压缩比 <em>r</em> 将注意力二次计算量压缩为 <em>1/r²</em>，且彻底消除 OOV。</p>
+  </div>
+  <div class="guide-card accent-amber">
+    <div class="guide-card-title">算力账本与 Roofline</div>
+    <p>从矩阵乘 2mnp 逐步推导出 Transformer 训练的 6ND 法则，并用算术强度（AI）划清计算受限（训练/Prefill）与访存受限（逐元素/Decode）的硬件边界。</p>
+  </div>
+  <div class="guide-card accent-red">
+    <div class="guide-card-title">显存账本与 16Ψ 法则</div>
+    <p>精算混合精度 AdamW 的 16 字节/参数静态显存、动态激活显存随 B·S·L 的膨胀规律，以及梯度累积与 √L 激活检查点的时空权衡。</p>
+  </div>
+</div>
+<hr>
+<h2 id="一从零构建的工程视角为什么系统与规模不可分割">一、从零构建的工程视角：为什么系统与规模不可分割？</h2>
+<div class="intuition-box"><div class="box-label">核心洞察 · 渗漏的抽象（Leaky Abstractions）</div>
+<p>与操作系统或编译器不同，大语言模型栈中的高层抽象无法屏蔽底层物理约束：</p>
+<ul>
+<li>分词器如何切分空格、数字与多语言 UTF-8 字节，直接改变有效上下文长度与算术推理难度；</li>
+<li>GPU 显存带宽与 Tensor Core 峰值算力之间存在近 <strong>300× 的算术强度鸿沟</strong>，直接决定了架构中哪些算子昂贵、哪些算子免费；</li>
+<li>小模型（$<1\text{B}$）上占主导的 FLOPs 模块和能力表现未必线性外推到百亿规模。因此，真正能跨规模迁移的是<strong>机制（Mechanics）</strong>与<strong>定量核算思维（Mindset）</strong>。</li>
+</ul>
+</div>
+<figure class="book-figure"><img src="../../assets/images/roller-flops.png" alt="不同参数规模下 Attention 与 MLP 占总 FLOPs 比例的变化：小模型上的性能热点未必等同于百亿模型的真实瓶颈" loading="lazy" /><figcaption>不同参数规模下 Attention 与 MLP 占总 FLOPs 比例的变化：小模型上的性能热点未必等同于百亿模型的真实瓶颈</figcaption></figure>
+<p>CS336 的五大技术支柱构成了从原始字节到对齐智能体的完整闭环：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>阶段</th>
+<th>核心支柱</th>
+<th>效率视角下的核心矛盾</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Part 1</strong></td>
+<td><strong>Basics（分词、架构、训练）</strong></td>
+<td>平衡表达能力（Expressivity）、梯度稳定性（Stability）与硬件效率（Efficiency）</td>
+</tr>
+<tr>
+<td><strong>Part 2</strong></td>
+<td><strong>Systems（核函数、并行、推理）</strong></td>
+<td>最小化 HBM 与跨卡通信的数据搬运量（Operator Fusion / Tiling / Sharding）</td>
+</tr>
+<tr>
+<td><strong>Part 3</strong></td>
+<td><strong>Scaling Laws（缩放定律）</strong></td>
+<td>用低成本小规模实验构建 Scaling Recipe（$\text{FLOPs}\to\text{超参}$），预测目标规模 Loss</td>
+</tr>
+<tr>
+<td><strong>Part 4</strong></td>
+<td><strong>Data（评测、过滤、去重、配比）</strong></td>
+<td>剔除噪声与重复语料，避免在低信息密度 Token 上消耗昂贵的 $6ND$ 算力</td>
+</tr>
+<tr>
+<td><strong>Part 5</strong></td>
+<td><strong>Alignment（SFT / DPO / GRPO）</strong></td>
+<td>利用弱监督（评判比生成容易）提升推理能力，在异步 Rollout 吞吐与 On-policyness 间权衡</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../../assets/images/transformer-architecture.png" alt="原始 Transformer 架构结构图：现代 LLM 在此骨架上系统性替换了归一化位置、激活函数、位置编码与注意力投影形态" loading="lazy" /><figcaption>原始 Transformer 架构结构图：现代 LLM 在此骨架上系统性替换了归一化位置、激活函数、位置编码与注意力投影形态</figcaption></figure>
+<hr>
+<h2 id="二bpe-分词器的数学权衡与渐进构造">二、BPE 分词器的数学权衡与渐进构造</h2>
+<h3 id="21-为什么必须做子词压缩">2.1 为什么必须做子词压缩？</h3>
+<p>任何分词器都在解决一个双目标权衡：<strong>词表规模 $V$</strong>（决定 Embedding 与 LM Head 矩阵大小及词元稀疏度）与<strong>字节压缩比 $r = \frac{L_{\text{bytes}}}{L_{\text{tokens}}}$</strong>（决定输入序列长度）。</p>
+<div class="formula-card"><div class="box-label">定量推导 · 压缩比 r 对自注意力计算量的平方级杠杆</div>
+<p>设一段原始文本的 UTF-8 字节长度为 $L_b$。若分词器的平均压缩比为 $r$（例如英文 BPE 中 $r \approx 4\text{ bytes/token}$），则送入 Transformer 的序列长度为 $S = L_b / r$：</p>
+<ul>
+<li>线性投影（Q/K/V/O 与 MLP）的 FLOPs 与 $S$ 成正比，下降为字节级的 $\frac{1}{r}$；</li>
+<li>标准自注意力矩阵乘 $Q K^\top \in \mathbb{R}^{S \times S}$ 与 $\text{Attn}\cdot V$ 的 FLOPs 与 $S^2$ 成正比，下降为字节级的：</li>
+</ul>
+<p>\[\frac{\text{FLOPs}_{\text{attn}}(\text{BPE})}{\text{FLOPs}_{\text{attn}}(\text{Byte})} = \left(\frac{L_b / r}{L_b}\right)^2 = \frac{1}{r^2}\]</p>
+<p>当 $r = 4$ 时，BPE 仅通过前置压缩就将自注意力二次项计算量与 KV Cache 长度分别缩减为纯字节模型的 <strong>$1/16$</strong> 与 <strong>$1/4$</strong>。同时，由于多字节 UTF-8 字符（如汉字占 3 字节、Emoji 占 4 字节）在未充分训练的词表中容易被拆碎，其<strong>多语言生育率（Tokens per Character）</strong>会显著升高，直接压缩该语言的等效上下文窗口。</p>
+</div>
+<figure class="book-figure"><img src="../../assets/images/tokenized-example.png" alt="分词器将原始字符串映射为整数 Token ID 序列：前置空格、标点与高频词根会被组合成独立词元" loading="lazy" /><figcaption>分词器将原始字符串映射为整数 Token ID 序列：前置空格、标点与高频词根会被组合成独立词元</figcaption></figure>
+<div class="compare-grid">
+<div class="compare-card"><h4>Character &amp; Byte 分词的极端困境</h4>
+    <ul>
+      <li><strong>字符级（Unicode 码点）</strong>：Unicode 17.0 含 159,801 字符，词表极大且长尾极度稀疏，同时英文压缩比仅 $1.0$，兼占最差两端。</li>
+      <li><strong>字节级（UTF-8）</strong>：$V=256$ 彻底消除 OOV，但压缩比恒为 $1.0$，序列长度膨胀 $4\times$，二次注意力算力膨胀 $16\times$。</li>
+    </ul></div>
+<div class="compare-card"><h4>Word vs Byte-Level BPE</h4>
+    <ul>
+      <li><strong>词级（Word）</strong>：压缩比高但词表无界；未见词退化为 <code>&lt;UNK&gt;</code>，破坏信息且使不同词表的困惑度不可比。</li>
+      <li><strong>Byte-Level BPE</strong>：从 256 字节起步，通过 $K$ 轮高频相邻对合并获得 $V=256+K$ 词表，无 OOV 且压缩比达 $3.5\text{–}4.5\times$。</li>
+    </ul></div>
+</div>
+<h3 id="22-逐步拆解生产级-byte-level-bpe-流程">2.2 逐步拆解生产级 Byte-Level BPE 流程</h3>
+<p><span class="step-badge">Step 1</span><strong>特殊词元切分与 UTF-8 预分词（Pre-tokenization）</strong>：先按 <code>&lt;|endoftext|&gt;</code> 等特殊 Token 切分文档防止其被拆散，再用 GPT-2 / <code>tiktoken</code> 正则表达式 <code>r"""'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"""</code> 将文本拆为独立预分词块并统计词频，<strong>严禁跨块合并</strong>（避免产生 <code>dog!</code> 与 <code>dog.</code> 等语义割裂词元）。</p>
+<p><span class="step-badge">Step 2</span><strong>高频相邻字节对统计与确定性合并</strong>：在所有预分词块内部统计相邻对 $(a, b)$ 的加权频次；每轮选出最高频对（平局时选择<strong>字典序较大</strong>的字节对以保证确定性），分配新 ID <code>256 + i</code>，写入 <code>vocab[new_id] = vocab[a] + vocab[b]</code> 与 <code>merges[(a, b)] = new_id</code>，并增量更新受影响的相邻对计数。</p>
+<p><span class="step-badge">Step 3</span><strong>高效编码与无损解码</strong>：推理 <code>encode()</code> 时先切分特殊词元并做相同正则预分词，在每个预分词块的字节序列中循环寻找合并优先级最高（训练序号最小）的相邻对进行合并；<code>decode()</code> 时先将所有 Token ID 查表映射为字节串并用 <code>b"".join(...)</code> 拼接，最后统一执行 <code>.decode("utf-8", errors="replace")</code>（切忌逐字节单独 UTF-8 解码）。</p>
+<p>下方交互模拟器展示了 BPE 逐轮统计最高频相邻对、合并生成新词元并实时提升压缩比的完整过程：</p>
+<div class="interactive-widget" data-widget="cs336-bpe-lab"></div>
+<hr>
+<h2 id="三pytorch-内存布局浮点格式与-roofline-硬件边界">三、PyTorch 内存布局、浮点格式与 Roofline 硬件边界</h2>
+<h3 id="31-张量的物理存储与步幅索引">3.1 张量的物理存储与步幅索引</h3>
+<p>PyTorch 中任意 $k$ 维张量底层都是一维连续字节数组（<code>untyped_storage()</code>），逻辑维度仅由三元组 <code>(shape, stride, storage_offset)</code> 解释。</p>
+<div class="formula-card"><div class="box-label">核心公式 · 行主序（Row-Major）物理地址映射</div>
+<p>对于形状为 $(d_0, d_1, \dots, d_{k-1})$、步幅为 $(s_0, s_1, \dots, s_{k-1})$、起始偏移为 $o$ 的张量，逻辑元素 $X[i_0, i_1, \dots, i_{k-1}]$ 在一维存储区中的线性索引为：</p>
+<p>\[\text{idx}(i_0, \dots, i_{k-1}) = o + \sum_{j=0}^{k-1} i_j \cdot s_j\]</p>
+<ul>
+<li><strong>行主序连续条件</strong>：$s_{k-1} = 1$，且对任意 $j < k-1$ 满足 $s_j = \prod_{m=j+1}^{k-1} d_m$。</li>
+<li><strong>为什么 <code>transpose()</code> 是零拷贝却会破坏连续性？</strong> 对形状 <code>(4, 8)</code>、步幅 <code>(8, 1)</code> 的张量执行 <code>transpose(0, 1)</code>，PyTorch 仅将元信息改为形状 <code>(8, 4)</code>、步幅 <code>(1, 8)</code>，完全不搬动显存数据；但此时 $s_1 = 8 \ne 1$，物理内存不再按行连续，因此在调用 <code>.view()</code> 前必须显式执行 <code>.contiguous()</code> 触发重排拷贝（或使用 <code>einops.rearrange</code> 清晰表达轴重排）。</li>
+</ul>
+</div>
+<figure class="book-figure"><img src="../../assets/images/cpu-gpu.png" alt="CPU 主机内存与 GPU 高带宽显存（HBM）物理分离：模型权重、输入批次与中间激活必须驻留 GPU 显存才能发挥并行计算能力" loading="lazy" /><figcaption>CPU 主机内存与 GPU 高带宽显存（HBM）物理分离：模型权重、输入批次与中间激活必须驻留 GPU 显存才能发挥并行计算能力</figcaption></figure>
+<h3 id="32-浮点格式演进为什么-bf16-与-fp8-取代了-fp16">3.2 浮点格式演进：为什么 BF16 与 FP8 取代了 FP16？</h3>
+<p>在 LLM 训练中，<strong>动态范围（由指数位 $E$ 决定）远比小数精度（由尾数位 $M$ 决定）更重要</strong>：梯度和激活跨越多个数量级，一旦指数位不足就会迅速下溢为 0 或上溢为 <code>Inf</code>。</p>
+<figure class="book-figure"><img src="../../assets/images/fp32.png" alt="FP32（1+8+23）单精度浮点位布局：最高精度基准，也是混合精度训练中主权重与优化器状态的默认格式" loading="lazy" /><figcaption>FP32（1+8+23）单精度浮点位布局：最高精度基准，也是混合精度训练中主权重与优化器状态的默认格式</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/fp16.png" alt="FP16（1+5+10）半精度浮点位布局：仅 5 位指数导致最小正规数约 6.1e-5，1e-8 直接下溢归零" loading="lazy" /><figcaption>FP16（1+5+10）半精度浮点位布局：仅 5 位指数导致最小正规数约 6.1e-5，1e-8 直接下溢归零</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/bf16.png" alt="BF16（1+8+7）脑浮点位布局：保留与 FP32 完全相同的 8 位指数，消除下溢风险，成为当前 LLM 训练默认低精度格式" loading="lazy" /><figcaption>BF16（1+8+7）脑浮点位布局：保留与 FP32 完全相同的 8 位指数，消除下溢风险，成为当前 LLM 训练默认低精度格式</figcaption></figure>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>格式</th>
+<th>字节</th>
+<th>位分配 (S/E/M)</th>
+<th>关键特性与训练角色</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>FP32</strong></td>
+<td>4 B</td>
+<td>1 / 8 / 23</td>
+<td>混合精度中的主权重（Master Weights）、AdamW 一二阶矩、Softmax / RMSNorm 归约</td>
+</tr>
+<tr>
+<td><strong>FP16</strong></td>
+<td>2 B</td>
+<td>1 / 5 / 10</td>
+<td>指数位窄，<code>1e-8</code> 直接下溢为 0，训练需手动 Loss Scaling</td>
+</tr>
+<tr>
+<td><strong>BF16</strong></td>
+<td>2 B</td>
+<td>1 / 8 / 7</td>
+<td>具备与 FP32 同等的 $10^{\pm 38}$ 动态范围，前向/反向矩阵乘主力</td>
+</tr>
+<tr>
+<td><strong>FP8 (E4M3 / E5M2)</strong></td>
+<td>1 B</td>
+<td>1/4/3 &amp; 1/5/2</td>
+<td>E4M3（$[-448,448]$）存前向权重与激活；E5M2（$[-57344,57344]$）存反向梯度</td>
+</tr>
+<tr>
+<td><strong>NVFP4</strong></td>
+<td>0.5 B</td>
+<td>4-bit + 分块缩放</td>
+<td>16 个离散值配合每块独立缩放因子，Blackwell 架构支持（如 Nemotron 3 Super）</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="33-roofline-推导矩阵乘多大才能喂饱-h100">3.3 Roofline 推导：矩阵乘多大才能喂饱 H100？</h3>
+<figure class="book-figure"><img src="../../assets/images/compute-memory.png" alt="GPU 计算单元（SMs）与显存（HBM）之间的带宽瓶颈：算子的算术强度决定其受限于算力还是带宽" loading="lazy" /><figcaption>GPU 计算单元（SMs）与显存（HBM）之间的带宽瓶颈：算子的算术强度决定其受限于算力还是带宽</figcaption></figure>
+<div class="formula-card"><div class="box-label">逐步推导 · Roofline 算术强度与矩阵尺寸临界点</div>
+<p>设 GPU 峰值算力为 $P_{\text{peak}}$（FLOP/s），显存带宽为 $B_{\text{mem}}$（Bytes/s），其<strong>硬件算术强度拐点</strong>为：</p>
+<p>\[\text{AI}_{\text{hw}} = \frac{P_{\text{peak}}}{B_{\text{mem}}}\]</p>
+<ul>
+<li><strong>NVIDIA H100（BF16 稠密）</strong>：$P_{\text{peak}} = 989.5\text{ TFLOP/s}$，$B_{\text{mem}} = 3.35\text{ TB/s} \implies \text{AI}_{\text{hw}} \approx \mathbf{295\text{ FLOPs/Byte}}$。</li>
+<li><strong>NVIDIA B200（BF16 稠密）</strong>：$P_{\text{peak}} = 2250\text{ TFLOP/s}$，$B_{\text{mem}} = 8.0\text{ TB/s} \implies \text{AI}_{\text{hw}} \approx \mathbf{281\text{ FLOPs/Byte}}$。</li>
+</ul>
+<p>现在计算 BF16（2 字节/元素）下 $n \times n$ 方阵乘法 $Y = X W$ 的算术强度：</p>
+<ul>
+<li><strong>计算量</strong>：$\text{FLOPs} = 2 n^3$；</li>
+<li><strong>最小 HBM 读写量</strong>（读 $X$、读 $W$、写 $Y$）：$\text{Bytes} = 3 \times (2 n^2) = 6 n^2$；</li>
+<li><strong>算子算术强度</strong>：</li>
+</ul>
+<p>\[\text{AI}_{\text{matmul}} = \frac{2 n^3}{6 n^2} = \frac{n}{3}\]</p>
+<p>欲使算子进入<strong>计算受限区</strong>（$\text{AI}_{\text{matmul}} \ge \text{AI}_{\text{hw}}$），方阵边长必须满足：</p>
+<p>\[n \ge 3 \cdot \text{AI}_{\text{hw}} \approx 3 \times 295 = 885\]</p>
+<p>同理，对于一般矩形矩阵乘 $(M \times K) \times (K \times N)$（典型如推理时 Batch 大小为 $B$ 的线性投影 $M = B,\; K = N = d$），当 $B \ll d$ 时读权重 $2 d^2$ 主导总流量，算术强度退化为 $\frac{2 B d^2}{2 d^2} = B$——<strong>这就是为何单样本自回归 Decode（$B=1,\; \text{AI}\approx 1 \ll 295$）严重访存受限，必须通过增大推理 Batch Size 逼近 $B \approx 295$ 才能充分利用 GPU 算力！</strong></p>
+</div>
+<hr>
+<h2 id="四逐步推导-transformer-训练的-flops-与显存账本">四、逐步推导 Transformer 训练的 FLOPs 与显存账本</h2>
+<h3 id="41-精确推导2nd-to-4nd-to-6nd-究竟从何而来">4.1 精确推导：$2ND \to 4ND \to 6ND$ 究竟从何而来？</h3>
+<figure class="book-figure"><img src="../../assets/images/deep-network.png" alt="深度网络前向与反向计算图：每层线性变换在前向做 1 次矩阵乘，反向须分别对激活与权重各做 1 次同等规模矩阵乘" loading="lazy" /><figcaption>深度网络前向与反向计算图：每层线性变换在前向做 1 次矩阵乘，反向须分别对激活与权重各做 1 次同等规模矩阵乘</figcaption></figure>
+<div class="formula-card"><div class="box-label">逐步推导 · 从单个线性层到完整 SwiGLU Transformer 的 FLOPs 账本</div>
+<p><span class="step-badge">Step 1</span><strong>单层线性变换的 1 : 2 前反向比例</strong></p>
+<p>设单层输入激活 $H_{\text{in}} \in \mathbb{R}^{T \times d_{\text{in}}}$（$T = B \cdot S$ 为当前批次总 Token 数），权重 $W \in \mathbb{R}^{d_{\text{in}} \times d_{\text{out}}}$（参数量 $N_\ell = d_{\text{in}} d_{\text{out}}$）：</p>
+<ul>
+<li><strong>前向传播</strong> $H_{\text{out}} = H_{\text{in}} W$：需要 $2 T d_{\text{in}} d_{\text{out}} = \mathbf{2 T N_\ell}$ FLOPs。</li>
+<li><strong>反向传播</strong>需要执行<strong>两次</strong>矩阵乘：
+<ol>
+<li>计算上游激活梯度 $\nabla_{H_{\text{in}}}\mathcal{L} = (\nabla_{H_{\text{out}}}\mathcal{L}) W^\top$：需要 $2 T d_{\text{out}} d_{\text{in}} = 2 T N_\ell$ FLOPs；</li>
+<li>计算本层权重梯度 $\nabla_{W}\mathcal{L} = H_{\text{in}}^\top (\nabla_{H_{\text{out}}}\mathcal{L})$：需要 $2 d_{\text{in}} T d_{\text{out}} = 2 T N_\ell$ FLOPs。</li>
+</ol>
+</li>
+<li><strong>单层小计</strong>：前向 $2 T N_\ell$，反向 $4 T N_\ell$，合计 <strong>$6 T N_\ell$ FLOPs</strong>。</li>
+</ul>
+<p><span class="step-badge">Step 2</span><strong>逐项展开现代 Pre-Norm SwiGLU Transformer 单层的前向矩阵乘</strong></p>
+<p>设隐层维度为 $d$，前馈层宽度为 $d_{\text{ff}}$（SwiGLU 通常取 $d_{\text{ff}} = \frac{8}{3}d$），层数为 $L$，序列长度为 $S$，批大小为 $B$（$T = B S$）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>模块内矩阵乘法</th>
+<th>张量形状变化</th>
+<th>单层参数量</th>
+<th>单层前向 FLOPs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Q / K / V 线性投影</strong></td>
+<td>$(T, d) \times (d, d) \times 3$</td>
+<td>$3 d^2$</td>
+<td>$6 T d^2$</td>
+</tr>
+<tr>
+<td><strong>注意力打分 $Q K^\top$</strong></td>
+<td>$B \cdot H \cdot [(S, d_h) \times (d_h, S)]$</td>
+<td>$0$（无参数）</td>
+<td>$2 B S^2 d = 2 T S d$</td>
+</tr>
+<tr>
+<td><strong>注意力加权 $\text{Attn}\cdot V$</strong></td>
+<td>$B \cdot H \cdot [(S, S) \times (S, d_h)]$</td>
+<td>$0$（无参数）</td>
+<td>$2 B S^2 d = 2 T S d$</td>
+</tr>
+<tr>
+<td><strong>输出投影 $W_O$</strong></td>
+<td>$(T, d) \times (d, d)$</td>
+<td>$d^2$</td>
+<td>$2 T d^2$</td>
+</tr>
+<tr>
+<td><strong>SwiGLU 前馈层（$W_1, W_3, W_2$）</strong></td>
+<td>$(T, d)\to(T, d_{\text{ff}})\times 2$ + $(T, d_{\text{ff}})\to(T, d)$</td>
+<td>$3 d\, d_{\text{ff}} \approx 8 d^2$</td>
+<td>$6 T d\, d_{\text{ff}} \approx 16 T d^2$</td>
+</tr>
+<tr>
+<td><strong>单层 Transformer Block 合计</strong></td>
+<td>—</td>
+<td>$N_{\text{layer}} = 4 d^2 + 3 d\, d_{\text{ff}} \approx 12 d^2$</td>
+<td>$2 T N_{\text{layer}} + 4 T S d$</td>
+</tr>
+</tbody>
+</table></div>
+<p><span class="step-badge">Step 3</span><strong>汇总 $L$ 层 + 输出词表投影（LM Head）得到精确总 FLOPs</strong></p>
+<p>设模型非嵌入投影总参数量为 $N = L (4 d^2 + 3 d\, d_{\text{ff}}) + d V$（输入 Embedding 是查表操作，FLOPs 为 0；输出 LM Head 为 $(T, d) \times (d, V)$，前向贡献 $2 T d V$）。汇总全模型一次前向与反向（反向取前向的 2 倍）：</p>
+<p>\[\text{FLOPs}_{\text{fwd}} = 2 T N + 4 L T S d\]</p>
+<p>\[\text{FLOPs}_{\text{step}} = \text{FLOPs}_{\text{fwd}} + \text{FLOPs}_{\text{bwd}} = \underbrace{6 T N}_{\text{线性投影主导项}} + \underbrace{12 L T S d}_{\text{上下文二次修正项}}\]</p>
+<p>对比两项之比（利用 $N_{\text{layer}} \approx 12 d^2$）：</p>
+<p>\[\frac{\text{注意力二次项}}{\text{线性投影项}} \approx \frac{12 L T S d}{6 T (12 L d^2)} = \frac{S}{6 d}\]</p>
+<p><strong>深刻结论</strong>：当上下文长度 $S \ll 6 d$ 时（例如 $d=4096,\; S=2048 \implies S/(6d) \approx 8\%$），线性投影主导全模型计算，<strong>$C \approx 6 N D$ 是极佳近似</strong>；但当进入超长上下文（如 $S = 16384$ 甚至 $128\text{K}$ 且 $S \gtrsim 6 d$）时，注意力二次项 $12 L T S d$ 将超过全部线性层成为绝对算力瓶颈！</p>
+</div>
+<h3 id="42-精确推导16psi-静态显存与动态激活显存">4.2 精确推导：$16\Psi$ 静态显存与动态激活显存</h3>
+<div class="formula-card"><div class="box-label">逐步推导 · 混合精度 AdamW 的 16Ψ 静态显存与激活显存缩放</div>
+<p><span class="step-badge">Step 1</span><strong>静态显存（仅依赖总参数量 $\Psi$，与 Batch Size 无关）</strong></p>
+<p>在标准混合精度 AdamW 训练中，为了避免 BF16 精度下微小步长更新（$\alpha_t \cdot m / \sqrt{v} \sim 10^{-5}$）在加到较大权重上时被截断丢失，优化器通常维护一份 <strong>FP32 主权重副本（Master Weights）</strong> 与 FP32 一阶/二阶矩：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>张量</th>
+<th>精度</th>
+<th>每参数字节数</th>
+<th>存在原因</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>模型权重（前/反向计算副本）</td>
+<td>BF16</td>
+<td>$2\text{ B}$</td>
+<td>驱动 Tensor Core 高速矩阵乘</td>
+</tr>
+<tr>
+<td>参数梯度</td>
+<td>BF16</td>
+<td>$2\text{ B}$</td>
+<td>反向传播累加梯度</td>
+</tr>
+<tr>
+<td>FP32 主权重（Master Copy）</td>
+<td>FP32</td>
+<td>$4\text{ B}$</td>
+<td>防止小步长更新在 BF16 下发生舍入停滞（Rounding Stall）</td>
+</tr>
+<tr>
+<td>AdamW 一阶矩 $m$</td>
+<td>FP32</td>
+<td>$4\text{ B}$</td>
+<td>维持跨步指数移动平均的数值精度</td>
+</tr>
+<tr>
+<td>AdamW 二阶矩 $v$</td>
+<td>FP32</td>
+<td>$4\text{ B}$</td>
+<td>防止梯度平方 $g^2$ 下溢</td>
+</tr>
+<tr>
+<td><strong>混合精度静态显存合计</strong></td>
+<td>—</td>
+<td><strong>$16\text{ B/param}$</strong></td>
+<td><strong>与纯 FP32 AdamW（4+4+4+4 = 16B）恰好同为 $16\Psi$ 字节！</strong></td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p>注：若省略 FP32 主权重（直接原地更新 BF16 权重或采用随机舍入 Stochastic Rounding），静态显存可降至 $2 + 2 + 4 + 4 = \mathbf{12\Psi}$ 字节（即 <code>lecture_02.py</code> 开篇速算所用的系数）。</p>
+</blockquote>
+<p><span class="step-badge">Step 2</span><strong>动态激活显存（随 $B, S, L$ 急速膨胀）</strong></p>
+<p>反向传播计算各层权重梯度和非线性导数时，必须缓存前向中间激活。对单层标准 Transformer Block（不含 FlashAttention 重算优化），缓存项包括 RMSNorm 输入、QKV/O 输入、注意力分数 $Q K^\top$ 与 Softmax 概率（形状 $(B, H, S, S)$）以及 SwiGLU 的门控与激活输入，总元素量级为：</p>
+<p>\[\text{Mem}_{\text{act}}(\text{BF16}) \approx 2 L \cdot \Big(c_1 B S d + c_2 B H S^2\Big)\text{ bytes}\]</p>
+<p>其中典型系数 $c_1 \approx 10\text{–}16$（含残差、QKV、MLP 中间态），$c_2 \approx 2\text{–}4$（注意力得分与概率矩阵）。采用 FlashAttention 消除显式 $S \times S$ 矩阵存储后，激活显存退化为线性项 $O(B S L d)$；再叠加词表 Logits $(B, S, V)$ 的交叉熵缓存（FP32 下 $4 B S V$ 字节，在 $V=128\text{K}\text{–}200\text{K}$ 时极其可观），即构成完整峰值显存。</p>
+<p><span class="step-badge">Step 3</span><strong>为什么每隔 $\sqrt{L}$ 层设置激活检查点是最优折中？</strong></p>
+<p>设网络共 $L$ 层，每隔 $k$ 层保存 1 个检查点，则：</p>
+<ul>
+<li><strong>检查点常驻显存</strong>：共存储 $L / k$ 个边界激活；</li>
+<li><strong>反向重算工作区显存</strong>：反向恢复某一长度为 $k$ 的分段时，需临时保存该段内全部 $k$ 层激活；</li>
+<li><strong>峰值激活显存</strong>为两者之和 $M(k) \propto \frac{L}{k} + k$。由均值不等式 $\frac{L}{k} + k \ge 2\sqrt{L}$，当且仅当：</li>
+</ul>
+<p>\[k^* = \sqrt{L}\]</p>
+<p>时，峰值激活显存取得全局最小值 <strong>$O(\sqrt{L})$</strong>！同时，每一层在整个反向过程中<strong>至多被重算一次</strong>，因此额外计算量恰好等于 1 次前向传播（$2ND$），总训练算力仅从 $6ND$ 增至 <strong>$8ND$（+33%）</strong>。</p>
+</div>
+<p>使用下方交互账本工具，亲自调节参数量 $N$、训练 Token 数 $D$ 与 H100 卡数，直观验证 $6ND$、$16\Psi$ 静态显存与单卡可容纳性阈值：</p>
+<div class="interactive-widget" data-widget="cs336-accounting"></div>
+<hr>
+<h2 id="五核心要点速览与定量自测练习">五、核心要点速览与定量自测练习</h2>
+<div class="takeaway"><p><strong>本讲工程速查卡片</strong></p>
+<ol>
+<li><strong>BPE 黄金铁律</strong>：256 字节起步 + GPT-2/tiktoken 正则预分词（禁跨边界合并）+ 字典序平局裁决 + 特殊词元保护 + 整串 UTF-8 解码。</li>
+<li><strong>算力铁律</strong>：线性投影前向 $2ND$、反向 $4ND$、总计 $6ND$；长上下文（$S \gtrsim 6d$）必须计入注意力二次项 $+12 L T S d$。</li>
+<li><strong>Roofline 铁律</strong>：H100 BF16 拐点 $\approx 295\text{ FLOPs/Byte}$；逐元素算子（ReLU/GELU）与单样本 Decode（矩阵-向量乘）均严重访存受限，大矩阵乘（训练/Prefill）才计算受限。</li>
+<li><strong>显存铁律</strong>：混合精度 AdamW 静态显存为 $16\Psi$（含主权重）或 $12\Psi$（无主权重）；激活显存受控于梯度累积（$\div K$）与 $\sqrt{L}$ 激活检查点（$O(L)\to O(\sqrt{L})$，算力 $+33\%$）。</li>
+</ol>
+</div>
+<h3 id="定量自测练习">定量自测练习</h3>
+<details class="problem-details"><summary>思考题 1：UTF-8 多字节解码陷阱与压缩比计算</summary><div class="details-body"><p><strong>题目</strong>：</p>
+<ol>
+<li>为什么下面这个看似合理的解码函数在处理 <code>&quot;你好&quot;.encode(&quot;utf-8&quot;)</code> 时会直接崩溃？<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">decode_wrong</span>(<span class="hljs-params">bytestring: <span class="hljs-built_in">bytes</span></span>) -&gt; <span class="hljs-built_in">str</span>:
+    <span class="hljs-keyword">return</span> <span class="hljs-string">&quot;&quot;</span>.join([<span class="hljs-built_in">bytes</span>([b]).decode(<span class="hljs-string">&quot;utf-8&quot;</span>) <span class="hljs-keyword">for</span> b <span class="hljs-keyword">in</span> bytestring])
+</code></pre>
+</li>
+<li>某篇英文文章共 $100{,}000$ 字节。若 Byte-Level BPE 分词器达到 $4.0\text{ bytes/token}$ 的压缩比，相较纯字节分词器，单层标准自注意力中 $Q K^\top$ 矩阵乘法的 FLOPs 降低了多少倍？</li>
+</ol>
+<p><strong>解答</strong>：</p>
+<ol>
+<li>UTF-8 是变长编码，汉字 <code>&quot;你&quot;</code> 编码为 3 字节 <code>b&quot;\xe4\xbd\xa0&quot;</code>，其中每个单字节的值均 $\ge 128$（最高位为 1），单独拿出来都不是合法的 UTF-8 字符序列。<code>bytes([b]).decode(&quot;utf-8&quot;)</code> 试图逐字节独立解码，立刻抛出 <code>UnicodeDecodeError</code>。正确做法是将全部字节拼接为一个完整 <code>bytes</code> 对象后统一调用 <code>.decode(&quot;utf-8&quot;, errors=&quot;replace&quot;)</code>。</li>
+<li>纯字节分词器序列长度 $S_{\text{byte}} = 100{,}000$；压缩比 $r = 4.0$ 时 BPE 序列长度 $S_{\text{bpe}} = 25{,}000$。由于 $Q K^\top$ 的 FLOPs 为 $2 B S^2 d \propto S^2$，计算量降低为原来的 $(1/4)^2 = \mathbf{1/16}$（即 <strong>降低 16 倍</strong>）。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 2：H100 上独立运行 GELU vs ReLU 及推理 Batch 临界值</summary><div class="details-body"><p><strong>题目</strong>：
+NVIDIA H100 的 BF16 稠密峰值为 $989.5\text{ TFLOP/s}$，HBM 带宽为 $3.35\text{ TB/s}$。</p>
+<ol>
+<li>对长度为 $n = 2^{20}$ 的 BF16 向量独立执行 ReLU（$n$ FLOPs）与 GELU（约 $20n$ FLOPs），分别计算两者的通信时间、计算时间与理论执行时间（假设通信与计算完全重叠）。为何 GELU 算力大 20 倍却并不更慢？</li>
+<li>在自回归 Decode 阶段，考虑单个线性层 $W \in \mathbb{R}^{d \times d}$（$d = 8192$，BF16 存储），批大小为 $B$。近似忽略输入/输出激活的微小读写，估算需要多大的批大小 $B$ 才能让该投影从访存受限转为计算受限？</li>
+</ol>
+<p><strong>解答</strong>：</p>
+<ol>
+<li>两种算子在 BF16 下均需读取 $2n$ 字节并写回 $2n$ 字节，总流量 $\text{Bytes} = 4n = 4 \times 1{,}048{,}576 \approx 4.194 \times 10^6\text{ B}$。
+<ul>
+<li><strong>通信时间</strong>（两者相同）：$T_{\text{comm}} = \frac{4.194\times 10^6}{3.35\times 10^{12}} \approx \mathbf{1.25\ \mu s}$。</li>
+<li><strong>ReLU 计算时间</strong>：$T_{\text{comp, ReLU}} = \frac{1.049\times 10^6}{989.5\times 10^{12}} \approx 0.00106\ \mu s$。</li>
+<li><strong>GELU 计算时间</strong>：$T_{\text{comp, GELU}} = \frac{20.97\times 10^6}{989.5\times 10^{12}} \approx 0.0212\ \mu s$。</li>
+<li>两者均满足 $T_{\text{comp}} \ll T_{\text{comm}}$（算术强度分别为 $0.25$ 与 $5.0$，远低于硬件拐点 $295$），总耗时 $T = \max(T_{\text{comm}}, T_{\text{comp}}) \approx 1.25\ \mu s$，完全被 HBM 带宽锁死。</li>
+</ul>
+</li>
+<li>矩阵乘 $(B \times d) \times (d \times d)$ 的计算量为 $2 B d^2$，读权重矩阵流量为 $2 d^2$（当 $B \ll d$ 时激活读写 $4Bd$ 可忽略），算术强度 $\text{AI} \approx \frac{2 B d^2}{2 d^2} = B$。要达到 H100 拐点 $\text{AI}_{\text{hw}} \approx 295$，至少需要 <strong>$B \approx 295$</strong>（若计入读写激活，解 $\frac{2Bd^2}{2d^2 + 4Bd} = 295$ 得 $B \approx 318$）。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 3：GPT-2 XL 在短上下文（S=1024）与长上下文（S=16384）下的前向 FLOPs 迁移</summary><div class="details-body"><p><strong>题目</strong>：
+沿用 CS336 Assignment 1 的 GPT-2 XL 现代架构配置：$L = 48$，$d = 1600$，$H = 25$，$d_{\text{ff}} = 4288$（SwiGLU 三矩阵 $W_1, W_2, W_3$），$V = 50{,}257$，批大小 $B = 1$。</p>
+<ol>
+<li>当上下文长度 $S = 1024$ 时，计算单次前向传播中 (a) 全部线性投影（含 LM Head）的 FLOPs 与 (b) 全部注意力矩阵乘（$QK^\top$ 与 $\text{Attn}\cdot V$）的 FLOPs 及其占比。</li>
+<li>当上下文长度增至 $S = 16{,}384$（增大 $16\times$）时，这两部分的占比如何变化？</li>
+</ol>
+<p><strong>解答</strong>：</p>
+<ol>
+<li>先计算非嵌入线性投影总参数量 $N$：
+<ul>
+<li>单层注意力投影（$W_Q, W_K, W_V, W_O$）：$4 d^2 = 4 \times 1600^2 = 10.24\text{ M}$；</li>
+<li>单层 SwiGLU（$W_1, W_2, W_3$）：$3 \times 1600 \times 4288 = 20.5824\text{ M}$；</li>
+<li>$48$ 层总计：$48 \times 30.8224\text{ M} \approx 1.4795\text{ B}$；</li>
+<li>LM Head：$d \times V = 1600 \times 50{,}257 \approx 80.41\text{ M}$；</li>
+<li>非嵌入总投影参数 $N \approx 1.560\text{ B}$。</li>
+<li><strong>$S = 1024$ 前向 FLOPs</strong>（合计 $3.517\text{ TFLOPs}$）：
+<ul>
+<li>线性投影：$2 S N = 2 \times 1024 \times 1.560\times 10^9 \approx \mathbf{3.195\text{ TFLOPs}}$（占 <strong>90.8%</strong>）；</li>
+<li>注意力二次项：$4 L S^2 d = 4 \times 48 \times 1024^2 \times 1600 \approx \mathbf{0.322\text{ TFLOPs}}$（占 <strong>9.2%</strong>）。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>$S = 16{,}384$（$16\times$）前向 FLOPs</strong>：
+<ul>
+<li>线性投影按 $S$ 线性增长 $16\times$：$3.195 \times 16 \approx \mathbf{51.12\text{ TFLOPs}}$（占比跌至 <strong>38.3%</strong>）；</li>
+<li>注意力二次项按 $S^2$ 平方增长 $256\times$：$0.322 \times 256 \approx \mathbf{82.46\text{ TFLOPs}}$（占比飙升至 <strong>61.7%</strong>，总计 $133.58\text{ TFLOPs}$）。</li>
+<li>验证速算公式：$\frac{S}{6d} = \frac{16384}{6 \times 1600} \approx 1.71$，注意力计算量已反超全部线性投影之和，直观印证了长上下文下 $6ND$ 近似失效的现象。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 4：8× H100 训练 70B 模型为何必须引入模型/优化器并行与检查点？</summary><div class="details-body"><p><strong>题目</strong>：
+假设在 1 台 8× H100（80 GB/卡，总显存 640 GB）节点上使用标准混合精度 AdamW（含 FP32 主权重，静态显存 $16\text{ Bytes/param}$）训练一个 70B 参数模型。</p>
+<ol>
+<li>仅静态显存需要多少 GB？能否放进单台 8× H100 节点？</li>
+<li>若模型缩小为 14B 参数，静态显存切分到 8 卡后每卡占多少 GB？若不启用激活检查点时每卡激活显存为 96 GB，采用梯度累积（微批数 $K=4$）后每卡峰值显存能否安全装入 80 GB H100？</li>
+</ol>
+<p><strong>解答</strong>：</p>
+<ol>
+<li>70B 参数的混合精度 AdamW 静态显存为 $70 \times 10^9 \times 16\text{ B} = \mathbf{1120\text{ GB}}$（约 $1.04\text{ TiB}$），远超单节点 8× H100 的 $640\text{ GB}$ 总显存上限（即使采用无主权重的 $12\text{ B/param}$ 也需 $840\text{ GB} > 640\text{ GB}$），因此必须跨多节点切分（ZeRO-3 / FSDP + Tensor/Pipeline Parallelism）。</li>
+<li>对于 14B 模型：
+<ul>
+<li>全部静态显存 $= 14 \times 16 = 224\text{ GB}$；通过 ZeRO-3 / FSDP 均匀切分到 8 卡，每卡静态显存 $= 224 / 8 = \mathbf{28\text{ GB}}$。</li>
+<li>不做梯度累积时，每卡总显存 $= 28 + 96 = 124\text{ GB} > 80\text{ GB}$（OOM）。</li>
+<li>开启 $K=4$ 步梯度累积后，每步微批次激活显存压缩至 $96 / 4 = \mathbf{24\text{ GB}}$，每卡总峰值显存降至 $28 + 24 = \mathbf{52\text{ GB}} < 80\text{ GB}$，在留足 PyTorch 显存池碎片与通信缓冲区后可稳定运行。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+</div>
+        
+        <nav class="chapter-pager" aria-label="章节导航">
+    <a class="pager-card pager-prev" href="../index.html"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 0：2026 课程总览与日程</span></a>
+    <a class="pager-card pager-next" href="../architectures-moe/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 2：现代架构与 MoE (L3–4)</span></a>
+  </nav>
+        <footer class="site-footer">
+          <p>基于 <a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336: Language Modeling from Scratch (Spring 2026)</a> 整理编写（Percy Liang &amp; Tatsunori Hashimoto）。</p>
+        </footer>
+      </article>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一从零构建的工程视角为什么系统与规模不可分割">一、从零构建的工程视角：为什么系统与规模不可分割？</a></li><li class="toc-h2"><a href="#二bpe-分词器的数学权衡与渐进构造">二、BPE 分词器的数学权衡与渐进构造</a></li><li class="toc-h3"><a href="#21-为什么必须做子词压缩">2.1 为什么必须做子词压缩？</a></li><li class="toc-h3"><a href="#22-逐步拆解生产级-byte-level-bpe-流程">2.2 逐步拆解生产级 Byte-Level BPE 流程</a></li><li class="toc-h2"><a href="#三pytorch-内存布局浮点格式与-roofline-硬件边界">三、PyTorch 内存布局、浮点格式与 Roofline 硬件边界</a></li><li class="toc-h3"><a href="#31-张量的物理存储与步幅索引">3.1 张量的物理存储与步幅索引</a></li><li class="toc-h3"><a href="#32-浮点格式演进为什么-bf16-与-fp8-取代了-fp16">3.2 浮点格式演进：为什么 BF16 与 FP8 取代了 FP16？</a></li><li class="toc-h3"><a href="#33-roofline-推导矩阵乘多大才能喂饱-h100">3.3 Roofline 推导：矩阵乘多大才能喂饱 H100？</a></li><li class="toc-h2"><a href="#四逐步推导-transformer-训练的-flops-与显存账本">四、逐步推导 Transformer 训练的 FLOPs 与显存账本</a></li><li class="toc-h3"><a href="#41-精确推导2nd-to-4nd-to-6nd-究竟从何而来">4.1 精确推导：$2ND \to 4ND \to 6ND$ 究竟从何而来？</a></li><li class="toc-h3"><a href="#42-精确推导16psi-静态显存与动态激活显存">4.2 精确推导：$16\Psi$ 静态显存与动态激活显存</a></li><li class="toc-h2"><a href="#五核心要点速览与定量自测练习">五、核心要点速览与定量自测练习</a></li><li class="toc-h3"><a href="#定量自测练习">定量自测练习</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>

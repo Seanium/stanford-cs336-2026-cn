@@ -1,0 +1,979 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L1–L2：课程全景、BPE 分词与 PyTorch 资源核算 | Stanford CS336 (Spring 2026) 完整讲义版</title>
+  <meta name="description" content="Byte-level BPE、einops、FLOPs / 显存账本与数值格式（FP8/BF16）" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('cs336-theme');
+        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
+        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
+      } catch (e) {}
+    })();
+    window.MathJax = {
+      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
+      svg: { fontCache: 'global' }
+    };
+  </script>
+  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+</head>
+<body class="edition-full">
+  <div class="progress-bar" id="progressBar"></div>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-badge">讲义版</span>
+        <span class="brand-title">CS336 · Spring 2026</span>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <div class="version-switch" role="group" aria-label="版本切换">
+        <a class="version-pill" href="../guide/basics-tokenization-accounting/" title="结构化卡片 + 推导展开 + 交互实验">交互精学版</a>
+        <a class="version-pill active" href="./" title="完整讲义、代码与作业覆盖">完整讲义版</a>
+      </div>
+      <a class="topbar-link" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn github-link" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="全书目录">
+      <div class="sidebar-inner"><div class="sidebar-group-title">总览与基础</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>2026 课程总览与日程</span></a>
+<a class="nav-link active" href="../basics-tokenization-accounting/"><span class="nav-part">P1</span><span>分词与资源核算 (L1–2)</span></a>
+<a class="nav-link" href="../architectures-moe/"><span class="nav-part">P2</span><span>现代架构与 MoE (L3–4)</span></a>
+<div class="sidebar-group-title">系统与扩展</div>
+<a class="nav-link" href="../gpus-kernels-triton/"><span class="nav-part">P3</span><span>GPU/TPU 与 Triton (L5–6)</span></a>
+<a class="nav-link" href="../parallelism/"><span class="nav-part">P4</span><span>分布式并行训练 (L7–8)</span></a>
+<a class="nav-link" href="../scaling-laws/"><span class="nav-part">P5</span><span>Scaling Laws (L9 & 11)</span></a>
+<div class="sidebar-group-title">推理、评测与数据</div>
+<a class="nav-link" href="../inference/"><span class="nav-part">P6</span><span>LLM 推理系统 (L10)</span></a>
+<a class="nav-link" href="../evaluation/"><span class="nav-part">P7</span><span>模型评估体系 (L12)</span></a>
+<a class="nav-link" href="../data-engineering/"><span class="nav-part">P8</span><span>预训练数据工程 (L13–14)</span></a>
+<div class="sidebar-group-title">对齐、多模态与作业</div>
+<a class="nav-link" href="../post-training-rlvr/"><span class="nav-part">P9</span><span>后训练与 RLVR (L15–16)</span></a>
+<a class="nav-link" href="../multimodality/"><span class="nav-part">P10</span><span>多模态基础模型 (L17)</span></a>
+<a class="nav-link" href="../assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></div>
+    </aside>
+    <main class="main-content">
+      <article class="chapter-article">
+        <header class="chapter-header">
+          <div class="chapter-meta-row">
+            <span class="chapter-part">Part 1</span>
+            <span class="edition-tag tag-full">完整讲义版 · 17 讲与 5 大作业全覆盖</span>
+          </div>
+          <h1>L1–L2：课程全景、BPE 分词与 PyTorch 资源核算</h1>
+          <p class="chapter-subtitle">Byte-level BPE、einops、FLOPs / 显存账本与数值格式（FP8/BF16）</p>
+        </header>
+        <div class="chapter-body"><p>本讲整合 Stanford CS336（Spring 2026）第 1 讲（课程导论与分词器）与第 2 讲（PyTorch 基础与资源核算）的完整内容。全课围绕一个核心工程命题展开：<strong>在给定的算力（Compute）、显存（Memory）、通信带宽（Communication Bandwidth）与数据（Data）预算下，如何从零构建并训练出性能最优的大语言模型（LLM）？</strong></p>
+<hr>
+<h2 id="一课程哲学与-2026-年大语言模型全景lecture-1">一、课程哲学与 2026 年大语言模型全景（Lecture 1）</h2>
+<h3 id="11-为什么必须从零构建">1.1 为什么必须“从零构建”？</h3>
+<p>过去十年间，AI 研究者与底层建模技术栈之间的抽象层不断抬升：</p>
+<ul>
+<li><strong>2016 年</strong>：研究者从零编写网络结构并训练自己的模型。</li>
+<li><strong>2018 年</strong>：研究者下载预训练检查点（如 BERT）并在下游任务上微调（Fine-tuning）。</li>
+<li><strong>今天</strong>：大量工作直接调用闭源 API（GPT / Claude / Gemini）进行提示工程（Prompting）或编排智能体工作流。</li>
+</ul>
+<p>抽象层的提高虽然提升了应用研发效率，但与操作系统或编程语言不同，<strong>大语言模型的抽象是严重渗漏的（Leaky Abstractions）</strong>——分词策略决定算术与多语言能力上限，底层显存与通信拓扑制约架构设计，数据过滤与配比直接决定缩放规律的斜率。想要推进基础研究，就必须具备拆解整套技术栈的能力。因此 CS336 的核心哲学是：<strong>以构建促理解（Understanding via Building）</strong>。</p>
+<p>然而，现代前沿模型已经高度工业化：</p>
+<ul>
+<li><strong>训练成本高昂</strong>：2023 年 GPT-4 的训练成本据估算达到 1 亿美元量级；2025 年 xAI 为训练 Grok 建设了包含 23 万张 GPU 的超大规模集群。</li>
+<li><strong>技术细节封闭</strong>：以 GPT-4 技术报告为代表，商业前沿模型通常不再公开架构规模、硬件配置、数据集构造或训练方法。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/gpt4-no-details.png" alt="GPT-4 技术报告中关于“不再公开架构、规模、硬件与训练细节”的原文声明" loading="lazy" /><figcaption>GPT-4 技术报告中关于“不再公开架构、规模、硬件与训练细节”的原文声明</figcaption></figure>
+<p>高校和个人研究者无法直接复现千亿至万亿参数级训练，但小模型（$<1\text{B}$ 参数）上的局部经验未必能直接外推至前沿规模。讲义中给出两个经典反例：</p>
+<ol>
+<li><strong>算力分布随规模迁移</strong>：随着模型维度与层数增大，注意力机制（Attention）与前馈网络（MLP）的 FLOPs 占比会发生显著变化；在小模型上占主导的算子未必是百亿模型上的主要瓶颈。</li>
+<li><strong>能力涌现（Emergence）</strong>：部分推理与多步任务准确率在小规模模型上接近随机，只有跨越临界算力规模后才迅速抬升。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/roller-flops.png" alt="不同参数规模下 Attention 与 MLP 占总计算量（FLOPs）比例的演化趋势" loading="lazy" /><figcaption>不同参数规模下 Attention 与 MLP 占总计算量（FLOPs）比例的演化趋势</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/wei-emergence-plot.png" alt="随着训练计算量增加，大语言模型在多种基准任务上出现的涌现现象" loading="lazy" /><figcaption>随着训练计算量增加，大语言模型在多种基准任务上出现的涌现现象</figcaption></figure>
+<p>因此，CS336 将知识明确划分为三类：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>知识类型</th>
+<th>含义与示例</th>
+<th>跨规模可迁移性</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>机制（Mechanics）</strong></td>
+<td>系统与算法的精确运作方式（Transformer 前反向、Triton 核函数、张量并行、AdamW 更新）</td>
+<td><strong>强迁移</strong></td>
+</tr>
+<tr>
+<td><strong>工程思维（Mindset）</strong></td>
+<td>压榨硬件利用率、坚持做资源核算、用缩放定律而非拍脑袋做超参决策</td>
+<td><strong>强迁移</strong></td>
+</tr>
+<tr>
+<td><strong>直觉（Intuitions）</strong></td>
+<td>具体的数据配比、激活函数、架构细节在目标规模下哪一种更优</td>
+<td><strong>仅部分迁移</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>许多重要建模决策在当下仍缺乏完备的理论证明，更多来自系统化消融实验。讲义特意引用了 Noam Shazeer 提出 SwiGLU 论文中的名言：“我们无法解释为何这些架构有效，姑且归因于某种神秘的恩赐（divine benevolence）。”</p>
+<figure class="book-figure"><img src="../assets/images/divine-benevolence.png" alt="Noam Shazeer 在 GLU Variants 论文中关于 SwiGLU 有效性解释的经典原文节选" loading="lazy" /><figcaption>Noam Shazeer 在 GLU Variants 论文中关于 SwiGLU 有效性解释的经典原文节选</figcaption></figure>
+<h3 id="12-苦涩的教训the-bitter-lesson与效率视角">1.2 苦涩的教训（The Bitter Lesson）与效率视角</h3>
+<p>对 Rich Sutton《The Bitter Lesson》常见的<strong>误读</strong>是“只要堆算力就行，算法不重要”；而<strong>正确的理解</strong>是：<strong>能够随算力良性缩放的算法（Algorithms that scale）才真正重要</strong>。模型最终精度满足核心关系：</p>
+<p>\[\text{Accuracy} = \text{Efficiency} \times \text{Resources}\]</p>
+<p>规模越大，效率的杠杆效应越惊人——在数亿美元的训练预算下，任何低效设计都会造成巨额浪费。历史研究表明，2012 至 2019 年间仅靠算法进步就在 ImageNet 上带来了 <strong>44 倍的算力效率提升</strong>。CS336 整门课程的所有模块都统一在“固定计算与数据预算下最大化效率”的视角下：</p>
+<ul>
+<li><strong>系统（Systems）</strong>：直接压榨硬件算力与带宽利用率。</li>
+<li><strong>分词（Tokenization）</strong>：直接建模原始字节虽优雅，但在现有 Transformer 架构下序列过长、算力开销过大。</li>
+<li><strong>架构（Architecture）</strong>：GQA、MLA、滑动窗口注意力、MoE 等演进大多为了降低显存占用（尤其是 KV Cache）或减少激活 FLOPs。</li>
+<li><strong>数据过滤（Data Filtering）</strong>：避免把昂贵的梯度更新浪费在低质或重复语料上。</li>
+<li><strong>缩放定律（Scaling Laws）</strong>：用小规模低成本实验预测大模型的最优超参数与最终损失。</li>
+</ul>
+<h3 id="13-语言模型的演进脉络与-2026-开源生态">1.3 语言模型的演进脉络与 2026 开源生态</h3>
+<p>课程梳理了从信息论到 2026 年自主智能体（Autonomous Agents）的完整谱系：</p>
+<ol>
+<li><strong>前神经网络时代（2010 年前）</strong>：Shannon（1950）用语言模型测度英语信息熵；Brants et al.（2007）的大规模 $N$-gram 语言模型用于机器翻译与语音识别。</li>
+<li><strong>神经网络基础构件（2010 年代）</strong>：LSTM（1997）、Bengio 神经语言模型（2003）、Seq2Seq（2014）、Adam（2014）、Bahdanau 注意力（2015）、Transformer（2017）、MoE（2017）以及 GPipe / ZeRO / Megatron-LM 等分布式并行范式。</li>
+<li><strong>早期基础模型（2010 年代末）</strong>：ELMo（LSTM 预训练+微调）、BERT（双向 Transformer）、Google T5 11B（将一切 NLP 任务统一为 Text-to-Text）。</li>
+<li><strong>全面拥抱缩放（Scaling Era）</strong>：GPT-2（1.5B，首次展现零样本能力）→ Kaplan Scaling Laws（2020，确立缩放可预测性）→ GPT-3（175B，上下文学习 In-Context Learning）→ PaLM（540B，参数巨大但数据训练不足 Undertrained）→ DeepMind Chinchilla（70B，提出算力最优缩放定律）。</li>
+<li><strong>开源与开放权重浪潮（至 2026 Spring）</strong>：
+<ul>
+<li><strong>早期复现尝试</strong>：EleutherAI（The Pile 与 GPT-J）、Meta OPT-175B（遭遇大量硬件故障）、BigScience BLOOM-176B。</li>
+<li><strong>高水平开放权重模型（Open-Weight：权重 + 技术报告）</strong>：Meta Llama 1/2/3、Mistral / Mixtral、DeepSeek（67B / V2 / V3 / R1 / V3.2）、Alibaba Qwen（2.5 / 3）、Moonshot Kimi（1.5 / K2.5）、Z.ai GLM（4.5 / 5）、MiniMax M2.5、Xiaomi MiMo V2——其能力已逼近闭源前沿模型。</li>
+<li><strong>全栈开源模型（Open-Source：权重 + 论文 + 代码 + 数据）</strong>：AI2 OLMo 1/2/3、NVIDIA Nemotron 15B / 3、Stanford Marin 8B / 32B（开放研发过程）。</li>
+</ul>
+</li>
+</ol>
+<p>与此同时，语言模型的交互范式也经历了四代跃迁：<strong>2018（BERT）用于微调 → 2020（GPT-3）用于提示 → 2022（ChatGPT）用于对话 → 2026（Agents）用于自主规划与工具调用</strong>。虽然底层构件（注意力、核函数、优化器）未变，但系统规格发生剧变——超长上下文与高吞吐低延迟推理变得前所未有地关键。</p>
+<h3 id="14-课程五大支柱与五大工程作业">1.4 课程五大支柱与五大工程作业</h3>
+<p>CS336 Spring 2026 围绕五大支柱组织教学，并配套 5 个无脚手架（仅提供单元测试与 <code>adapters.py</code> 接口）的高强度作业：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>支柱模块</th>
+<th>核心技术内容</th>
+<th>对应作业（Spring 2026）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>1. Basics（基础）</strong></td>
+<td>Byte-level BPE 分词、Transformer 架构（RMSNorm/SwiGLU/RoPE/GQA/MLA/SSM/MoE）、交叉熵、AdamW/SOAP/Muon、初始化与调度</td>
+<td><strong>Assignment 1</strong>：从零实现 BPE、Transformer、AdamW 与训练循环，在 TinyStories &amp; OpenWebText 训练并参与 <strong>B200 45 分钟困惑度榜单</strong></td>
+</tr>
+<tr>
+<td><strong>2. Systems（系统）</strong></td>
+<td>资源核算、Roofline 分析、Nsight Profiling、CUDA/Triton 算子融合与 Tiling（FlashAttention）、DP/TP/PP/SP/EP 并行、Prefill/Decode 推理优化</td>
+<td><strong>Assignment 2</strong>：用 Triton 手写融合 RMSNorm / FlashAttention 核函数、实现 DDP 与优化器状态切分并做 Profiling</td>
+</tr>
+<tr>
+<td><strong>3. Scaling Laws（缩放定律）</strong></td>
+<td>Scaling Recipe（$\text{FLOPs} \to \text{超参}$）、$\mu\text{P}$ 超参迁移、Chinchilla IsoFLOP 拟合（$D \approx 20N$）、推理最优权衡</td>
+<td><strong>Assignment 3</strong>：在给定 FLOPs 预算下调用训练 API 采样、拟合缩放定律并外推目标规模最优超参与 Loss 预测</td>
+</tr>
+<tr>
+<td><strong>4. Data（数据工程）</strong></td>
+<td>内部/外部评测（Perplexity、GPQA、HLE、SWE-Bench、Terminal-Bench）、HTML/PDF 抽取、质量与有害内容过滤、Bloom Filter/MinHash 去重、RegMix/OLMix 配比、合成重写</td>
+<td><strong>Assignment 4</strong>：从 Common Crawl 原始 HTML 清洗、训练质量/有害性分类器、实现 MinHash 去重并在固定 Token 预算下最小化困惑度</td>
+</tr>
+<tr>
+<td><strong>5. Alignment（对齐与后训练）</strong></td>
+<td>弱监督（评判比生成更容易）、Generate-Score-Update 闭环、PPO / DPO / GRPO、异步 Rollout 推理与 On-policyness 权衡</td>
+<td><strong>Assignment 5</strong>：从零实现 DPO 与 GRPO 等对齐与推理强化学习算法</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../assets/images/tokenized-example.png" alt="语言模型基础设施五大支柱中的核心起点：将原始文本映射为整数 Token 序列的示例" loading="lazy" /><figcaption>语言模型基础设施五大支柱中的核心起点：将原始文本映射为整数 Token 序列的示例</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/transformer-architecture.png" alt="原始 Transformer 架构总览，现代 LLM 在其基础上演进了 Pre-Norm、RMSNorm、RoPE、SwiGLU、GQA/MLA 与 MoE" loading="lazy" /><figcaption>原始 Transformer 架构总览，现代 LLM 在其基础上演进了 Pre-Norm、RMSNorm、RoPE、SwiGLU、GQA/MLA 与 MoE</figcaption></figure>
+<p>在架构与训练设计中，所有技术取舍本质上都是在平衡三个目标：<strong>表达能力（Expressivity）</strong>、<strong>数值稳定性（Stability，使参数与梯度范数停留在合理区间）</strong>以及<strong>硬件效率（Efficiency，同时兼顾训练与推理）</strong>。</p>
+<figure class="book-figure"><img src="../assets/images/prefill-decode.png" alt="LLM 推理的两个阶段：Prefill 阶段并行处理提示词（计算受限）与 Decode 阶段逐 Token 生成（访存受限）" loading="lazy" /><figcaption>LLM 推理的两个阶段：Prefill 阶段并行处理提示词（计算受限）与 Decode 阶段逐 Token 生成（访存受限）</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/chinchilla-isoflop.png" alt="Chinchilla IsoFLOP 曲线：在不同固定 FLOPs 预算下搜索最优参数量 N，从而外推 D ≈ 20N 的算力最优缩放律" loading="lazy" /><figcaption>Chinchilla IsoFLOP 曲线：在不同固定 FLOPs 预算下搜索最优参数量 N，从而外推 D ≈ 20N 的算力最优缩放律</figcaption></figure>
+<hr>
+<h2 id="二分词器演进与-byte-level-bpe-从零实现lecture-1">二、分词器演进与 Byte-Level BPE 从零实现（Lecture 1）</h2>
+<h3 id="21-分词的形式化定义与关键评估指标">2.1 分词的形式化定义与关键评估指标</h3>
+<p>计算机中的原始文本通常表示为 Unicode 字符串（例如 <code>&quot;Hello, 🌍! 你好!&quot;</code>），而语言模型是在离散整数序列（Token IDs）上定义概率分布 $p_\theta(x_{1:T})$。因此，分词器（Tokenizer）需要提供一对互逆映射 <code>encode</code> 与 <code>decode</code>：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> abc <span class="hljs-keyword">import</span> ABC
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Tokenizer</span>(<span class="hljs-title class_ inherited__">ABC</span>):
+    <span class="hljs-string">&quot;&quot;&quot;分词器抽象接口：实现字符串与整数 Token 序列之间的可逆转换。&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">encode</span>(<span class="hljs-params">self, string: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+        <span class="hljs-keyword">raise</span> NotImplementedError
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">decode</span>(<span class="hljs-params">self, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">str</span>:
+        <span class="hljs-keyword">raise</span> NotImplementedError
+</code></pre>
+<p>以 OpenAI 的现代 <code>tiktoken</code> 分词器（<code>o200k_base</code>，用于 GPT-4o / GPT-5 系列）为例，检验编解码往返一致性（Roundtrip）与压缩比：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> tiktoken
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">get_compression_ratio</span>(<span class="hljs-params">string: <span class="hljs-built_in">str</span>, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">float</span>:
+    <span class="hljs-string">&quot;&quot;&quot;返回平均每个 Token 压缩的 UTF-8 字节数（Bytes per Token）。&quot;&quot;&quot;</span>
+    num_bytes = <span class="hljs-built_in">len</span>(<span class="hljs-built_in">bytes</span>(string, encoding=<span class="hljs-string">&quot;utf-8&quot;</span>))
+    num_tokens = <span class="hljs-built_in">len</span>(indices)
+    <span class="hljs-keyword">return</span> num_bytes / num_tokens
+
+tokenizer = tiktoken.get_encoding(<span class="hljs-string">&quot;o200k_base&quot;</span>)
+string = <span class="hljs-string">&quot;Hello, 🌍! 你好!&quot;</span>
+indices = tokenizer.encode(string)
+reconstructed = tokenizer.decode(indices)
+<span class="hljs-keyword">assert</span> string == reconstructed
+
+ratio = get_compression_ratio(string, indices)
+vocab_size = tokenizer.n_vocab  <span class="hljs-comment"># 200,019</span>
+</code></pre>
+<p>通过观察现代分词器的实际切分行为，可以发现三条重要规律：</p>
+<ol>
+<li><strong>前置空格并入词元</strong>：单词与其前面的空格通常组成单个 Token（如 <code>&quot; world&quot;</code>），因此句首的 <code>&quot;hello&quot;</code> 与句中的 <code>&quot; hello&quot;</code> 对应不同的 Token ID。</li>
+<li><strong>数字按固定位数切块</strong>：长数字会被切分为若干 1–3 位子块，这直接影响模型的算术进位能力。</li>
+<li><strong>压缩比 vs 词表大小的权衡</strong>：
+<ul>
+<li><strong>压缩比（Compression Ratio）</strong>定义为 $\text{Bytes} / \text{Tokens}$。压缩比越高，同样文本对应的序列长度越短；由于标准自注意力计算复杂度为 $O(S^2)$，缩短序列能大幅节省计算与显存。</li>
+<li><strong>词表大小（Vocabulary Size, $V$）</strong>：增大词表可提升压缩比，但会增加输入嵌入层（Embedding）与输出分类头（LM Head）的显存与计算开销，并导致低频 Token 的训练样本稀疏。</li>
+</ul>
+</li>
+<li><strong>多语言生育率（Multilingual Fertility）</strong>：对于非 ASCII 文字（中文、日文、Emoji 等），单个字符在 UTF-8 中占 3–4 字节。如果词表中针对该语言的合并规则不足，一个字符甚至会被拆分为多个字节 Token，导致平均每个词/字符耗费的 Token 数（Fertility）显著高于英文，进而压缩该语言的有效上下文窗口并推高推理成本。</li>
+</ol>
+<h3 id="22-四代分词范式的演进与对比">2.2 四代分词范式的演进与对比</h3>
+<p>在到达 Byte-Level BPE 之前，讲义依次实现了字符级、字节级与词级三种基础方案，剖析了各自的结构性缺陷。</p>
+<h4>方案 A：字符级分词（Character-based Tokenization）</h4>
+<p>利用 Python 内置的 <code>ord()</code> 与 <code>chr()</code> 直接将每个 Unicode 字符映射为码点（Code Point，例如 <code>ord(&quot;a&quot;) == 97</code>，<code>ord(&quot;🌍&quot;) == 127757</code>）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">CharacterTokenizer</span>(<span class="hljs-title class_ inherited__">Tokenizer</span>):
+    <span class="hljs-string">&quot;&quot;&quot;将字符串直接映射为 Unicode 码点整数序列。&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">encode</span>(<span class="hljs-params">self, string: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+        <span class="hljs-keyword">return</span> <span class="hljs-built_in">list</span>(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">ord</span>, string))
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">decode</span>(<span class="hljs-params">self, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">str</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-string">&quot;&quot;</span>.join(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">chr</span>, indices))
+</code></pre>
+<p><strong>缺陷（最差组合）</strong>：截至 Unicode 17.0（2025 年 9 月），Unicode 标准已定义约 <strong>159,801</strong> 个字符。字符级词表既极其庞大又极度稀疏（大量生僻字符或 Emoji 如 <code>🌍</code> 几乎不出现），同时对英文等拉丁文本压缩比仍接近 1，兼占“大词表”与“低压缩比”两大缺点。</p>
+<h4>方案 B：字节级分词（Byte-based Tokenization）</h4>
+<p>利用互联网通用的 <strong>UTF-8</strong> 变长编码将任意 Unicode 字符串转为 $0 \sim 255$ 之间的字节序列（ASCII 字符占 1 字节如 <code>b&quot;a&quot;</code>，中文通常占 3 字节，Emoji 如 <code>&quot;🌍&quot;</code> 占 4 字节 <code>b&quot;\xf0\x9f\x8c\x8d&quot;</code>）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">ByteTokenizer</span>(<span class="hljs-title class_ inherited__">Tokenizer</span>):
+    <span class="hljs-string">&quot;&quot;&quot;通过 UTF-8 将任意字符串无损映射为 0~255 的字节整数序列。&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">encode</span>(<span class="hljs-params">self, string: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+        string_bytes = string.encode(<span class="hljs-string">&quot;utf-8&quot;</span>)
+        <span class="hljs-keyword">return</span> <span class="hljs-built_in">list</span>(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">int</span>, string_bytes))
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">decode</span>(<span class="hljs-params">self, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">str</span>:
+        string_bytes = <span class="hljs-built_in">bytes</span>(indices)
+        <span class="hljs-keyword">return</span> string_bytes.decode(<span class="hljs-string">&quot;utf-8&quot;</span>)
+</code></pre>
+<p><strong>优缺点</strong>：</p>
+<ul>
+<li><strong>优点</strong>：词表固定且极小（$V = 256$），<strong>彻底消除未登录词（OOV / UNK）</strong>。相较 UTF-16/UTF-32，UTF-8 对高频 ASCII 文本不浪费零填充字节。</li>
+<li><strong>注意陷阱</strong>：不能逐字节单独调用 <code>.decode(&quot;utf-8&quot;)</code>，因为多字节 UTF-8 字符（如中文或 Emoji）必须在完整拼接后解码；且模型生成的任意字节序列可能构成非法 UTF-8 字节组合（如 <code>b&quot;\x80\x80&quot;</code>），实际解码时通常需配合 <code>errors=&quot;replace&quot;</code>。</li>
+<li><strong>致命缺陷</strong>：压缩比恒为 $1.0$（Bytes/Token = 1），英文序列长度膨胀约 4 倍，在二次复杂度的注意力机制下计算量暴增约 16 倍，且迫使模型在更长距离上捕获语义依赖。</li>
+</ul>
+<h4>方案 C：词级分词（Word-based Tokenization）</h4>
+<p>传统 NLP 使用正则表达式（如 <code>regex.findall(r&quot;\w+|.&quot;, string)</code>）按词切分，再为训练语料中出现的每个词分配整数 ID：</p>
+<ul>
+<li><strong>优点</strong>：每个 Token 具有清晰的人类语义，压缩比高。</li>
+<li><strong>缺陷</strong>：词表规模随语料无限膨胀（开放词表）；大量低频词与形态变化（如 <code>dog</code>、<code>dogs</code>、<code>dog!</code>）无法共享表示；测试集遇到未见新词只能退化为 <code>&lt;UNK&gt;</code>，既破坏信息又导致困惑度（Perplexity）评估失真。</li>
+</ul>
+<h4>四类分词方案横向对比</h4>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>分词方案</th>
+<th>词表规模 $V$</th>
+<th>典型压缩比 (Bytes/Token)</th>
+<th>OOV / UNK 问题</th>
+<th>核心工程评价</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Character</strong></td>
+<td>~150K–160K（Unicode 码点）</td>
+<td>极低（英文 = 1.0）</td>
+<td>仍有未收录字符风险</td>
+<td>词表庞大稀疏且序列过长（最差组合）</td>
+</tr>
+<tr>
+<td><strong>Byte (UTF-8)</strong></td>
+<td>固定 256</td>
+<td>恒为 1.0</td>
+<td><strong>无 OOV</strong></td>
+<td>序列过长，二次注意力算力代价不可接受</td>
+</tr>
+<tr>
+<td><strong>Word</strong></td>
+<td>无界（可达数百万）</td>
+<td>高（英文 ~4–5）</td>
+<td><strong>严重（依赖 UNK）</strong></td>
+<td>稀有词欠训练、形态割裂、破坏困惑度对比</td>
+</tr>
+<tr>
+<td><strong>Byte-Level BPE</strong></td>
+<td>可控超参（32K–200K）</td>
+<td>高（英文 ~3.5–4.5）</td>
+<td><strong>无 OOV（回退至字节）</strong></td>
+<td>当前大语言模型主流标准方案</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="23-byte-pair-encodingbpe原理与完整代码实现">2.3 Byte-Pair Encoding（BPE）原理与完整代码实现</h3>
+<p>BPE 最早由 Philip Gage（1994）作为无损数据压缩算法提出，后由 Sennrich et al.（2016）引入神经机器翻译，并由 GPT-2（Radford et al., 2019）推广为 <strong>Byte-Level BPE</strong>。其核心思想是<strong>数据驱动的贪心合并</strong>：</p>
+<ol>
+<li><strong>初始化</strong>：将初始词表设为全部 256 个单字节（ID $0 \sim 255$）。</li>
+<li><strong>迭代合并</strong>：统计当前序列中所有相邻 Token 对 $(a, b)$ 的出现频次，选出最高频的相邻对，分配一个新的词表 ID（$256 + i$），将语料中该对的所有出现替换为新 ID，并记录合并规则 $(a, b) \to \text{new\_id}$。</li>
+<li><strong>重复 $K$ 次</strong>：最终词表大小为 $256 + K$（加上特殊 Token）。高频字节序列（如 <code>b&quot; the&quot;</code>）被合并为单个 Token，低频或生僻字节序列则优雅地拆分为较短子词乃至单字节。</li>
+</ol>
+<p>下面是 <code>lecture_01.py</code> 中完整的教学版 BPE 训练与编解码实现：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> collections <span class="hljs-keyword">import</span> defaultdict
+<span class="hljs-keyword">from</span> dataclasses <span class="hljs-keyword">import</span> dataclass
+
+<span class="hljs-meta">@dataclass(<span class="hljs-params">frozen=<span class="hljs-literal">True</span></span>)</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">BPETokenizerParams</span>:
+    <span class="hljs-string">&quot;&quot;&quot;完整刻画一个 BPE 分词器所需的两张表。&quot;&quot;&quot;</span>
+    vocab: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">bytes</span>]              <span class="hljs-comment"># token_id -&gt; 对应的字节串</span>
+    merges: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>], <span class="hljs-built_in">int</span>]   <span class="hljs-comment"># (id1, id2) -&gt; 合并后的 new_id</span>
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">count_adjacent_pairs</span>(<span class="hljs-params">indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>], <span class="hljs-built_in">int</span>]:
+    <span class="hljs-string">&quot;&quot;&quot;统计序列中每对相邻 Token 的出现频次。&quot;&quot;&quot;</span>
+    counts: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>], <span class="hljs-built_in">int</span>] = defaultdict(<span class="hljs-built_in">int</span>)
+    <span class="hljs-keyword">for</span> index1, index2 <span class="hljs-keyword">in</span> <span class="hljs-built_in">zip</span>(indices, indices[<span class="hljs-number">1</span>:]):
+        counts[(index1, index2)] += <span class="hljs-number">1</span>
+    <span class="hljs-keyword">return</span> counts
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">merge</span>(<span class="hljs-params">indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>], pair: <span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>], new_index: <span class="hljs-built_in">int</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+    <span class="hljs-string">&quot;&quot;&quot;将序列中所有相邻的 pair 替换为 new_index。&quot;&quot;&quot;</span>
+    new_indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>] = []
+    i = <span class="hljs-number">0</span>
+    <span class="hljs-keyword">while</span> i &lt; <span class="hljs-built_in">len</span>(indices):
+        <span class="hljs-keyword">if</span> i + <span class="hljs-number">1</span> &lt; <span class="hljs-built_in">len</span>(indices) <span class="hljs-keyword">and</span> indices[i] == pair[<span class="hljs-number">0</span>] <span class="hljs-keyword">and</span> indices[i + <span class="hljs-number">1</span>] == pair[<span class="hljs-number">1</span>]:
+            new_indices.append(new_index)
+            i += <span class="hljs-number">2</span>
+        <span class="hljs-keyword">else</span>:
+            new_indices.append(indices[i])
+            i += <span class="hljs-number">1</span>
+    <span class="hljs-keyword">return</span> new_indices
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">train_bpe</span>(<span class="hljs-params">string: <span class="hljs-built_in">str</span>, num_merges: <span class="hljs-built_in">int</span></span>) -&gt; BPETokenizerParams:
+    <span class="hljs-string">&quot;&quot;&quot;在原始字符串上执行 num_merges 轮字节级 BPE 训练。&quot;&quot;&quot;</span>
+    indices = <span class="hljs-built_in">list</span>(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">int</span>, string.encode(<span class="hljs-string">&quot;utf-8&quot;</span>)))
+    merges: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>], <span class="hljs-built_in">int</span>] = {}
+    vocab: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">bytes</span>] = {x: <span class="hljs-built_in">bytes</span>([x]) <span class="hljs-keyword">for</span> x <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(<span class="hljs-number">256</span>)}
+
+    <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_merges):
+        counts = count_adjacent_pairs(indices)
+        <span class="hljs-comment"># 选出最高频的相邻字节对（工程实现中需按字节序确定性打破平局）</span>
+        pair = <span class="hljs-built_in">max</span>(counts, key=counts.get)
+        new_index = <span class="hljs-number">256</span> + i
+        merges[pair] = new_index
+        vocab[new_index] = vocab[pair[<span class="hljs-number">0</span>]] + vocab[pair[<span class="hljs-number">1</span>]]
+        indices = merge(indices, pair, new_index)
+
+    <span class="hljs-keyword">return</span> BPETokenizerParams(vocab=vocab, merges=merges)
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">BPETokenizer</span>(<span class="hljs-title class_ inherited__">Tokenizer</span>):
+    <span class="hljs-string">&quot;&quot;&quot;给定词表与有序合并规则的 BPE 分词器。&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, params: BPETokenizerParams</span>):
+        <span class="hljs-variable language_">self</span>.params = params
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">encode</span>(<span class="hljs-params">self, string: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+        indices = <span class="hljs-built_in">list</span>(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">int</span>, string.encode(<span class="hljs-string">&quot;utf-8&quot;</span>)))
+        <span class="hljs-comment"># 注意：教学版按序遍历所有 merges，实际工程应仅对当前序列存在的 pair 按优先级合并</span>
+        <span class="hljs-keyword">for</span> pair, new_index <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.params.merges.items():
+            indices = merge(indices, pair, new_index)
+        <span class="hljs-keyword">return</span> indices
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">decode</span>(<span class="hljs-params">self, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">str</span>:
+        bytes_list = [<span class="hljs-variable language_">self</span>.params.vocab[idx] <span class="hljs-keyword">for</span> idx <span class="hljs-keyword">in</span> indices]
+        <span class="hljs-keyword">return</span> <span class="hljs-string">b&quot;&quot;</span>.join(bytes_list).decode(<span class="hljs-string">&quot;utf-8&quot;</span>, errors=<span class="hljs-string">&quot;replace&quot;</span>)
+</code></pre>
+<p>以 <code>string = &quot;the cat in the hat&quot;</code> 执行 <code>train_bpe(string, num_merges=3)</code> 为例：</p>
+<ul>
+<li>初始 UTF-8 序列长度为 18 字节。</li>
+<li>第 1 轮：<code>'t'</code> (116) 与 <code>'h'</code> (104) 出现 2 次（或 <code>'h','e'</code> / <code>'a','t'</code> 等并列最高频），合并为 256 (<code>b&quot;th&quot;</code>)。</li>
+<li>第 2 轮：<code>(256, 101)</code> 合并为 257 (<code>b&quot;the&quot;</code>)。</li>
+<li>第 3 轮：<code>(97, 116)</code> 合并为 258 (<code>b&quot;at&quot;</code>)。</li>
+<li>对新句子 <code>&quot;the quick brown fox&quot;</code> 编码时，开头的 <code>&quot;the&quot;</code> 直接映射为单个 ID <code>257</code>，其余字节保留原始 ID，且解码严格满足 <code>decode(encode(s)) == s</code>。</li>
+</ul>
+<h3 id="24-从教学版到生产级-bpeassignment-1-核心升级">2.4 从教学版到生产级 BPE（Assignment 1 核心升级）</h3>
+<p>直接对整篇语料运行上述朴素 BPE 存在严重的效率与质量缺陷，Assignment 1 要求补充四大生产级机制：</p>
+<ol>
+<li><strong>预分词（Pre-tokenization）</strong>：
+<ul>
+<li>若直接跨全语料合并，每次迭代都要扫描整份 GB 级文本，且会跨标点合并出语义重复的词元（如 <code>dog!</code> 与 <code>dog.</code> 互不共享前缀）。</li>
+<li>现代主流分词器沿用 <strong>GPT-2 / tiktoken 正则表达式</strong>先将语料粗切为独立块（Pre-tokens），统计每个唯一预分词块在语料中的频次，<strong>严禁跨预分词边界合并</strong>：<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> regex <span class="hljs-keyword">as</span> re
+
+PAT = <span class="hljs-string">r&quot;&quot;&quot;&#x27;(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+&quot;&quot;&quot;</span>
+<span class="hljs-comment"># 示例切分结果：</span>
+<span class="hljs-comment"># re.findall(PAT, &quot;some text that i&#x27;ll pre-tokenize&quot;)</span>
+<span class="hljs-comment"># -&gt; [&#x27;some&#x27;, &#x27; text&#x27;, &#x27; that&#x27;, &#x27; i&#x27;, &quot;&#x27;ll&quot;, &#x27; pre&#x27;, &#x27;-&#x27;, &#x27;tokenize&#x27;]</span>
+</code></pre>
+</li>
+<li>实际处理大语料时使用 <code>re.finditer</code> 流式迭代并配合多进程分块（按特殊 Token 边界对齐），避免一次性将所有匹配结果驻留内存。</li>
+</ul>
+</li>
+<li><strong>确定性平局裁决（Tie-Breaking）</strong>：当多个相邻对具有相同最高频次时，必须确定性地选择<strong>字典序较大（Lexicographically Greater）</strong>的字节对，确保训练结果严格可复现。</li>
+<li><strong>特殊词元保护（Special Tokens）</strong>：文档分隔符如 <code>&lt;|endoftext|&gt;</code> 在预分词之前需先通过正则切分剥离，确保其永远作为不可分割的单一 Token ID 存在，不参与内部字节合并。</li>
+<li><strong>高效编码与增量训练</strong>：
+<ul>
+<li>训练时维护 <code>pair -&gt; 包含该 pair 的预分词块集合</code> 的倒排索引与频次增量更新，避免每轮全量重算所有词频。</li>
+<li>推理 <code>encode()</code> 时，不再遍历数万条 <code>merges</code> 规则，而是在当前序列存在的相邻对中，循环查找合并优先级最高（即训练时 rank 最小）的对进行合并。</li>
+</ul>
+</li>
+</ol>
+<blockquote>
+<p><strong>前沿展望：无分词器架构（Tokenizer-free Models）</strong>
+尽管 ByT5、MegaByte、BLT、T-FREE、H-Net 等直接以字节为输入的端到端架构展现出前景，但截至 2026 年尚未在前沿百亿/万亿规模上完全取代 BPE。任何未来替代方案都必须满足两条本质要求：(1) 主干模型仍需在序列的高层抽象块（Chunks）上运算；(2) 块大小应当动态可变，将更多建模容量分配给信息密度高的片段。</p>
+</blockquote>
+<hr>
+<h2 id="三pytorch-内存模型张量布局与低精度数值格式lecture-2">三、PyTorch 内存模型、张量布局与低精度数值格式（Lecture 2）</h2>
+<h3 id="31-两个热身估算back-of-the-envelope-calculations">3.1 两个热身估算（Back-of-the-Envelope Calculations）</h3>
+<p>在进行精细剖析之前，Lecture 2 通过两个经典的“餐巾纸估算”建立系统直觉：</p>
+<p><strong>问题 1：在 1024 张 H100 上用 15T Tokens 训练一个 70B 参数模型需要多久？</strong></p>
+<ul>
+<li>总计算量遵循经验公式 $C = 6 N D$：
+\[C = 6 \times (70 \times 10^9) \times (15 \times 10^{12}) = 6.3 \times 10^{24}\text{ FLOPs}\]</li>
+<li>单卡 H100 的 BF16 稠密峰值算力为 $1979 / 2 = 989.5\text{ TFLOP/s}$（厂商标称的 1979 TFLOP/s 含 2:4 结构化稀疏，稠密矩阵乘需折半）。</li>
+<li>假设实际模型算力利用率 $\text{MFU} = 0.5$，则 1024 卡集群每日有效算力为：
+\[989.5 \times 10^{12} \times 0.5 \times 1024 \times 86400 \approx 4.377 \times 10^{22}\text{ FLOPs/天}\]</li>
+<li>所需训练时间：
+\[\frac{6.3 \times 10^{24}}{4.377 \times 10^{22}} \approx 143.9\text{ 天}\]</li>
+</ul>
+<p><strong>问题 2：8 张 H100（单卡 80 GB 显存）用 AdamW 最多能训练多大参数量的模型？</strong></p>
+<ul>
+<li>8 卡总显存为 $8 \times 80\text{ GB} = 640\text{ GB}$。</li>
+<li>若仅计入静态状态（忽略随 Batch Size 和序列长度增长的激活值）：
+<ul>
+<li>若采用 <strong>纯 BF16 权重（2B）+ BF16 梯度（2B）+ FP32 优化器一二阶矩（4B + 4B）</strong>（共 <strong>12 字节/参数</strong>，<code>lecture_02.py</code> 基准估算）：$640\text{ GB} / 12 \approx 53.3\text{B}$ 参数。</li>
+<li>若采用生产级<strong>混合精度主权重（Master Weights）方案</strong>（BF16 权重 2B + BF16 梯度 2B + FP32 主权重 4B + FP32 一阶矩 4B + FP32 二阶矩 4B = <strong>16 字节/参数</strong>）：$640\text{ GB} / 16 = 40\text{B}$ 参数。</li>
+</ul>
+</li>
+<li>这只是理论上限——实际训练还必须为中间激活值（Activations）与框架临时缓冲区留出充足显存。</li>
+</ul>
+<h3 id="32-张量基础底层存储与步幅memory-representation-amp-strides">3.2 张量基础、底层存储与步幅（Memory Representation &amp; Strides）</h3>
+<p>在 PyTorch 中，训练所涉及的一切对象——<strong>数据（Data）、参数（Parameters）、梯度（Gradients）、优化器状态（Optimizer State）以及激活值（Activations）</strong>——全部以张量（Tensor）存储。在 Transformer 中最常见的是 4 阶张量：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> torch
+
+B = <span class="hljs-number">32</span>   <span class="hljs-comment"># Batch size</span>
+S = <span class="hljs-number">16</span>   <span class="hljs-comment"># Sequence length</span>
+H = <span class="hljs-number">16</span>   <span class="hljs-comment"># Number of attention heads</span>
+D = <span class="hljs-number">64</span>   <span class="hljs-comment"># Head dimension (d_head)</span>
+x = torch.zeros(B, S, H, D)  <span class="hljs-comment"># rank-4 tensor</span>
+</code></pre>
+<p>理解 PyTorch 的底层内存布局对避免隐式内存拷贝与编写高性能核函数至关重要：</p>
+<ul>
+<li><strong>一维连续存储区（Storage）</strong>：无论张量是几维，其元素在物理内存（CPU RAM 或 GPU HBM）中始终以<strong>行主序（Row-Major，C-contiguous）</strong>平铺在一维字节缓冲区中（可通过 <code>x.untyped_storage()</code> 访问）。</li>
+<li><strong>步幅（Stride）与偏移（Storage Offset）</strong>：PyTorch 用元信息 <code>(shape, stride, storage_offset)</code> 解释一维内存。对于二维连续矩阵 <code>x = torch.empty(4, 8)</code>，<code>x.stride() == (8, 1)</code>，即跨行移动 8 个元素、跨列移动 1 个元素。任意索引 <code>(i, j)</code> 的物理位置为：
+\[\text{addr}(i, j) = \text{offset} + i \cdot \text{stride}[0] + j \cdot \text{stride}[1]\]</li>
+<li><strong>零拷贝视图（Zero-Copy Views）与连续性（Contiguity）</strong>：
+<ul>
+<li><code>x.transpose(0, 1)</code>、<code>x[:, ::2]</code>、<code>x.view(...)</code> 仅修改元信息中的 <code>shape</code>/<code>stride</code>/<code>offset</code>，<strong>不复制底层数据</strong>，因此瞬间完成且不增加显存。</li>
+<li>经过 <code>transpose()</code> 后张量变为<strong>非连续（Non-contiguous）</strong>（<code>x.t().is_contiguous() == False</code>）。此时直接调用 <code>.view()</code> 会报错，必须先调用 <code>.contiguous()</code> 在显存中重新排布拷贝（或使用 <code>.reshape()</code> 在必要时自动触发拷贝）。</li>
+</ul>
+</li>
+<li><strong>数学记号与行主序的对应关系</strong>：PyTorch 默认行主序，线性层权重 <code>nn.Linear(d_in, d_out)</code> 存储为 $W \in \mathbb{R}^{d_{\text{out}} \times d_{\text{in}}}$，而批量输入行向量为 $X \in \mathbb{R}^{B \times d_{\text{in}}}$，因此前向计算写为 $Y = X W^\top$（与列向量数学写法 $y = Wx$ 等价）。</li>
+</ul>
+<h3 id="33-张量显存与现代浮点格式fp32-fp16-bf16-fp8-nvfp4">3.3 张量显存与现代浮点格式（FP32 / FP16 / BF16 / FP8 / NVFP4）</h3>
+<p>一个张量占用的字节数严格等于 <code>x.numel() * x.element_size()</code>。例如 GPT-3 的单个前馈层权重矩阵 <code>(12288 * 4, 12288)</code> 在 FP32 下就占用 $49152 \times 12288 \times 4 = 2304\text{ MiB} = 2.25\text{ GiB}$（约 $2.42\text{ GB}$）。</p>
+<p>深度学习对绝对精度要求低于传统科学计算，但对<strong>动态范围（Dynamic Range，决定是否上溢/下溢）</strong>极为敏感。现代 LLM 训练演进出了五代核心数值格式：</p>
+<figure class="book-figure"><img src="../assets/images/fp32.png" alt="IEEE 754 单精度浮点数 FP32 位布局：1 位符号、8 位指数、23 位尾数（4 字节）" loading="lazy" /><figcaption>IEEE 754 单精度浮点数 FP32 位布局：1 位符号、8 位指数、23 位尾数（4 字节）</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/fp16.png" alt="半精度浮点数 FP16 位布局：1 位符号、5 位指数、10 位尾数（2 字节），指数位窄易发生下溢" loading="lazy" /><figcaption>半精度浮点数 FP16 位布局：1 位符号、5 位指数、10 位尾数（2 字节），指数位窄易发生下溢</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/bf16.png" alt="Google Brain 提出的 BF16（Brain Floating Point）位布局：1 位符号、8 位指数、7 位尾数（2 字节），保持与 FP32 相同的动态范围" loading="lazy" /><figcaption>Google Brain 提出的 BF16（Brain Floating Point）位布局：1 位符号、8 位指数、7 位尾数（2 字节），保持与 FP32 相同的动态范围</figcaption></figure>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>数据格式</th>
+<th>总位宽（字节）</th>
+<th>符号 / 指数 / 尾数</th>
+<th>近似动态范围</th>
+<th>核心特性与 LLM 训练定位</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>FP32</strong></td>
+<td>32-bit（4 B）</td>
+<td>1 / 8 / 23</td>
+<td>$\pm 3.4 \times 10^{38}$</td>
+<td>精度与范围俱佳，用于主权重（Master Weights）、优化器状态与 Softmax/RMSNorm 归约</td>
+</tr>
+<tr>
+<td><strong>FP16</strong></td>
+<td>16-bit（2 B）</td>
+<td>1 / 5 / 10</td>
+<td>$\pm 6.55 \times 10^4$（最小正规数 $\sim 6\times 10^{-5}$）</td>
+<td>显存减半但极易下溢（<code>torch.tensor([1e-8], dtype=torch.float16) == 0</code>），训练需配合动态 Loss Scaling</td>
+</tr>
+<tr>
+<td><strong>BF16</strong></td>
+<td>16-bit（2 B）</td>
+<td>1 / 8 / 7</td>
+<td>$\pm 3.4 \times 10^{38}$（同 FP32）</td>
+<td>牺牲尾数分辨率换取与 FP32 相同的动态范围（<code>1e-8</code> 不下溢），<strong>当前 LLM 混合精度训练默认主力格式</strong></td>
+</tr>
+<tr>
+<td><strong>FP8 (E4M3)</strong></td>
+<td>8-bit（1 B）</td>
+<td>1 / 4 / 3</td>
+<td>$[-448, 448]$</td>
+<td>更高尾数精度，用于前向传播的权重与激活（H100 / B200 原生 Tensor Core 加速）</td>
+</tr>
+<tr>
+<td><strong>FP8 (E5M2)</strong></td>
+<td>8-bit（1 B）</td>
+<td>1 / 5 / 2</td>
+<td>$[-57344, 57344]$</td>
+<td>更宽动态范围，用于反向传播的梯度张量</td>
+</tr>
+<tr>
+<td><strong>NVFP4</strong></td>
+<td>4-bit（0.5 B）</td>
+<td>1 / 2 / 1（16 个离散值）</td>
+<td>原始值 $\in \{0, \pm 0.5, \pm 1, \pm 1.5, \pm 2, \pm 3, \pm 4, \pm 6\}$ + <strong>分块缩放因子（Per-block Scale）</strong></td>
+<td>2025 NVIDIA Blackwell 引入；通过局部共享缩放因子扩展动态范围，Nemotron 3 Super 已采用 NVFP4 训练</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>混合精度训练（Mixed Precision Training）</strong>：
+纯 BF16 训练在累加极小权重更新量时仍会出现精度损失与不稳定，因此标准实践是在 <strong>BF16</strong> 中执行矩阵乘与保存激活/梯度，在 <strong>FP32</strong> 中保存优化器状态（及主权重）并执行数值敏感算子（如 <code>exp</code>、Softmax、RMSNorm 平方求和）。PyTorch 自动混合精度接口如下：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">with</span> torch.amp.autocast(<span class="hljs-string">&quot;cuda&quot;</span>, dtype=torch.bfloat16):
+    <span class="hljs-comment"># 矩阵乘等安全算子自动转为 BF16，exp/softmax 等保留 FP32</span>
+    y = model(x)
+</code></pre>
+<h3 id="34-cpu-与-gpu-内存迁移">3.4 CPU 与 GPU 内存迁移</h3>
+<p>PyTorch 默认在 CPU 内存中创建张量；必须将其移至 GPU 显存（HBM）才能发挥数千个并行计算核心的吞吐优势：</p>
+<figure class="book-figure"><img src="../assets/images/cpu-gpu.png" alt="CPU 内存与 GPU 显存分离架构示意图：张量需经由 PCIe 显式迁移或在目标设备上直接分配" loading="lazy" /><figcaption>CPU 内存与 GPU 显存分离架构示意图：张量需经由 PCIe 显式迁移或在目标设备上直接分配</figcaption></figure>
+<pre><code class="hljs language-python">device = torch.device(<span class="hljs-string">&quot;cuda&quot;</span> <span class="hljs-keyword">if</span> torch.cuda.is_available() <span class="hljs-keyword">else</span> <span class="hljs-string">&quot;cpu&quot;</span>)
+
+<span class="hljs-comment"># 方式 1：先在 CPU 创建再拷贝至 GPU</span>
+x = torch.zeros(<span class="hljs-number">32</span>, <span class="hljs-number">32</span>).to(device)
+
+<span class="hljs-comment"># 方式 2：直接在目标设备上下文中分配，避免不必要的 Host-&gt;Device 传输</span>
+<span class="hljs-keyword">with</span> torch.device(device):
+    x = torch.zeros(<span class="hljs-number">32</span>, <span class="hljs-number">32</span>)
+    <span class="hljs-keyword">assert</span> x.device == device
+</code></pre>
+<hr>
+<h2 id="四einops-命名张量操作lecture-2">四、<code>einops</code> 命名张量操作（Lecture 2）</h2>
+<p>传统 PyTorch 代码充斥着 <code>x.transpose(-2, -1)</code>、<code>x.view(-1, ...)</code>、<code>x.sum(dim=-1)</code> 等依赖匿名轴索引的操作，极易在多头注意力等高维变换中引入静默维度错位 Bug。CS336 强烈推荐使用 <code>einops</code> 的三大原语——<strong><code>einsum</code>（张量缩并）</strong>、<strong><code>reduce</code>（归约）</strong>与 <strong><code>rearrange</code>（维度的重排、拆分与合并）</strong>，使代码本身即文档（Documentation is Implementation）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> torch
+<span class="hljs-keyword">from</span> einops <span class="hljs-keyword">import</span> rearrange, einsum, reduce
+
+<span class="hljs-comment"># 1. einsum：显式命名维度，未出现在输出中的维度自动求和缩并；支持 `...` 任意前置批维度</span>
+x = torch.ones(<span class="hljs-number">2</span>, <span class="hljs-number">3</span>, <span class="hljs-number">4</span>)  <span class="hljs-comment"># (batch, seq1, hidden)</span>
+y = torch.ones(<span class="hljs-number">2</span>, <span class="hljs-number">3</span>, <span class="hljs-number">4</span>)  <span class="hljs-comment"># (batch, seq2, hidden)</span>
+<span class="hljs-comment"># 替代易错的 x @ y.transpose(-2, -1)</span>
+z = einsum(x, y, <span class="hljs-string">&quot;... seq1 hidden, ... seq2 hidden -&gt; ... seq1 seq2&quot;</span>)
+
+<span class="hljs-comment"># 2. reduce：按指定命名轴归约（sum / mean / max / min）</span>
+s = reduce(x, <span class="hljs-string">&quot;... hidden -&gt; ...&quot;</span>, <span class="hljs-string">&quot;sum&quot;</span>)  <span class="hljs-comment"># 替代 x.sum(dim=-1)</span>
+
+<span class="hljs-comment"># 3. rearrange：多头注意力的经典拆分 -&gt; 投影 -&gt; 合并模式</span>
+x = torch.ones(<span class="hljs-number">3</span>, <span class="hljs-number">8</span>)  <span class="hljs-comment"># (seq, total_hidden)，其中 total_hidden = heads * hidden1</span>
+w = torch.ones(<span class="hljs-number">4</span>, <span class="hljs-number">4</span>)  <span class="hljs-comment"># (hidden1, hidden2)</span>
+x = rearrange(x, <span class="hljs-string">&quot;... (heads hidden1) -&gt; ... heads hidden1&quot;</span>, heads=<span class="hljs-number">2</span>)
+x = einsum(x, w, <span class="hljs-string">&quot;... hidden1, hidden1 hidden2 -&gt; ... hidden2&quot;</span>)
+x = rearrange(x, <span class="hljs-string">&quot;... heads hidden2 -&gt; ... (heads hidden2)&quot;</span>)
+</code></pre>
+<hr>
+<h2 id="五算力核算flopsmfu-与-roofline-分析lecture-2">五、算力核算（FLOPs）、MFU 与 Roofline 分析（Lecture 2）</h2>
+<h3 id="51-flops-与-flops-的严格区分">5.1 FLOPs 与 FLOP/s 的严格区分</h3>
+<p>两个发音相同但量纲截然不同的术语必须严格区分：</p>
+<ul>
+<li><strong>FLOPs</strong>（Floating-Point Operations，复数）：<strong>计算总量</strong>，衡量一次计算执行了多少次浮点加/乘法（如训练 GPT-3 消耗了 $3.14 \times 10^{23}$ FLOPs，GPT-4 估算约 $2 \times 10^{25}$ FLOPs）。</li>
+<li><strong>FLOP/s</strong>（也写作 <strong>FLOPS</strong>）：<strong>硬件计算吞吐速率</strong>，衡量每秒能完成多少次浮点运算。</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>GPU 型号</th>
+<th>FP32 峰值（稠密）</th>
+<th>BF16 / FP16 峰值（稠密）</th>
+<th>HBM 显存带宽</th>
+<th>硬件算术强度拐点（BF16）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>NVIDIA A100</strong></td>
+<td>19.5 TFLOP/s</td>
+<td>312 TFLOP/s</td>
+<td>2.0 TB/s</td>
+<td>~156 FLOPs/Byte</td>
+</tr>
+<tr>
+<td><strong>NVIDIA H100 (SXM)</strong></td>
+<td>67.5 TFLOP/s（TF32: 495）</td>
+<td><strong>989.5 TFLOP/s</strong>（1979/2）</td>
+<td><strong>3.35 TB/s</strong></td>
+<td><strong>~295 FLOPs/Byte</strong></td>
+</tr>
+<tr>
+<td><strong>NVIDIA B200</strong></td>
+<td>75 TFLOP/s</td>
+<td><strong>2250 TFLOP/s</strong>（4.5 PFLOP/s ÷ 2）</td>
+<td><strong>8.0 TB/s</strong></td>
+<td><strong>~281 FLOPs/Byte</strong></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="52-矩阵乘法-flops-与模型算力利用率mfu">5.2 矩阵乘法 FLOPs 与模型算力利用率（MFU）</h3>
+<p>给定矩阵 $A \in \mathbb{R}^{m \times n}$ 与 $B \in \mathbb{R}^{n \times p}$，结果矩阵 $AB \in \mathbb{R}^{m \times p}$ 的每个元素需要一次长度为 $n$ 的点积（$n$ 次乘法 + $n$ 次加法，共 $2n$ FLOPs），因此总计算量为：</p>
+<p>\[\text{FLOPs}(A B) = 2 m n p\]</p>
+<p>实测 GPU 算子耗时时，<strong>必须在计时起止点显式调用 <code>torch.cuda.synchronize()</code></strong>，因为 PyTorch 的 CUDA 核函数发射是异步的，不等待同步只会测到 CPU 发射开销而非 GPU 真实执行时间：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> timeit
+<span class="hljs-keyword">import</span> torch
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">benchmark</span>(<span class="hljs-params">func, num_trials: <span class="hljs-built_in">int</span> = <span class="hljs-number">5</span></span>) -&gt; <span class="hljs-built_in">float</span>:
+    <span class="hljs-keyword">if</span> torch.cuda.is_available():
+        torch.cuda.synchronize()
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">run</span>():
+        func()
+        <span class="hljs-keyword">if</span> torch.cuda.is_available():
+            torch.cuda.synchronize()
+    <span class="hljs-keyword">return</span> timeit.timeit(run, number=num_trials) / num_trials
+
+B, D, K = <span class="hljs-number">16384</span>, <span class="hljs-number">32768</span>, <span class="hljs-number">8192</span>
+x = torch.ones(B, D, dtype=torch.bfloat16, device=<span class="hljs-string">&quot;cuda&quot;</span>)
+w = torch.randn(D, K, dtype=torch.bfloat16, device=<span class="hljs-string">&quot;cuda&quot;</span>)
+
+actual_flops = <span class="hljs-number">2</span> * B * D * K
+actual_time = benchmark(<span class="hljs-keyword">lambda</span>: x @ w)
+actual_flop_per_sec = actual_flops / actual_time
+promised_flop_per_sec = <span class="hljs-number">1979e12</span> / <span class="hljs-number">2</span>  <span class="hljs-comment"># H100 BF16 稠密峰值</span>
+mfu = actual_flop_per_sec / promised_flop_per_sec
+</code></pre>
+<p><strong>模型算力利用率（Model FLOPs Utilization, MFU）</strong>定义为观测到的有效算力与硬件理论峰值之比（不把通信和重计算计入有效 FLOPs）：</p>
+<p>\[\text{MFU} = \frac{\text{Actual FLOP/s}}{\text{Promised FLOP/s}}\]</p>
+<p>在端到端大模型训练中，<strong>$\text{MFU} \ge 0.5$ 通常已是非常优秀的水准</strong>。</p>
+<h3 id="53-算术强度arithmetic-intensity与-roofline-模型">5.3 算术强度（Arithmetic Intensity）与 Roofline 模型</h3>
+<p>为什么许多算子的 MFU 远低于 1？核心在于计算单元与显存之间的速度失衡：每次运算都要经历“从 HBM 读取输入 → 在 SM 计算单元执行运算 → 将结果写回 HBM”三个阶段。</p>
+<figure class="book-figure"><img src="../assets/images/compute-memory.png" alt="计算单元（Compute / SMs）与高带宽显存（Memory / HBM）之间的数据搬运决定了算子是计算受限还是访存受限" loading="lazy" /><figcaption>计算单元（Compute / SMs）与高带宽显存（Memory / HBM）之间的数据搬运决定了算子是计算受限还是访存受限</figcaption></figure>
+<p>假设通信与计算可以完美重叠，算子总耗时近似为 $T_{\text{total}} = \max(T_{\text{comm}}, T_{\text{comp}})$。定义两个核心比值：</p>
+<ul>
+<li><strong>硬件算术强度（Accelerator Intensity）</strong>：$\text{AI}_{\text{hw}} = \frac{\text{Peak FLOP/s}}{\text{Memory Bandwidth (Bytes/s)}}$（H100 BF16 下约为 $295\text{ FLOPs/Byte}$）。</li>
+<li><strong>算子算术强度（Arithmetic Intensity）</strong>：$\text{AI}_{\text{op}} = \frac{\text{FLOPs}}{\text{Bytes Transferred}}$。</li>
+</ul>
+<p>由此直接得到 Roofline 判定法则与理论 MFU 上界：</p>
+<ul>
+<li>当 $\text{AI}_{\text{op}} < \text{AI}_{\text{hw}}$：<strong>访存受限（Memory-bound）</strong>，计算核心大部分时间在空等显存数据搬运。</li>
+<li>当 $\text{AI}_{\text{op}} > \text{AI}_{\text{hw}}$：<strong>计算受限（Compute-bound）</strong>，可充分压榨 GPU Tensor Core。</li>
+<li>理论利用率上界：$\text{MFU} \le \min\!\left(1,\; \frac{\text{AI}_{\text{op}}}{\text{AI}_{\text{hw}}}\right)$。</li>
+</ul>
+<p>下表汇总了 <code>lecture_02.py</code> 中 5 个典型算子在 <strong>BF16（2 字节/元素）</strong> 下于 H100（拐点 $\approx 295$）上的算术强度对比：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>算子</th>
+<th>维度设定</th>
+<th>HBM 读写字节数（BF16）</th>
+<th>FLOPs</th>
+<th>算术强度 $\text{AI}_{\text{op}}$</th>
+<th>瓶颈类型</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>ReLU</strong></td>
+<td>向量 $n$</td>
+<td>$2n + 2n = 4n$</td>
+<td>$n$</td>
+<td>$0.25$</td>
+<td><strong>严重访存受限</strong></td>
+</tr>
+<tr>
+<td><strong>GELU</strong></td>
+<td>向量 $n$</td>
+<td>$2n + 2n = 4n$</td>
+<td>$\approx 20n$</td>
+<td>$5.0$</td>
+<td><strong>访存受限</strong>（独立执行时不比 ReLU 慢！）</td>
+</tr>
+<tr>
+<td><strong>向量点积</strong> $x^\top w$</td>
+<td>向量 $n$</td>
+<td>$2n + 2n + 2 \approx 4n$</td>
+<td>$2n - 1$</td>
+<td>$\approx 0.5$</td>
+<td><strong>访存受限</strong></td>
+</tr>
+<tr>
+<td><strong>矩阵-向量乘</strong> $x W$</td>
+<td>$x\in\mathbb{R}^n, W\in\mathbb{R}^{n\times n}$</td>
+<td>$2n^2 + 4n \approx 2n^2$</td>
+<td>$n(2n-1) \approx 2n^2$</td>
+<td>$\approx 1.0$</td>
+<td><strong>访存受限</strong>（推理 Decode 慢的根源）</td>
+</tr>
+<tr>
+<td><strong>矩阵-矩阵乘</strong> $X W$</td>
+<td>$n \times n$（取 $n=1024$）</td>
+<td>$3 \times 2n^2 = 6n^2$</td>
+<td>$n^2(2n-1) \approx 2n^3$</td>
+<td>$\approx n/3 \approx 341$</td>
+<td><strong>计算受限</strong>（饱和 Tensor Core！）</td>
+</tr>
+</tbody>
+</table></div>
+<p>这个对比揭示了两条极其深刻的 LLM 系统规律：</p>
+<ol>
+<li><strong>逐元素激活函数的计算复杂度几乎不影响独立延迟</strong>：GELU 的 FLOPs 是 ReLU 的 20 倍，但在 H100 上两者算术强度都远低于 295，独立运行时间几乎完全由 HBM 读写带宽决定；这也是后续必须进行<strong>算子融合（Operator Fusion）</strong>的根本原因。</li>
+<li><strong>训练与推理 Decode 的本质分水岭</strong>：训练和 Prefill 阶段一次处理大量 Token，对应大尺寸矩阵-矩阵乘（Compute-bound）；而自回归 Decode 每次仅生成一个 Token，权重矩阵需完整读入 HBM 却只与单个向量相乘（矩阵-向量乘，$\text{AI} \approx 1$），因此天然是 Memory-bound。</li>
+</ol>
+<hr>
+<h2 id="六训练全流程的-flops显存核算与优化技术lecture-2">六、训练全流程的 FLOPs、显存核算与优化技术（Lecture 2）</h2>
+<h3 id="61-前向与反向传播的精确-flops2nd-4nd-6nd">6.1 前向与反向传播的精确 FLOPs（$2ND + 4ND = 6ND$）</h3>
+<p>考虑一个由 $L$ 层线性变换加 ReLU 组成的深度网络（每层权重 $W_\ell \in \mathbb{R}^{D \times D}$，批大小 $B$，总参数量 $N = L D^2$）：</p>
+<figure class="book-figure"><img src="../assets/images/deep-network.png" alt="深度网络前向计算流与反向梯度传播示意图：每层在前向保留激活值 h，反向需计算激活梯度与权重梯度两次矩阵乘" loading="lazy" /><figcaption>深度网络前向计算流与反向梯度传播示意图：每层在前向保留激活值 h，反向需计算激活梯度与权重梯度两次矩阵乘</figcaption></figure>
+<p>聚焦其中任意一层 $h_2 = h_1 W_2$（$h_1 \in \mathbb{R}^{B \times D}, W_2 \in \mathbb{R}^{D \times D}$）：</p>
+<ol>
+<li><strong>前向传播（Forward）</strong>：计算 $h_2 = h_1 W_2$，耗时 $2 B D^2$ FLOPs。</li>
+<li><strong>反向传播（Backward）</strong>包含<strong>两次</strong>同等规模的矩阵乘法：
+<ul>
+<li>对输入激活求梯度（用于继续反传给前一层）：
+\[\nabla_{h_1} \mathcal{L} = (\nabla_{h_2} \mathcal{L}) W_2^\top \quad \Longrightarrow \quad 2 B D^2\text{ FLOPs}\]</li>
+<li>对本层权重求梯度（用于优化器更新参数）：
+\[\nabla_{W_2} \mathcal{L} = h_1^\top (\nabla_{h_2} \mathcal{L}) \quad \Longrightarrow \quad 2 B D^2\text{ FLOPs}\]</li>
+</ul>
+</li>
+</ol>
+<p>用 <code>einops.einsum</code> 可精确验证这两步与 PyTorch Autograd 完全一致：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> einops <span class="hljs-keyword">import</span> einsum
+<span class="hljs-keyword">import</span> torch
+
+B, D = <span class="hljs-number">1024</span>, <span class="hljs-number">256</span>
+x = torch.ones(B, D)
+w1 = torch.randn(D, D, requires_grad=<span class="hljs-literal">True</span>)
+w2 = torch.randn(D, D, requires_grad=<span class="hljs-literal">True</span>)
+
+h1 = einsum(x, w1, <span class="hljs-string">&quot;batch in, in out -&gt; batch out&quot;</span>)
+h2 = einsum(h1, w2, <span class="hljs-string">&quot;batch in, in out -&gt; batch out&quot;</span>)
+loss = (h2.mean() - <span class="hljs-number">0</span>) ** <span class="hljs-number">2</span>
+
+h1.retain_grad()
+h2.retain_grad()
+loss.backward()
+
+<span class="hljs-comment"># 手动验证两次反向矩阵乘（各 2 * B * D * D FLOPs）</span>
+h1_grad = einsum(h2.grad, w2, <span class="hljs-string">&quot;batch out, in out -&gt; batch in&quot;</span>)
+w2_grad = einsum(h2.grad, h1, <span class="hljs-string">&quot;batch out, batch in -&gt; in out&quot;</span>)
+<span class="hljs-keyword">assert</span> torch.allclose(h1.grad, h1_grad)
+<span class="hljs-keyword">assert</span> torch.allclose(w2.grad, w2_grad)
+</code></pre>
+<p>将所有层累加（总参数量 $N = \sum_\ell D_{\text{in},\ell} D_{\text{out},\ell}$，总 Token 数 $D_{\text{tok}}$）：</p>
+<ul>
+<li><strong>前向传播</strong>：$2 N D_{\text{tok}}$ FLOPs</li>
+<li><strong>反向传播</strong>：$4 N D_{\text{tok}}$ FLOPs（前向的 <strong>2 倍</strong>）</li>
+<li><strong>单步训练总计</strong>：<strong>$6 N D_{\text{tok}}$ FLOPs</strong></li>
+</ul>
+<p>对于短上下文的标准 Transformer（不含嵌入查表，$N$ 为非嵌入投影参数量），$6 N D_{\text{tok}}$ 同样是非常精确的近似；而在超长上下文下，还需加上注意力矩阵乘法 $Q K^\top$ 与 $\text{Attn}\cdot V$ 带来的二次项（前向每层 $4 B S^2 d_{\text{model}}$，含反向每层 $12 B S^2 d_{\text{model}}$）。</p>
+<h3 id="62-参数初始化优化器adagrad-amp-adamw与训练循环">6.2 参数初始化、优化器（AdaGrad &amp; AdamW）与训练循环</h3>
+<h4>1. 参数初始化</h4>
+<p>不当的初始化会导致深层网络激活方差随层数指数级膨胀或坍缩。在 <code>lecture_02.py</code> 的 <code>Block</code> 示例中，权重按 $1/\sqrt{d}$ 缩放以保持方差稳定；而在 Assignment 1 的现代 Pre-Norm Transformer 中，采用截断正态分布（Truncated Normal）初始化：</p>
+<ul>
+<li><strong>线性层权重</strong>：$\mathcal{N}\!\left(0,\; \sigma^2 = \frac{2}{d_{\text{in}} + d_{\text{out}}}\right)$，截断至 $[-3\sigma, 3\sigma]$（Xavier 缩放变体，使用 <code>torch.nn.init.trunc_normal_</code>）。</li>
+<li><strong>嵌入矩阵（Embedding）</strong>：$\mathcal{N}(0, 1)$，截断至 $[-3, 3]$。</li>
+<li><strong>RMSNorm 增益参数</strong>：初始化为全 $\mathbf{1}$ 向量。</li>
+</ul>
+<h4>2. 优化器演进与 <code>torch.optim.Optimizer</code> 实现</h4>
+<p>现代自适应优化器的演化脉络十分清晰：</p>
+<ul>
+<li><strong>Momentum</strong> = SGD + 梯度的指数移动平均（一阶矩 $m_t$）。</li>
+<li><strong>AdaGrad</strong> = SGD + 除以历史梯度平方累积和的平方根（二阶矩 $g_2$）。</li>
+<li><strong>RMSProp</strong> = 将 AdaGrad 的累积和改为指数移动平均。</li>
+<li><strong>Adam</strong> = RMSProp + Momentum（结合偏差修正）。</li>
+<li><strong>AdamW</strong> = 将权重衰减（Weight Decay）从梯度项中<strong>解耦（Decoupled）</strong>，直接作用在参数上，是当前 LLM 训练的事实标准（典型超参 $\beta_1 = 0.9, \beta_2 = 0.95, \varepsilon = 10^{-8}$）。</li>
+</ul>
+<p>以下是 <code>lecture_02.py</code> 中的 <code>AdaGrad</code> 参考实现以及 Assignment 1 要求的标准 <code>AdamW</code> 核心步进逻辑：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> math
+<span class="hljs-keyword">from</span> typing <span class="hljs-keyword">import</span> Iterable
+<span class="hljs-keyword">import</span> torch
+<span class="hljs-keyword">from</span> torch <span class="hljs-keyword">import</span> nn
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">AdaGrad</span>(torch.optim.Optimizer):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, params: Iterable[nn.Parameter], lr: <span class="hljs-built_in">float</span> = <span class="hljs-number">0.01</span></span>):
+        <span class="hljs-built_in">super</span>().__init__(params, <span class="hljs-built_in">dict</span>(lr=lr))
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">step</span>(<span class="hljs-params">self</span>):
+        <span class="hljs-keyword">for</span> group <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.param_groups:
+            lr = group[<span class="hljs-string">&quot;lr&quot;</span>]
+            <span class="hljs-keyword">for</span> p <span class="hljs-keyword">in</span> group[<span class="hljs-string">&quot;params&quot;</span>]:
+                <span class="hljs-keyword">if</span> p.grad <span class="hljs-keyword">is</span> <span class="hljs-literal">None</span>:
+                    <span class="hljs-keyword">continue</span>
+                state = <span class="hljs-variable language_">self</span>.state[p]
+                grad = p.grad.data
+                g2 = state.get(<span class="hljs-string">&quot;g2&quot;</span>, torch.zeros_like(grad))
+                g2 += torch.square(grad)
+                state[<span class="hljs-string">&quot;g2&quot;</span>] = g2
+                p.data -= lr * grad / torch.sqrt(g2 + <span class="hljs-number">1e-5</span>)
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">AdamW</span>(torch.optim.Optimizer):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, params, lr=<span class="hljs-number">1e-3</span>, betas=(<span class="hljs-params"><span class="hljs-number">0.9</span>, <span class="hljs-number">0.95</span></span>), eps=<span class="hljs-number">1e-8</span>, weight_decay=<span class="hljs-number">0.1</span></span>):
+        defaults = <span class="hljs-built_in">dict</span>(lr=lr, betas=betas, eps=eps, weight_decay=weight_decay)
+        <span class="hljs-built_in">super</span>().__init__(params, defaults)
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">step</span>(<span class="hljs-params">self, closure=<span class="hljs-literal">None</span></span>):
+        loss = <span class="hljs-literal">None</span> <span class="hljs-keyword">if</span> closure <span class="hljs-keyword">is</span> <span class="hljs-literal">None</span> <span class="hljs-keyword">else</span> closure()
+        <span class="hljs-keyword">for</span> group <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.param_groups:
+            lr, (beta1, beta2) = group[<span class="hljs-string">&quot;lr&quot;</span>], group[<span class="hljs-string">&quot;betas&quot;</span>]
+            eps, wd = group[<span class="hljs-string">&quot;eps&quot;</span>], group[<span class="hljs-string">&quot;weight_decay&quot;</span>]
+            <span class="hljs-keyword">for</span> p <span class="hljs-keyword">in</span> group[<span class="hljs-string">&quot;params&quot;</span>]:
+                <span class="hljs-keyword">if</span> p.grad <span class="hljs-keyword">is</span> <span class="hljs-literal">None</span>:
+                    <span class="hljs-keyword">continue</span>
+                grad = p.grad.data
+                state = <span class="hljs-variable language_">self</span>.state[p]
+                t = state.get(<span class="hljs-string">&quot;t&quot;</span>, <span class="hljs-number">0</span>) + <span class="hljs-number">1</span>
+                m = state.get(<span class="hljs-string">&quot;m&quot;</span>, torch.zeros_like(p.data))
+                v = state.get(<span class="hljs-string">&quot;v&quot;</span>, torch.zeros_like(p.data))
+
+                m.mul_(beta1).add_(grad, alpha=<span class="hljs-number">1.0</span> - beta1)
+                v.mul_(beta2).addcmul_(grad, grad, value=<span class="hljs-number">1.0</span> - beta2)
+
+                <span class="hljs-comment"># 偏差修正后的有效学习率</span>
+                alpha_t = lr * math.sqrt(<span class="hljs-number">1.0</span> - beta2 ** t) / (<span class="hljs-number">1.0</span> - beta1 ** t)
+                <span class="hljs-comment"># 解耦权重衰减 + 自适应步进</span>
+                p.data.mul_(<span class="hljs-number">1.0</span> - lr * wd)
+                p.data.addcdiv_(m, v.sqrt().add_(eps), value=-alpha_t)
+
+                state[<span class="hljs-string">&quot;t&quot;</span>], state[<span class="hljs-string">&quot;m&quot;</span>], state[<span class="hljs-string">&quot;v&quot;</span>] = t, m, v
+        <span class="hljs-keyword">return</span> loss
+</code></pre>
+<h4>3. 梯度裁剪（Gradient Clipping）与训练循环</h4>
+<p>为防止异常训练样本引发梯度尖峰（Gradient Spikes）导致发散，每步反向传播后、优化器更新前应对所有参数的<strong>全局 $\ell_2$ 范数</strong>执行裁剪：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">clip_gradients</span>(<span class="hljs-params">parameters: Iterable[nn.Parameter], max_l2_norm: <span class="hljs-built_in">float</span>, eps: <span class="hljs-built_in">float</span> = <span class="hljs-number">1e-6</span></span>) -&gt; <span class="hljs-literal">None</span>:
+    grads = [p.grad <span class="hljs-keyword">for</span> p <span class="hljs-keyword">in</span> parameters <span class="hljs-keyword">if</span> p.grad <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>]
+    total_norm = torch.sqrt(<span class="hljs-built_in">sum</span>(torch.<span class="hljs-built_in">sum</span>(g.detach() ** <span class="hljs-number">2</span>) <span class="hljs-keyword">for</span> g <span class="hljs-keyword">in</span> grads))
+    <span class="hljs-keyword">if</span> total_norm &gt; max_l2_norm:
+        scale = max_l2_norm / (total_norm + eps)
+        <span class="hljs-keyword">for</span> g <span class="hljs-keyword">in</span> grads:
+            g.mul_(scale)
+</code></pre>
+<p>配合 <code>optimizer.zero_grad(set_to_none=True)</code>（直接释放梯度张量指针而非填充零，省一次显存写操作与峰值内存），即构成标准训练循环骨架：采样批次（大语料通过 <code>np.memmap</code> 按需内存映射）→ 前向算交叉熵 → <code>loss.backward()</code> → 全局梯度裁剪 → 余弦退火学习率更新 → <code>optimizer.step()</code> → <code>optimizer.zero_grad(set_to_none=True)</code>。</p>
+<h3 id="63-训练显存的四大构成16psi-静态显存-动态激活">6.3 训练显存的四大构成（$16\Psi$ 静态显存 + 动态激活）</h3>
+<p>对于参数量为 $\Psi$ 的模型，训练期显存由四大块组成：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>显存组成部分</th>
+<th>纯 FP32（AdamW）</th>
+<th>混合精度（BF16 + FP32 主权重，主流标准）</th>
+<th>混合精度（无 FP32 主权重，<code>lecture_02.py</code> 简化版）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>模型参数（Weights）</strong></td>
+<td>$4\Psi$（FP32）</td>
+<td>$2\Psi$（BF16）</td>
+<td>$2\Psi$（BF16）</td>
+</tr>
+<tr>
+<td><strong>参数梯度（Gradients）</strong></td>
+<td>$4\Psi$（FP32）</td>
+<td>$2\Psi$（BF16）</td>
+<td>$2\Psi$（BF16）</td>
+</tr>
+<tr>
+<td><strong>优化器状态（AdamW）</strong></td>
+<td>$4\Psi(m) + 4\Psi(v) = 8\Psi$</td>
+<td>$4\Psi(\text{Master}) + 4\Psi(m) + 4\Psi(v) = 12\Psi$</td>
+<td>$4\Psi(m) + 4\Psi(v) = 8\Psi$</td>
+</tr>
+<tr>
+<td><strong>静态显存合计</strong></td>
+<td><strong>$16\Psi$ 字节</strong></td>
+<td><strong>$16\Psi$ 字节</strong></td>
+<td><strong>$12\Psi$ 字节</strong></td>
+</tr>
+<tr>
+<td><strong>激活值（Activations）</strong></td>
+<td>随 $B \cdot S \cdot L \cdot d$ 及 $B \cdot H \cdot S^2 \cdot L$ 线性/二次增长</td>
+<td>同左（BF16 减半）</td>
+<td>同左（BF16 减半）</td>
+</tr>
+</tbody>
+</table></div>
+<p>需要注意：AdaGrad 仅需保存二阶矩（$4\Psi$ 字节），而 Adam/AdamW 需保存一阶矩 $m$ 与二阶矩 $v$（共 $8\Psi$ 字节，加上 FP32 主权重为 $12\Psi$ 字节）。<strong>静态显存仅取决于参数量 $\Psi$，而激活显存随批大小 $B$ 和上下文长度 $S$ 迅速膨胀</strong>，往往成为长上下文训练中真正的 OOM 杀手。</p>
+<h3 id="64-两大核心显存优化技术">6.4 两大核心显存优化技术</h3>
+<h4>1. 梯度累积（Gradient Accumulation）</h4>
+<p>大 Batch Size 有助于降低梯度方差、提升训练稳定性，但激活显存与 Batch Size 成正比。梯度累积将一个全局批次 $B$ 拆分为 $K = B / B_{\text{micro}}$ 个微批次（Micro-batches）：</p>
+<ul>
+<li>对每个微批次执行前向与反向传播，将 <code>loss / K</code> 反向传播后<strong>累加梯度而不清零</strong>；</li>
+<li>每处理完 $K$ 个微批次，再统一调用一次 <code>optimizer.step()</code> 和 <code>optimizer.zero_grad(set_to_none=True)</code>。</li>
+<li><strong>效果</strong>：数学上与直接用大 Batch $B$ 训练完全等价（不考虑 BatchNorm 等跨样本统计层），但激活显存直接降至原来的 $1/K$。</li>
+</ul>
+<h4>2. 激活检查点（Activation Checkpointing / Rematerialization）</h4>
+<p>在推理阶段无需反向传播，只需保存当前层的激活值即可覆盖释放前一层；但在训练阶段，由于反向传播计算 $\nabla_{W_\ell}\mathcal{L} = h_{\ell-1}^\top \nabla_{h_\ell}\mathcal{L}$ 需要用到所有层的前向激活，默认必须将 $L$ 层的全部中间激活保留在显存中。</p>
+<p><strong>激活检查点</strong>遵循经典系统哲学——<strong>以计算换显存（Trade Compute for Memory）</strong>：</p>
+<ul>
+<li><strong>前向传播</strong>：仅在选定的检查点层保留输入激活，丢弃块内所有中间激活。</li>
+<li><strong>反向传播</strong>：反向到达某一层时，从最近的上游检查点重新执行局部前向传播，实时恢复缺失激活并计算梯度。</li>
+</ul>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> torch
+<span class="hljs-keyword">from</span> torch <span class="hljs-keyword">import</span> nn
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">DeepNetworkCheckpointed</span>(nn.Module):
+    <span class="hljs-string">&quot;&quot;&quot;使用 PyTorch 激活检查点以重计算换取显存下降。&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, dim: <span class="hljs-built_in">int</span>, num_layers: <span class="hljs-built_in">int</span></span>):
+        <span class="hljs-built_in">super</span>().__init__()
+        <span class="hljs-variable language_">self</span>.layers = nn.ModuleList([Block(dim) <span class="hljs-keyword">for</span> _ <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_layers)])
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">self, x: torch.Tensor</span>) -&gt; torch.Tensor:
+        <span class="hljs-keyword">for</span> layer <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.layers:
+            <span class="hljs-comment"># 仅保留每层边界输入激活，反向时重算 Block 内部激活</span>
+            x = torch.utils.checkpoint.checkpoint(layer, x, use_reentrant=<span class="hljs-literal">False</span>)
+        <span class="hljs-keyword">return</span> x
+</code></pre>
+<p>不同检查点间隔策略的时空复杂度权衡如下：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>检查点策略</th>
+<th>激活显存复杂度</th>
+<th>额外重计算复杂度</th>
+<th>工程特点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>全量保存（无 Checkpointing）</strong></td>
+<td>$O(L)$</td>
+<td>$0$</td>
+<td>速度最快，但深层网络极易 OOM</td>
+</tr>
+<tr>
+<td><strong>全不保存（仅留输入）</strong></td>
+<td>$O(1)$</td>
+<td>$O(L^2)$</td>
+<td>每反传一层都要从头重算，计算代价不可接受</td>
+</tr>
+<tr>
+<td><strong>每隔 $\sqrt{L}$ 层设检查点</strong></td>
+<td><strong>$O(\sqrt{L})$</strong></td>
+<td><strong>$O(L)$（至多增加 1 次前向）</strong></td>
+<td><strong>理论与工程黄金平衡点</strong>：总训练 FLOPs 从 $6ND$ 增至约 $8ND$（+33%），却将激活显存从线性降至平方根级</td>
+</tr>
+</tbody>
+</table></div>
+<p>在现代 Transformer 训练中，最常见的做法是在<strong>每个 Transformer Block 的边界</strong>设置检查点（或仅对高显存/低算力的非线性层与 Softmax 执行 Selective Activation Checkpointing），以极小的算力代价释放数倍显存空间，从而容纳更大的 Batch Size 或更长的上下文窗口。</p>
+</div>
+        
+        <nav class="chapter-pager" aria-label="章节导航">
+    <a class="pager-card pager-prev" href="../index.html"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 0：2026 课程总览与日程</span></a>
+    <a class="pager-card pager-next" href="../architectures-moe/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 2：现代架构与 MoE (L3–4)</span></a>
+  </nav>
+        <footer class="site-footer">
+          <p>基于 <a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336: Language Modeling from Scratch (Spring 2026)</a> 整理编写（Percy Liang &amp; Tatsunori Hashimoto）。</p>
+        </footer>
+      </article>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一课程哲学与-2026-年大语言模型全景lecture-1">一、课程哲学与 2026 年大语言模型全景（Lecture 1）</a></li><li class="toc-h3"><a href="#11-为什么必须从零构建">1.1 为什么必须“从零构建”？</a></li><li class="toc-h3"><a href="#12-苦涩的教训the-bitter-lesson与效率视角">1.2 苦涩的教训（The Bitter Lesson）与效率视角</a></li><li class="toc-h3"><a href="#13-语言模型的演进脉络与-2026-开源生态">1.3 语言模型的演进脉络与 2026 开源生态</a></li><li class="toc-h3"><a href="#14-课程五大支柱与五大工程作业">1.4 课程五大支柱与五大工程作业</a></li><li class="toc-h2"><a href="#二分词器演进与-byte-level-bpe-从零实现lecture-1">二、分词器演进与 Byte-Level BPE 从零实现（Lecture 1）</a></li><li class="toc-h3"><a href="#21-分词的形式化定义与关键评估指标">2.1 分词的形式化定义与关键评估指标</a></li><li class="toc-h3"><a href="#22-四代分词范式的演进与对比">2.2 四代分词范式的演进与对比</a></li><li class="toc-h3"><a href="#23-byte-pair-encodingbpe原理与完整代码实现">2.3 Byte-Pair Encoding（BPE）原理与完整代码实现</a></li><li class="toc-h3"><a href="#24-从教学版到生产级-bpeassignment-1-核心升级">2.4 从教学版到生产级 BPE（Assignment 1 核心升级）</a></li><li class="toc-h2"><a href="#三pytorch-内存模型张量布局与低精度数值格式lecture-2">三、PyTorch 内存模型、张量布局与低精度数值格式（Lecture 2）</a></li><li class="toc-h3"><a href="#31-两个热身估算back-of-the-envelope-calculations">3.1 两个热身估算（Back-of-the-Envelope Calculations）</a></li><li class="toc-h3"><a href="#32-张量基础底层存储与步幅memory-representation-amp-strides">3.2 张量基础、底层存储与步幅（Memory Representation &amp;amp; Strides）</a></li><li class="toc-h3"><a href="#33-张量显存与现代浮点格式fp32-fp16-bf16-fp8-nvfp4">3.3 张量显存与现代浮点格式（FP32 / FP16 / BF16 / FP8 / NVFP4）</a></li><li class="toc-h3"><a href="#34-cpu-与-gpu-内存迁移">3.4 CPU 与 GPU 内存迁移</a></li><li class="toc-h2"><a href="#四einops-命名张量操作lecture-2">四、einops 命名张量操作（Lecture 2）</a></li><li class="toc-h2"><a href="#五算力核算flopsmfu-与-roofline-分析lecture-2">五、算力核算（FLOPs）、MFU 与 Roofline 分析（Lecture 2）</a></li><li class="toc-h3"><a href="#51-flops-与-flops-的严格区分">5.1 FLOPs 与 FLOP/s 的严格区分</a></li><li class="toc-h3"><a href="#52-矩阵乘法-flops-与模型算力利用率mfu">5.2 矩阵乘法 FLOPs 与模型算力利用率（MFU）</a></li><li class="toc-h3"><a href="#53-算术强度arithmetic-intensity与-roofline-模型">5.3 算术强度（Arithmetic Intensity）与 Roofline 模型</a></li><li class="toc-h2"><a href="#六训练全流程的-flops显存核算与优化技术lecture-2">六、训练全流程的 FLOPs、显存核算与优化技术（Lecture 2）</a></li><li class="toc-h3"><a href="#61-前向与反向传播的精确-flops2nd-4nd-6nd">6.1 前向与反向传播的精确 FLOPs（$2ND + 4ND = 6ND$）</a></li><li class="toc-h3"><a href="#62-参数初始化优化器adagrad-amp-adamw与训练循环">6.2 参数初始化、优化器（AdaGrad &amp;amp; AdamW）与训练循环</a></li><li class="toc-h3"><a href="#63-训练显存的四大构成16psi-静态显存-动态激活">6.3 训练显存的四大构成（$16\Psi$ 静态显存 + 动态激活）</a></li><li class="toc-h3"><a href="#64-两大核心显存优化技术">6.4 两大核心显存优化技术</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

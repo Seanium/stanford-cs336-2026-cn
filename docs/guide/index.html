@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stanford CS336 (Spring 2026)：从零构建大语言模型 | Stanford CS336 (Spring 2026) 交互精学版</title>
+  <meta name="description" content="完整覆盖 17 讲核心讲义、5 大工程作业与 2026 前沿主题（中文双版本）" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('cs336-theme');
+        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
+        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
+      } catch (e) {}
+    })();
+    window.MathJax = {
+      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
+      svg: { fontCache: 'global' }
+    };
+  </script>
+  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+</head>
+<body class="edition-guide">
+  <div class="progress-bar" id="progressBar"></div>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
+      <a class="brand" href="./index.html">
+        <span class="brand-badge">精学版</span>
+        <span class="brand-title">CS336 · Spring 2026</span>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <div class="version-switch" role="group" aria-label="版本切换">
+        <a class="version-pill active" href="./index.html" title="结构化卡片 + 推导展开 + 交互实验">交互精学版</a>
+        <a class="version-pill" href="../index.html" title="完整讲义、代码与作业覆盖">完整讲义版</a>
+      </div>
+      <a class="topbar-link" href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn github-link" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="全书目录">
+      <div class="sidebar-inner"><div class="sidebar-group-title">总览与基础</div>
+<a class="nav-link active" href="./index.html"><span class="nav-part">P0</span><span>2026 课程总览与日程</span></a>
+<a class="nav-link" href="./basics-tokenization-accounting/"><span class="nav-part">P1</span><span>分词与资源核算 (L1–2)</span></a>
+<a class="nav-link" href="./architectures-moe/"><span class="nav-part">P2</span><span>现代架构与 MoE (L3–4)</span></a>
+<div class="sidebar-group-title">系统与扩展</div>
+<a class="nav-link" href="./gpus-kernels-triton/"><span class="nav-part">P3</span><span>GPU/TPU 与 Triton (L5–6)</span></a>
+<a class="nav-link" href="./parallelism/"><span class="nav-part">P4</span><span>分布式并行训练 (L7–8)</span></a>
+<a class="nav-link" href="./scaling-laws/"><span class="nav-part">P5</span><span>Scaling Laws (L9 & 11)</span></a>
+<div class="sidebar-group-title">推理、评测与数据</div>
+<a class="nav-link" href="./inference/"><span class="nav-part">P6</span><span>LLM 推理系统 (L10)</span></a>
+<a class="nav-link" href="./evaluation/"><span class="nav-part">P7</span><span>模型评估体系 (L12)</span></a>
+<a class="nav-link" href="./data-engineering/"><span class="nav-part">P8</span><span>预训练数据工程 (L13–14)</span></a>
+<div class="sidebar-group-title">对齐、多模态与作业</div>
+<a class="nav-link" href="./post-training-rlvr/"><span class="nav-part">P9</span><span>后训练与 RLVR (L15–16)</span></a>
+<a class="nav-link" href="./multimodality/"><span class="nav-part">P10</span><span>多模态基础模型 (L17)</span></a>
+<a class="nav-link" href="./assignments/"><span class="nav-part">P11</span><span>五大课程作业指南 (A1–5)</span></a></div>
+    </aside>
+    <main class="main-content">
+      <article class="chapter-article">
+        <header class="chapter-header">
+          <div class="chapter-meta-row">
+            <span class="chapter-part">Part 0</span>
+            <span class="edition-tag tag-guide">交互精学版 · 概念拆解 + 推导 + 实验</span>
+          </div>
+          <h1>Stanford CS336 (Spring 2026)：从零构建大语言模型</h1>
+          <p class="chapter-subtitle">完整覆盖 17 讲核心讲义、5 大工程作业与 2026 前沿主题（中文双版本）</p>
+        </header>
+        <div class="chapter-body"><p>欢迎来到 <strong>Stanford CS336: Language Modeling from Scratch (Spring 2026)</strong> 中文交互精学版。本课程由斯坦福大学 Percy Liang 与 Tatsunori Hashimoto 联合执教，面向希望彻底掌握现代大语言模型底层机制与系统工程的研究者与工程师。与常规 AI 课程不同，CS336 <strong>禁止使用 <code>transformers.Trainer</code> 等高层训练框架封装</strong>，要求从原始字节、张量与 GPU 硬件指令出发，亲手构建完整的大语言模型全栈系统。</p>
+<div class="interactive-widget" data-widget="cs336-roadmap"></div>
+<hr>
+<h2 id="一五大课程单元全景the-5-unit-arc">一、五大课程单元全景（The 5-Unit Arc）</h2>
+<p>CS336 将大语言模型从数据到部署的完整生命周期拆解为 <strong>5 个递进工程单元</strong>，对应 <strong>17 讲核心正课 + 2 场客座讲座 + 5 项硬核编程作业（A1–A5）</strong>：</p>
+<div class="guide-hero-grid">
+<div class="guide-card accent-blue"><div class="guide-card-title">Unit 1 · 基础与现代架构 (L1–L4 · A1)</div>
+    <p>手写 Byte-level BPE、Pre-Norm RMSNorm、SwiGLU、RoPE、AdamW 与 FLOPs/显存账本，延展至 GQA/MLA、线性注意力与 MoE。<br />→ <a href="basics-tokenization-accounting/">Part 1</a> · <a href="architectures-moe/">Part 2</a></p></div>
+<div class="guide-card accent-green"><div class="guide-card-title">Unit 2 · 系统、并行与推理 (L5–L8, L10 · A2)</div>
+    <p>剖析 A100/H100/B200 与 TPU 硬件、Roofline 与 Nsight，手写 Triton FlashAttention-2，打通 DDP/ZeRO/TP/PP 与推理优化。<br />→ <a href="gpus-kernels-triton/">Part 3</a> · <a href="parallelism/">Part 4</a> · <a href="inference/">Part 6</a></p></div>
+<div class="guide-card accent-amber"><div class="guide-card-title">Unit 3 · 缩放定律与超参迁移 (L9, L11 · A3)</div>
+    <p>从单点调参转向缩放配方（Scaling Recipe），推导 Chinchilla IsoFLOP、推理最优过训练权衡与 μP 跨尺度超参迁移。<br />→ <a href="scaling-laws/">Part 5</a></p></div>
+<div class="guide-card accent-red"><div class="guide-card-title">Unit 4 · 评测与预训练数据 (L12–L14 · A4)</div>
+    <p>建立基准评测与污染检验体系（含 ARC-AGI-3 / Agent 基准），手写 Common Crawl 抽取、分类器过滤、MinHash 去重与配比。<br />→ <a href="evaluation/">Part 7</a> · <a href="data-engineering/">Part 8</a></p></div>
+<div class="guide-card accent-blue"><div class="guide-card-title">Unit 5 · 对齐、RLVR 与多模态 (L15–L17 · A5)</div>
+    <p>掌握 SFT、奖励模型、PPO/DPO 与可验证奖励 GRPO 推理强化学习，并拓展至 CLIP/LLaVA/Qwen-VL/Chameleon 多模态架构。<br />→ <a href="post-training-rlvr/">Part 9</a> · <a href="multimodality/">Part 10</a> · <a href="assignments/">Part 11</a></p></div>
+</div>
+<hr>
+<h2 id="二为什么必须从零手写第一性原理与-2026-前沿演进">二、为什么必须“从零手写”？第一性原理与 2026 前沿演进</h2>
+<div class="intuition-box"><div class="box-label">核心洞察 · 抽象泄漏与效率第一性原理</div>
+<p>从 2016 年自写模型训练、2018 年下载 BERT 微调，到 2026 年调用黑盒 API 构建智能体，抽象层级越高，底层实现越不可见。但大语言模型的抽象是严重<strong>泄漏（Leaky）</strong>的：BPE 切分边界直接制约代码与算术表现，HBM 带宽决定了自回归解码吞吐上限，数据去重与混合比例左右模型涌现能力。</p>
+<p>CS336 将 Rich Sutton 的 <em>The Bitter Lesson</em> 提炼为一条量化恒等式：</p>
+<p>\[\text{Accuracy} = \text{Efficiency} \times \text{Resources}\]</p>
+<p>在大规模训练中，“算法不重要”是误读；真正决定上限的是<strong>能够随规模线性扩展的算法（Algorithms that scale）</strong>。在算力、显存容量与互联带宽受限的物理约束下，分词、架构、核函数、并行切分、缩放定律与数据清洗的唯一共同目标是<strong>最大化单位资源换取的模型精度</strong>。</p>
+</div>
+<h3 id="21-三类知识的跨规模迁移边界">2.1 三类知识的跨规模迁移边界</h3>
+<p>学术界无法在课堂中直接复现耗资数亿美元或 23 万卡规模的前沿集群训练，而小模型（$<1\text{B}$）的 Attention/MLP 算力占比与能力涌现行为和千亿参数模型存在系统性差异。因此，本课程严格聚焦于<strong>可跨规模迁移的知识</strong>：</p>
+<div class="compare-grid">
+<div class="compare-card"><h4>完全可迁移：Mechanics + Mindset</h4>
+    <ul>
+      <li><strong>Mechanics（机制）</strong>：Transformer 张量流、FlashAttention 分块在线 Softmax、AllReduce/ReduceScatter 通信量、GRPO 组内相对优势。</li>
+      <li><strong>Mindset（硬件与缩放思维）</strong>：任何代码改动先算 FLOPs、访存字节与算术强度，用小规模 IsoFLOP 外推指导大规模实验。</li>
+    </ul></div>
+<div class="compare-card"><h4>仅部分可迁移：Intuitions（经验直觉）</h4>
+    <ul>
+      <li>特定规模下的激活函数（如 SwiGLU）、归一化细节与数据配比，往往随参数量和 Token 规模变化而漂移。</li>
+      <li>课程不盲从经验法则，而是通过开源技术报告（DeepSeek-V3/V4、OLMo 2/3、Qwen 3、Marin）与受控消融实验交叉验证。</li>
+    </ul></div>
+</div>
+<h3 id="22-spring-2026-版六大核心更新">2.2 Spring 2026 版六大核心更新</h3>
+<p>相比 Spring 2024 / 2025 往期课程，2026 春季版紧贴 2025–2026 工业界与开源界前沿完成了全面刷新：</p>
+<ul>
+<li><strong>DGX B200（Blackwell / <code>sm100</code>）硬件栈</strong>：硬件核算与作业榜单全面升级至 B200（148 SM、192 GB HBM3e、8 TB/s 带宽、2.25 PFLOP/s BF16 稠密算力、1.8 TB/s NVLink 5.0、TMEM 与 NVL72 机架域），由 Modal 赞助算力，Assignment 1 榜单直接在单张 B200 上比拼 45 分钟 OpenWebText 困惑度。</li>
+<li><strong>DeepSeek-V3/V4 注意力与 2026 开源架构全景</strong>：纳入 MLA 与 DeepSeek-V4 百万 Token 上下文高效注意力机制、无辅助损失 MoE 负载均衡、MTP 多步预测、Mamba-2/3 与 Gated DeltaNet，以及 Qwen 3、Kimi K2.5、GLM-5、OLMo 3、Nemotron 3 与 Marin 开源实践。</li>
+<li><strong>RLVR 与 GRPO 推理强化学习（L16 &amp; A5）</strong>：应对语言模型向自主智能体（Agents）的范式转移，系统讲解可验证奖励强化学习（RLVR）、去 Critic 化的 GRPO 目标函数与异步 Rollout 系统的吞吐-在策略权衡。</li>
+<li><strong>新一代交互式与代理评测（L12）</strong>：引入 <strong>ARC-AGI-3（2026 年 3 月交互式推理环境）</strong>、Humanity's Last Exam（HLE）、SWE-rebench、Terminal-Bench 与 Cybench，并剖析污染检测与成本-能力帕累托前沿。</li>
+<li><strong>新增多模态基础模型专讲（L17，Percy）</strong>：完整打通 CLIP/SigLIP 对比编码、LLaVA-OneVision AnyRes、Qwen2/3-VL M-RoPE 到 Chameleon 原生离散多模态 Omni 架构。</li>
+<li><strong>两场前沿客座讲座（L18–L19）</strong>：特邀 <strong>Daniel Selsam</strong>（L18，数学推理与形式化前沿）与 <strong>Dan Fu</strong>（L19，GPU 核函数与 ThunderKittens / 高效系统架构），同时引入面向 Coding Agents 时代的教学型 <code>AGENTS.md</code> 规范。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/transformer-architecture.png" alt="原始 Transformer 架构（Vaswani et al., 2017）：从这一基线出发，掌握现代 LLM 在归一化位置、激活函数、位置编码、注意力机制与 FFN 稀疏化上的每一项演进动机" loading="lazy" /><figcaption>原始 Transformer 架构（Vaswani et al., 2017）：从这一基线出发，掌握现代 LLM 在归一化位置、激活函数、位置编码、注意力机制与 FFN 稀疏化上的每一项演进动机</figcaption></figure>
+<hr>
+<h2 id="三从零手写-llm-算力与显存心算速查表">三、从零手写 LLM 算力与显存心算速查表</h2>
+<p>在 CS336 中，编写任何模型或系统代码前，第一步都是完成<strong>一阶资源核算（Back-of-the-Envelope Resource Accounting）</strong>。下面从第一性原理分步推导整门课程最高频的 4 组核心公式与硬件基准。</p>
+<div class="formula-card"><div class="box-label">心算核心公式 · 4 步掌握任意规模 LLM 的算力、显存与瓶颈判定</div>
+<p><span class="step-badge">Step 1</span> <strong>矩阵乘法与训练总算力 $C \approx 6ND$</strong></p>
+<p>对一次矩阵乘 $Y = X W$，其中 $X \in \mathbb{R}^{B \times d_{\text{in}}}$、$W \in \mathbb{R}^{d_{\text{in}} \times d_{\text{out}}}$，输出矩阵共 $B \cdot d_{\text{out}}$ 个元素，每个元素需做 $d_{\text{in}}$ 次乘法与 $d_{\text{in}}$ 次加法，因此：</p>
+<p>\[\text{FLOPs}_{\text{matmul}}(B, d_{\text{in}}, d_{\text{out}}) = 2 B d_{\text{in}} d_{\text{out}} = 2 \times (\text{Token 数 } B) \times (\text{参数量 } d_{\text{in}} d_{\text{out}})\]</p>
+<p>反向传播计算两个梯度——对激活梯度 $\nabla_X L = (\nabla_Y L) W^\top$ 与对权重梯度 $\nabla_W L = X^\top (\nabla_Y L)$——各需一次同等规模的矩阵乘（即各 $2 B d_{\text{in}} d_{\text{out}}$ FLOPs）。忽略相对参数量更小的逐元素算子与短上下文注意力二次项后，对非嵌入参数量 $N$ 与总训练 Token 数 $D$：</p>
+<p>\[C_{\text{fwd}} \approx 2ND, \qquad C_{\text{bwd}} \approx 4ND \quad \Longrightarrow \quad C_{\text{train}} \approx 6ND\]</p>
+<p>若启用<strong>激活重计算（Activation Checkpointing）</strong>，反向传播前需额外重算一次前向，总计算量升至 $C_{\text{ckpt}} \approx 8ND$。</p>
+<p><span class="step-badge">Step 2</span> <strong>混合精度 AdamW 静态显存 $16N\text{ Bytes}$</strong></p>
+<p>采用行业标准的 BF16/FP32 混合精度训练（参数量记为 $N$，不含激活值）：</p>
+<ul>
+<li><strong>前向计算权重（BF16）</strong>：$2N\text{ Bytes}$</li>
+<li><strong>反向传播梯度（BF16）</strong>：$2N\text{ Bytes}$</li>
+<li><strong>主权重副本（FP32 Master Weights）</strong>：$4N\text{ Bytes}$（避免 BF16 小步长更新下溢丢失）</li>
+<li><strong>AdamW 一阶矩 $m$ 与二阶矩 $v$（FP32）</strong>：$4N + 4N = 8N\text{ Bytes}$</li>
+</ul>
+<p>\[M_{\text{static}}(\text{Mixed-Precision AdamW}) = (2 + 2 + 4 + 4 + 4)N = 16N\text{ Bytes}\]</p>
+<blockquote>
+<p><strong>心算规律</strong>：每 $1\text{B}$ 参数仅静态状态就占 <strong>$16\text{ GB}$ 显存</strong>（例如 $7\text{B}$ 模型需 $112\text{ GB}$，单张 80 GB H100 无法放下，必须使用 ZeRO/FSDP 切分或单张 192 GB B200；$70\text{B}$ 模型静态显存高达 $1.12\text{ TB}$）。全 FP32 训练同样是 $4+4+4+4 = 16N\text{ Bytes}$（无额外主权重副本，但计算与通信带宽减半且失去 BF16 Tensor Core 加速）。</p>
+</blockquote>
+<p><span class="step-badge">Step 3</span> <strong>算术强度（Arithmetic Intensity）与硬件屋顶线拐点 $I^*$</strong></p>
+<p>任何 GPU 算子的真实速度由“计算耗时”和“HBM 访存耗时”两者中的较大值决定。定义算术强度 $I$ 与硬件拐点（Ridge Point）$I^*$：</p>
+<p>\[I = \frac{\text{FLOPs}}{\text{Bytes Moved from/to HBM}}, \qquad I^* = \frac{\text{Peak Compute (FLOP/s)}}{\text{HBM Bandwidth (Byte/s)}}\]</p>
+<ul>
+<li>当 $I < I^*$ 时，算子处于 <strong>Memory-Bound（访存受限）</strong>（如 Elementwise 激活、Softmax、LayerNorm、小 Batch 的 Decode 阶段），优化目标是<strong>算子融合减少 HBM 读写</strong>。</li>
+<li>当 $I > I^*$ 时，算子处于 <strong>Compute-Bound（计算受限）</strong>（如大 Batch 矩阵乘、Prefill 阶段），优化目标是<strong>提升 Tensor Core 利用率（MFU）</strong>。</li>
+</ul>
+<p>代入课程 <code>facts.py</code> 与 <code>lecture_06.py</code> 给出的三代 GPU 精确参数（BF16 无稀疏稠密峰值）：</p>
+<ul>
+<li><strong>A100 (80GB)</strong>：$I^* = \frac{312\text{ TFLOP/s}}{2.0\text{ TB/s}} \approx 156\text{ FLOP/B}$</li>
+<li><strong>H100 (SXM5)</strong>（<code>facts.py</code>: <code>1979e12 / 2 = 989.5 TFLOP/s</code>, <code>3.35 TB/s</code>）：$I^* = \frac{989.5}{3.35} \approx 295\text{ FLOP/B}$</li>
+<li><strong>B200 (Blackwell)</strong>：$I^* = \frac{2250\text{ TFLOP/s}}{8.0\text{ TB/s}} \approx 281\text{ FLOP/B}$</li>
+</ul>
+<p><span class="step-badge">Step 4</span> <strong>Chinchilla 算力最优配比与集群训练墙钟时间</strong></p>
+<p>在不计入部署期推理成本的纯预训练算力预算 $C$ 下，Chinchilla 经验缩放定律给出近似最优数据-参数比 $D^* \approx 20 N^*$，代入 $C = 6ND$ 立即得到：</p>
+<p>\[N^* \approx \sqrt{\frac{C}{120}}, \qquad D^* \approx 20 N^* \approx \sqrt{\frac{10C}{3}}\]</p>
+<p>在 $G$ 张单卡峰值为 $\text{Peak}$、实测模型算力利用率（Model FLOPs Utilization）为 $\text{MFU}$（典型值 $0.35\text{–}0.55$）的集群上，端到端训练墙钟时间（秒）为：</p>
+<p>\[T_{\text{train}} = \frac{6ND}{G \cdot \text{Peak} \cdot \text{MFU}}\]</p>
+</div>
+<h3 id="算力与显存速查对照表">算力与显存速查对照表</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">估算维度</th>
+<th style="text-align:left">快速心算公式 / 规则</th>
+<th style="text-align:left">典型数值示例（$70\text{B}$ 模型，$1\text{T}$ Tokens）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>训练总 FLOPs</strong></td>
+<td style="text-align:left">$6ND$（激活重计算为 $8ND$）</td>
+<td style="text-align:left">$6 \times 70\times 10^9 \times 10^{12} = 4.2 \times 10^{23}\text{ FLOPs}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>推理单 Token FLOPs（不含注意力 $L$ 项）</strong></td>
+<td style="text-align:left">$2N$（每个权重乘加一次）</td>
+<td style="text-align:left">$140\text{ GFLOP / token}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>混合精度 AdamW 静态显存</strong></td>
+<td style="text-align:left">$16N\text{ Bytes}$</td>
+<td style="text-align:left">$1.12\text{ TB}$（至少需 $14\times$ H100 或 $6\times$ B200 切分）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>纯推理权重显存（BF16 / FP8）</strong></td>
+<td style="text-align:left">$2N\text{ Bytes}$ / $1N\text{ Bytes}$</td>
+<td style="text-align:left">$140\text{ GB}$ (BF16) / $70\text{ GB}$ (FP8)</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>单卡 H100 vs B200 拐点 $I^*$</strong></td>
+<td style="text-align:left">$295\text{ FLOP/B}$ vs $281\text{ FLOP/B}$</td>
+<td style="text-align:left">Decode 阶段 $B=1$ 时 $I \approx 1\text{ FLOP/B} \ll I^*$（极度访存受限）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Chinchilla 最优 Token 量</strong></td>
+<td style="text-align:left">$D \approx 20N$</td>
+<td style="text-align:left">$70\text{B}$ 模型对应 $\sim 1.4\text{T}$ Tokens（现代推理友好型模型常过训练至 $100\text{–}200N$）</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../assets/images/compute-memory.png" alt="GPU 计算单元（SM）与显存（HBM）之间的带宽墙：硬件算力增速远超显存带宽增速，使得“减少数据搬运”成为贯穿单卡 Triton 核函数与千卡分布式并行的核心原则" loading="lazy" /><figcaption>GPU 计算单元（SM）与显存（HBM）之间的带宽墙：硬件算力增速远超显存带宽增速，使得“减少数据搬运”成为贯穿单卡 Triton 核函数与千卡分布式并行的核心原则</figcaption></figure>
+<hr>
+<h2 id="四spring-2026-完整-19-讲日程与模块直达表">四、Spring 2026 完整 19 讲日程与模块直达表</h2>
+<p>下表完整映射 Stanford CS336 Spring 2026 全部 <strong>19 讲（L1–L19）</strong>、<strong>5 项作业（A1–A5）</strong> 与本站 <strong>11 个模块</strong>（所有模块链接均直接指向交互精学版对应章节）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">讲次</th>
+<th style="text-align:left">日期 (2026)</th>
+<th style="text-align:left">主题与主讲人</th>
+<th style="text-align:left">上游材料</th>
+<th style="text-align:left">作业节点</th>
+<th style="text-align:left">本站模块直达</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center"><strong>L1</strong></td>
+<td style="text-align:left">Mon Mar 30</td>
+<td style="text-align:left">Overview, tokenization [Percy]</td>
+<td style="text-align:left"><code>lecture_01.py</code></td>
+<td style="text-align:left"><strong>A1 发布</strong></td>
+<td style="text-align:left"><a href="basics-tokenization-accounting/">Part 1 · 分词与资源核算</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L2</strong></td>
+<td style="text-align:left">Wed Apr 1</td>
+<td style="text-align:left">PyTorch (<code>einops</code>), resource accounting [Percy]</td>
+<td style="text-align:left"><code>lecture_02.py</code></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><a href="basics-tokenization-accounting/">Part 1 · 分词与资源核算</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L3</strong></td>
+<td style="text-align:left">Mon Apr 6</td>
+<td style="text-align:left">Architectures, hyperparameters [Tatsu]</td>
+<td style="text-align:left"><code>lecture_03.pdf</code></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><a href="architectures-moe/">Part 2 · 现代架构与 MoE</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L4</strong></td>
+<td style="text-align:left">Wed Apr 8</td>
+<td style="text-align:left">Attention alternatives &amp; MoE [Tatsu]</td>
+<td style="text-align:left"><code>lecture_04.pdf</code></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><a href="architectures-moe/">Part 2 · 现代架构与 MoE</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L5</strong></td>
+<td style="text-align:left">Mon Apr 13</td>
+<td style="text-align:left">GPUs, TPUs [Tatsu]</td>
+<td style="text-align:left"><code>lecture_05.pdf</code></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><a href="gpus-kernels-triton/">Part 3 · GPU/TPU 与 Triton</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L6</strong></td>
+<td style="text-align:left">Wed Apr 15</td>
+<td style="text-align:left">Kernels, Triton [Percy]</td>
+<td style="text-align:left"><code>lecture_06.py</code></td>
+<td style="text-align:left"><strong>A1 截止</strong> / <strong>A2 发布</strong></td>
+<td style="text-align:left"><a href="gpus-kernels-triton/">Part 3 · GPU/TPU 与 Triton</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L7</strong></td>
+<td style="text-align:left">Mon Apr 20</td>
+<td style="text-align:left">Parallelism (collectives, DDP, ZeRO/FSDP) [Percy]</td>
+<td style="text-align:left"><code>lecture_07.py</code></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><a href="parallelism/">Part 4 · 分布式并行训练</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L8</strong></td>
+<td style="text-align:left">Wed Apr 22</td>
+<td style="text-align:left">Parallelism (TP, PP, 3D/ND scaling) [Tatsu]</td>
+<td style="text-align:left"><code>lecture_08.pdf</code></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><a href="parallelism/">Part 4 · 分布式并行训练</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L9</strong></td>
+<td style="text-align:left">Mon Apr 27</td>
+<td style="text-align:left">Scaling laws (Chinchilla, IsoFLOP) [Tatsu]</td>
+<td style="text-align:left"><code>lecture_09.pdf</code></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><a href="scaling-laws/">Part 5 · Scaling Laws</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L10</strong></td>
+<td style="text-align:left">Wed Apr 29</td>
+<td style="text-align:left">Inference (KV cache, quantization, speculative decoding) [Percy]</td>
+<td style="text-align:left"><code>lecture_10.py</code></td>
+<td style="text-align:left"><strong>A2 截止</strong> / <strong>A3 发布</strong></td>
+<td style="text-align:left"><a href="inference/">Part 6 · LLM 推理系统</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L11</strong></td>
+<td style="text-align:left">Mon May 4</td>
+<td style="text-align:left">Scaling laws ($\mu$P, hyperparameter transfer) [Tatsu]</td>
+<td style="text-align:left"><code>lecture_11.pdf</code></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><a href="scaling-laws/">Part 5 · Scaling Laws</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L12</strong></td>
+<td style="text-align:left">Wed May 6</td>
+<td style="text-align:left">Evaluation (ARC-AGI-3, agents, contamination) [Percy]</td>
+<td style="text-align:left"><code>lecture_12.py</code></td>
+<td style="text-align:left"><strong>A3 截止</strong> / <strong>A4 发布</strong></td>
+<td style="text-align:left"><a href="evaluation/">Part 7 · 模型评估体系</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L13</strong></td>
+<td style="text-align:left">Mon May 11</td>
+<td style="text-align:left">Data: sources &amp; datasets [Percy]</td>
+<td style="text-align:left"><code>lecture_13.py</code></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><a href="data-engineering/">Part 8 · 预训练数据工程</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L14</strong></td>
+<td style="text-align:left">Wed May 13</td>
+<td style="text-align:left">Data: filtering, deduplication, mixing, synthetic data [Percy]</td>
+<td style="text-align:left"><code>lecture_14.py</code></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><a href="data-engineering/">Part 8 · 预训练数据工程</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L15</strong></td>
+<td style="text-align:left">Mon May 18</td>
+<td style="text-align:left">Mid/post-training (SFT, RLHF, DPO) [Tatsu]</td>
+<td style="text-align:left"><code>lecture_15.pdf</code></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><a href="post-training-rlvr/">Part 9 · 后训练与 RLVR</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L16</strong></td>
+<td style="text-align:left">Wed May 20</td>
+<td style="text-align:left">Post-training: RLVR &amp; GRPO [Tatsu]</td>
+<td style="text-align:left"><code>lecture_16.pdf</code></td>
+<td style="text-align:left"><strong>A4 截止</strong> / <strong>A5 发布</strong></td>
+<td style="text-align:left"><a href="post-training-rlvr/">Part 9 · 后训练与 RLVR</a></td>
+</tr>
+<tr>
+<td style="text-align:center">—</td>
+<td style="text-align:left"><em>Mon May 25</em></td>
+<td style="text-align:left"><em>No class (Memorial Day)</em></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">—</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L17</strong></td>
+<td style="text-align:left">Wed May 27</td>
+<td style="text-align:left">Alignment &amp; Multimodality [Percy]</td>
+<td style="text-align:left"><code>lecture_17.py</code></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><a href="multimodality/">Part 10 · 多模态基础模型</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L18</strong></td>
+<td style="text-align:left">Mon Jun 1</td>
+<td style="text-align:left"><strong>Guest Lecture: Daniel Selsam</strong></td>
+<td style="text-align:left">特邀讲座（无公开材料）</td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">延伸：<a href="post-training-rlvr/">Part 9 · 后训练与 RLVR</a></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>L19</strong></td>
+<td style="text-align:left">Wed Jun 3</td>
+<td style="text-align:left"><strong>Guest Lecture: Dan Fu</strong></td>
+<td style="text-align:left">特邀讲座（无公开材料）</td>
+<td style="text-align:left"><strong>A5 截止</strong></td>
+<td style="text-align:left">延伸：<a href="gpus-kernels-triton/">Part 3</a> · <a href="assignments/">Part 11 · 五大作业</a></td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../assets/images/gpu-node-overview.png" alt="多 GPU 节点互联层次结构：片上共享内存（~40 TB/s on B200）→ HBM（8 TB/s）→ NVLink 5.0 节点内互联（1.8 TB/s）→ 跨节点网络，每一跳带宽衰减都直接决定算子融合与并行切分策略" loading="lazy" /><figcaption>多 GPU 节点互联层次结构：片上共享内存（~40 TB/s on B200）→ HBM（8 TB/s）→ NVLink 5.0 节点内互联（1.8 TB/s）→ 跨节点网络，每一跳带宽衰减都直接决定算子融合与并行切分策略</figcaption></figure>
+<hr>
+<h2 id="五自测思考题定量热身">五、自测思考题（定量热身）</h2>
+<p>在进入 Part 1 之前，尝试不查资料、仅用上面的速查表完成以下 3 道定量心算题：</p>
+<details class="problem-details"><summary>思考题 1：在 64 张 NVIDIA B200 上训练 70B 参数模型（1.4T Tokens）需要多久？</summary><div class="details-body"><p><strong>条件</strong>：模型非嵌入参数量 $N = 70\times 10^9$，训练量 $D = 1.4\times 10^{12}$ Tokens（恰好满足 Chinchilla $D=20N$），集群为 $G = 64$ 张 B200（单卡 BF16 稠密峰值 $\text{Peak} = 2.25\times 10^{15}\text{ FLOP/s}$），实测 $\text{MFU} = 45\%$。</p>
+<p><strong>推导与计算</strong>：</p>
+<ol>
+<li>总计算量：
+\[C = 6 N D = 6 \times 70\times 10^9 \times 1.4\times 10^{12} = 5.88 \times 10^{23}\text{ FLOPs}\]</li>
+<li>集群有效算力：
+\[\text{Effective FLOP/s} = 64 \times 2.25\times 10^{15} \times 0.45 = 6.48 \times 10^{16}\text{ FLOP/s}\]</li>
+<li>训练墙钟时间：
+\[T = \frac{5.88 \times 10^{23}}{6.48 \times 10^{16}} \approx 9.07 \times 10^6\text{ 秒} \approx 105.0\text{ 天}\]</li>
+</ol>
+<p><strong>工程启示</strong>：即使使用 64 张顶级 B200，Chinchilla 最优的 70B 训练仍需约 3.5 个月；若要在 10 天内完成，则需扩展至约 672 张 B200（接近 10 台 GB200 NVL72 机架），这也是为什么 Part 4 的多维并行通信隐藏至关重要。</p>
+</div></details>
+<details class="problem-details"><summary>思考题 2：为什么自回归 Decode 阶段 Batch Size = 1 在 H100/B200 上极度访存受限？Batch 增大到多少才能触及计算拐点？</summary><div class="details-body"><p><strong>条件</strong>：BF16 精度下，模型线性层权重大小 $2N\text{ Bytes}$，单步生成 $B$ 个序列各 1 个 Token 时，每个线性层权重只从 HBM 读取一次，却与 $B$ 个激活向量做矩阵-向量/矩阵乘。</p>
+<p><strong>推导与计算</strong>：</p>
+<ol>
+<li>每次前向计算量约为 $2 B N\text{ FLOPs}$（忽略相对很小的激活读写，主要流量是读取权重 $2N\text{ Bytes}$）。</li>
+<li>算术强度：
+\[I(B) \approx \frac{2 B N\text{ FLOPs}}{2 N\text{ Bytes}} = B\text{ FLOP/B}\]</li>
+<li>当 $B = 1$ 时，$I(1) \approx 1\text{ FLOP/B}$，远低于 H100 的 $I^* \approx 295\text{ FLOP/B}$ 与 B200 的 $I^* \approx 281\text{ FLOP/B}$，Tensor Core 算力利用率不足 $0.4\%$。</li>
+<li>要让线性层进入 Compute-Bound 区间，需要有效批大小 $B \gtrsim I^* \approx 280\text{–}300$（这还没有计入长上下文下 KV Cache 额外读取带来的算术强度进一步下降）。</li>
+</ol>
+<p><strong>工程启示</strong>：这直接解释了 Part 6 推理系统中 Continuous Batching、GQA/MLA 压缩 KV Cache、FP8/INT4 权重量化（将分母降为 $1N$ 或 $0.5N$ 字节）以及投机采样（等效增大单次验证的 Token 数 $B$）的底层数学动机。</p>
+</div></details>
+<details class="problem-details"><summary>思考题 3：单张 B200（192 GB HBM3e）在不使用 CPU Offload 的前提下，最多能直接用混合精度 AdamW 训练多大参数量的模型？</summary><div class="details-body"><p><strong>条件</strong>：单张 B200 显存为 $192\text{ GB}$；混合精度 AdamW 静态显存为 $16N\text{ Bytes}$；假设预留约 $25\%$ 显存给前向激活值、CUDA 上下文与框架碎片（可用静态显存约 $144\text{ GB}$）。</p>
+<p><strong>推导与计算</strong>：</p>
+<ol>
+<li>仅按理论极限（忽略激活值）：
+\[N_{\max}^{\text{static}} = \frac{192\text{ GB}}{16\text{ B/param}} = 12\text{B 参数}\]</li>
+<li>扣除激活与运行时开销后（按 $144\text{ GB}$ 计）：
+\[N_{\max}^{\text{practical}} = \frac{144\text{ GB}}{16\text{ B/param}} \approx 9\text{B 参数}\]</li>
+</ol>
+<p><strong>工程启示</strong>：对于 80 GB 的 H100，这一上限约为 $3.5\text{–}4\text{B}$；B200 凭借 192 GB HBM3e 将单卡可完整容纳混合精度 AdamW 状态的模型上限提升至接近 $9\text{B}$。但只要超过该阈值，就必须依赖 Part 4 的 ZeRO / FSDP 优化器切分与激活重计算。</p>
+</div></details>
+<div class="takeaway"><p><strong>本页核心结论</strong>：CS336 Spring 2026 的全部 19 讲与 5 项作业都围绕同一条主轴展开——<strong>用第一性原理资源核算量化瓶颈，用从零编写的底层代码验证机制，用可随规模扩展的算法最大化单位资源精度</strong>。现在，前往 <a href="basics-tokenization-accounting/">Part 1 · L1–L2：分词与资源核算</a>，开启第一行代码之旅。</p>
+</div>
+</div>
+        
+        <nav class="chapter-pager" aria-label="章节导航">
+    <div></div>
+    <a class="pager-card pager-next" href="./basics-tokenization-accounting/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 1：分词与资源核算 (L1–2)</span></a>
+  </nav>
+        <footer class="site-footer">
+          <p>基于 <a href="https://stanford-cs336.github.io/spring2026/" target="_blank" rel="noopener">Stanford CS336: Language Modeling from Scratch (Spring 2026)</a> 整理编写（Percy Liang &amp; Tatsunori Hashimoto）。</p>
+        </footer>
+      </article>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一五大课程单元全景the-5-unit-arc">一、五大课程单元全景（The 5-Unit Arc）</a></li><li class="toc-h2"><a href="#二为什么必须从零手写第一性原理与-2026-前沿演进">二、为什么必须“从零手写”？第一性原理与 2026 前沿演进</a></li><li class="toc-h3"><a href="#21-三类知识的跨规模迁移边界">2.1 三类知识的跨规模迁移边界</a></li><li class="toc-h3"><a href="#22-spring-2026-版六大核心更新">2.2 Spring 2026 版六大核心更新</a></li><li class="toc-h2"><a href="#三从零手写-llm-算力与显存心算速查表">三、从零手写 LLM 算力与显存心算速查表</a></li><li class="toc-h3"><a href="#算力与显存速查对照表">算力与显存速查对照表</a></li><li class="toc-h2"><a href="#四spring-2026-完整-19-讲日程与模块直达表">四、Spring 2026 完整 19 讲日程与模块直达表</a></li><li class="toc-h2"><a href="#五自测思考题定量热身">五、自测思考题（定量热身）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>
