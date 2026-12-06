@@ -1,401 +1,389 @@
-本页完整译介与整理 Stanford CS336 Spring 2026 **Assignment 3 (scaling): Scaling Laws** 官方作业规范（Version 26.0.5，共 8 页）及配套代码仓库 `upstream/assignment3-scaling` 的全部技术细节、API 约束与数据说明。本作业旨在让学习者亲手验证 Chinchilla IsoFLOPs 缩放定律，并在严格受限的真实 B200 GPU 训练时间预算（12 B200-hours）下，通过在线训练 API 探索超参数空间、拟合缩放定律，最终预测 48 B200-hours 算力预算下的最优模型配置与最终验证损失。
+> **课程**：Stanford CS336 Spring 2026 · **作业**：Assignment 3 (scaling): Scaling Laws · **版本**：Version 26.0.5 · **作者**：CS336 Staff
+
+## 1 作业概述（Assignment Overview）
+
+在本作业中，你将亲手实践语言模型的缩放定律（Scaling Laws）。
+
+### 背景设定（The setting）
+
+你负责训练 ClosedAI 的下一代语言模型。训练这个模型需要耗费一个小国的 GDP，并融化一座南极冰架，因此你务必把方案做对。
+
+具体而言，你获得了一个固定的算力预算（以真实物理挂钟时间 wall-clock time 衡量）。你的目标是训练出一个训练损失（training loss）最低的模型，即**计算最优模型**（compute-optimal model）。为了实现这一目标，你必须搞清楚如何在两件事之间做到最佳权衡：（1）训练更大的模型，还是（2）在更多的 Token 上进行训练。
+
+缩放定律从经验上刻画了语言模型训练损失与模型规模及训练所用算力之间的关系，常被用来预测这一权衡关系 [J. Kaplan et al., 2020; J. Hoffmann et al., 2022]。在本作业中，你将构建缩放定律，用于估计在 **48 B200 小时**（48 B200 hours）训练预算下的计算最优模型规模及其对应的超参数。你不需要自己从头跑训练，而是向一个训练 API 发起查询，提交（1）模型超参数（即 Transformer 层数、嵌入维度、注意力头数、批大小、学习率、训练 Token 数等）与（2）该次实验的最大挂钟运行时间；API 将返回按对应超参数训练后得到的验证损失（validation loss）。用于拟合缩放定律的额外预算为 **12 B200 小时**（占正式大模型训练 FLOPs 预算的 25%）。该训练 API 接受极其宽泛的超参数取值范围，而你工作的一部分就是弄清应当探索搜索空间的哪些区域，以高效利用这份缩放定律拟合预算。
+
+### 代码仓库说明（What the code looks like）
+
+本作业说明文档发布在 GitHub 仓库：
+
+```text
+https://github.com/stanford-cs336/assignment3-scaling
+```
+
+请使用 Git 克隆该仓库。如果后续有任何更新，课程组会发布通知，届时可通过 `git pull` 拉取最新版本。
+
+### 提交方式（How to submit）
+
+你需要向 Gradescope 提交以下文件：
+
+- `writeup.pdf`：完整阐述你拟合缩放定律的方法论，以及如何利用该缩放定律预测给定 FLOPs 预算下的最优模型规模。技术报告的细节应当详尽到足以让他人复现你的结果。
+- `code.zip`：包含你编写的用于拟合缩放定律和计算各项估计值的全部代码。
+
+此外，你还需要向训练 API 提交你预测的最优超参数以及预测的最终验证损失。本作业的部分成绩将直接由你预测的最优模型在实际训练中的表现决定。
+
+### AI 工具使用声明（Statement on AI tools）
+
+AI 能够全自动地完成作业中的许多部分，但这会让你更难深入参与并真正掌握课程内容。
+
+课程允许使用 AI 工具回答高层次的概念性问题，或提供底层编程文档（如函数签名和库 API）。但是，**严禁使用 AI 工具实现任何作业中的任何部分**，这既包括编程智能体（例如 Cursor Agents、Codex、Claude Code），也包括 AI 自动补全（例如 Cursor Tab、GitHub Copilot）。使用 AI 智能体时，必须确保其加载了仓库提供的 `AGENTS.md` 文件；使用聊天机器人时，也应附上完整的提示词（prompt）。
+
+我们强烈建议你在完成作业时关闭 IDE 中的 AI 自动补全（例如 Cursor Tab、GitHub Copilot），不过非 AI 自动补全（例如自动补全函数名）完全没有问题。往届学生普遍反馈，关闭 AI 自动补全让他们能够更深入地投入课程材料。完整 AI 政策请参阅课程官方 AI Policy 文档。
 
 ---
 
-## 1. 作业概述（Assignment Overview）
+## 2 缩放定律回顾（Scaling Laws Review）
 
-### 1.1 问题背景与任务目标
+我们将回顾 Chinchilla 论文 [J. Hoffmann et al., 2022] 中拟合缩放定律的一种方法。核心问题是：给定一个用于训练大语言模型的算力预算 $C$，选择哪组超参数（模型规模、训练 Token 数等）能够获得最低的训练损失？主要挑战在于如何从小规模实验外推到更大规模。在本作业第二部分的自主探索中，我们也欢迎你融入其他参考文献中的思想，例如 J. Kaplan et al. [1] 和 G. Yang et al. [3]。
 
-你被任命负责训练 ClosedAI 下一代大语言模型。该模型的训练成本极其高昂，因此必须在正式启动大规模训练前做出最准确的资源配比决策。具体而言，给定一个固定的算力预算（以真实物理挂钟时间 wall-clock time 衡量），你的目标是产出**训练/验证损失最低的模型（即计算最优模型，Compute-Optimal Model）**。为此，你必须精确权衡两个核心维度：
-1. **增大模型参数规模（$N$）**；
-2. **增加训练 Token 数量（$D$）**。
+### 2.1 基于 IsoFLOPs 剖面的缩放定律（Scaling Laws from IsoFLOPs profiles）
 
-缩放定律（Scaling Laws）通过经验公式刻画语言模型损失与模型规模、训练算力之间的关系，常用于跨尺度外推这一权衡 [J. Kaplan et al., 2020; J. Hoffmann et al., 2022]。在本作业中，你需要构建缩放定律，用于预测在 **48 B200-hours**（单张 NVIDIA B200 GPU 运行 48 小时）预算下训练得到的计算最优模型规模及其对应的完整超参数配置。
+回顾一个拥有 $N$ 个参数的 Transformer 在包含 $D$ 个 Token 的数据集上训练所需的计算预算近似为：
 
-与离线查表不同，本作业接入了真实 GPU 集群的**在线训练 API**：
-- **请求输入**：（1）模型与优化器超参数（Transformer 层数、隐藏层维度、注意力头数、Batch Size、学习率、训练 Token 总数等）；（2）该次实验预留的最大挂钟运行时间（`max_runtime_seconds`）。
-- **接口返回**：API 在真实 B200 上运行训练并返回对应的验证损失序列（Validation Loss）。
-- **实验探索预算**：用于拟合缩放定律的额外探索预算为 **12 B200-hours**（即 43,200 秒，恰好占最终大训练预算的 25%）。训练 API 接受极其宽泛的超参数范围，如何合理规划搜索空间、高效利用有限的 12 小时实验预算，是本作业的核心工程挑战。
+$$
+C = 6ND
+$$
 
-### 1.2 代码仓库与环境配置
+J. Hoffmann et al. [2] 提出的等算力剖面（IsoFLOPs）缩放定律方法按如下流程工作：对于每一个给定的算力预算 $C$，在固定该算力预算 $C$ 的条件下，训练一系列不同参数规模 $N$ 的语言模型（其对应的数据量设定为 $D = \frac{C}{6N}$），并得到各自的最终训练损失 $L$。
 
-官方作业仓库位于：
-`https://github.com/stanford-cs336/assignment3-scaling`
+这一过程会产生一组消耗相同 FLOPs（$C_i$）、但模型参数规模各不相同（$N_{ij}$）的训练运行。经验上，J. Hoffmann et al. [2] 观察到：在给定固定算力预算 $C_i$ 的前提下，最终训练损失 $L_{ij}$ 与模型规模 $N_{ij}$ 之间呈现二次函数（quadratic）关系。一个直观的解释如下：当 $N_i$ 极小时，无论投入多少算力，模型都无法拟合数据，因此该区域的最终训练损失很高。随着模型规模增大，最终训练损失平滑下降，直到越过某个拐点——此时模型开始变得过大，以至于在 $C$ FLOPs 的预算内我们无法负担足够多的梯度更新步来有效训练它（举个极端例子，当 $N_i \to \infty$ 时，哪怕只走一步梯度更新也会超出算力预算 $C$，训练只能在极高的损失处中止）。寻找缩放定律的方法包含两步：先针对每个 $C_i$ 确定最优的模型规模与数据集规模，再拟合一条幂律（power law），以便在给定目标预算 $C$（通常远大于此前实验所使用的预算）时预测最优的 $N$ 和 $D$。
 
-使用 Git 克隆仓库后，学生端环境通过 `uv` 管理（官方已在 `26.0.5` 版本中将训练服务端依赖拆分为可选依赖 `[project.optional-dependencies].server`，学生本地仅需安装 `pydantic`、`requests`、`rich` 等轻量客户端依赖）：
+为了拟合幂律，我们在每个算力预算 $C_i$ 对应的那组运行（即其 **IsoFLOPs 剖面**，IsoFLOPs profile）中，找出使训练损失最小化的模型规模 $N_{\text{opt}}(C_i)$ 作为数据点。该步骤会得到一组数据对 $\langle C_i, N_{\text{opt}}(C_i) \rangle$（以及对应的 $D_{\text{opt}}$ 数据对）。我们使用这些数据点来拟合幂律关系：
 
-```sh
-# 1. 同步基础客户端依赖
-uv sync
+$$
+N_{\text{opt}} \propto C^a, \qquad D_{\text{opt}} \propto C^b
+$$
 
-# 2. 配置 8 位学号作为 API Key
-export A3_API_KEY=06123456
-```
+然后利用拟合出的幂律，将计算最优的模型规模与数据集规模外推至目标算力预算。
 
-仓库核心目录与关键文件结构如下表所示：
-
-| 路径 | 角色说明 | 核心内容摘要 |
-| :--- | :--- | :--- |
-| `cs336_assignment3_scaling.pdf` | 官方作业文档 | 8 页完整任务规范（Version 26.0.5） |
-| `data/isoflops_curves.json` | 合成 IsoFLOP 数据集 | 包含 9 档算力预算、共 72 次模拟训练记录（用于第 2 节热身题） |
-| `cs336_scaling/client.py` | 学生端 HTTP 客户端 | 封装 `get_budget`、`submit_experiment`、`list_experiments`、`get_experiment`、`save_final_submission` 等函数 |
-| `cs336_scaling/training/training_config.py` | 配置与约束校验器 | 定义 `TrainingConfig` Pydantic 模型及所有服务器端强校验规则（如 `seq_len = 512`、禁止 GQA 等） |
-| `cs336_scaling/training/model/config.py` | 模型结构配置 | 定义 `BasicTransformerConfig`（12 个架构参数与 `dtype`） |
-| `cs336_scaling/training/model/basic_model.py` | 参考模型实现 | 基于 JAX/Equinox 的 `BasicCausalLM`（RMSNorm、QK-Norm、RoPE、SwiGLU、Flash-HoG） |
-| `cs336_scaling/training/optimizer.py` | 优化器与调度器 | 定义 `AdamWConfig`、`SGDConfig` 与 `WarmupCosineDecay`（Optax） |
-| `cs336_scaling/training/loop.py` & `run.py` | 训练主循环与计时器 | 揭示分块评估、B200 启动与 XLA 编译开销、实际训练计时起点与超时熔断机制 |
-| `cs336_scaling/budget.py` | 预算核算逻辑 | 数据库层实时统计已用/预留与退还后的秒数 |
-| `examples/client_example.ipynb` | 端到端示例 Notebook | 演示 API 鉴权、实验提交、409 去重报错处理、轮询与最终提交 |
-| `make_submission.sh` | 提交打包脚本 | 生成排除缓存与大权重文件的 `cs336-assignment-3-submission.zip` |
-
-> **注意**：仓库中的 `cs336_scaling/training/` 训练源码仅作参考（仅供理解模型结构与训练细节），学生应**仅通过在线训练 API** 执行模型训练，不要试图本地重复跑满规模训练。
-
-### 1.3 提交物与评分构成（How to Submit）
-
-你需要在 Gradescope 与在线 API 两端完成提交：
-
-1. **Gradescope 提交**：
-   - `writeup.pdf`：完整阐述你拟合缩放定律的方法论、使用缩放定律预测给定 FLOPs 预算下最优模型规模的过程，以及完整的预测结果。报告的细节必须足以支持他人复现你的实验与结论。
-   - `code.zip`：包含你编写的用于拟合缩放定律和计算外推预测的全部代码（可运行官方 `./make_submission.sh` 生成 `cs336-assignment-3-submission.zip` 后重命名或按课程要求上传）。
-2. **在线 API 提交**：
-   - 通过 `POST /final_submission` 向 API 提交你预测的**最优超参数配置（`training_config`）**以及**预测的最终验证损失（`predicted_final_loss`）**。
-   - 本作业的部分最终成绩将直接取决于你的预测配置在真实 48 B200-hours 训练后的实际验证损失表现（Leaderboard）。
-
-### 1.4 AI 工具使用规范（Statement on AI Tools）
-
-AI 工具可以独立解决许多作业环节，但这会削弱对课程核心内容的深度理解。课程规定如下：
-- **允许范围**：允许使用 AI 工具回答高层次的概念性问题，或查询底层的编程文档（如函数签名和库 API 用法）。
-- **禁止范围**：严禁使用任何 AI 工具直接实现作业的任何代码部分，包括编程智能体（如 Cursor Agents、Codex、Claude Code）以及 AI 代码自动补全（如 Cursor Tab、GitHub Copilot）。
-- **操作要求**：若在辅助环境下使用 AI Agent，必须确保其加载仓库提供的 `AGENTS.md`；使用聊天机器人时需在提交中附上完整提示词（Prompt）。课程强烈建议在 IDE 中关闭 AI 自动补全（但保留非 AI 的函数名/符号自动补全）。
+> **Problem (`chinchilla_isoflops`): IsoFLOPs 缩放定律（5 分）**
+>
+> 编写一个脚本，复现上述 IsoFLOPs 方法，利用一组训练运行的最终训练损失来拟合缩放定律。本题请使用文件 `data/isoflops_curves.json` 中提供的（合成）训练运行数据。该文件包含一个 JSON 数组，其中每个元素都是一个描述单次训练运行的对象。以下为前两条运行记录的格式示例：
+>
+> ```json
+> [
+>   {
+>     "parameters": 49999999,
+>     "compute_budget": 6e+18,
+>     "final_loss": 7.192784500319437
+>   },
+>   {
+>     "parameters": 78730505,
+>     "compute_budget": 6e+18,
+>     "final_loss": 6.750171320661809
+>   },
+>   ...
+> ]
+> ```
+>
+> 拟合缩放定律时，`scipy` 包（尤其是 `scipy.optimize.curve_fit`）可能会很有帮助，但你也可以使用任何自己偏好的曲线拟合方法。尽管 J. Hoffmann et al. [2] 是通过对每条 IsoFLOP 剖面拟合二次函数来求极小值，但在本题中，我们建议你**直接选取每个算力预算下训练损失最低的那次运行作为极小值点**。
+>
+> **(a)** 展示你外推得到的计算最优模型规模，并同时标出你获得的 $\langle C_i, N_{\text{opt}}(C_i) \rangle$ 数据点。对于 $10^{23}$ FLOPs 的预算，你预测的最优模型规模是多少？对于 $10^{24}$ FLOPs 呢？
+>
+> **交付物**：一张展示模型规模随算力预算变化的缩放定律图表，图中须标出用于拟合缩放定律的数据点，并至少外推至 $10^{24}$ FLOPs；另附一句话回答你预测的最优模型规模。
+>
+> **(b)** 展示你外推得到的计算最优数据集规模，并同时标出从训练运行中得到的 $\langle C_i, D_{\text{opt}}(C_i) \rangle$ 数据点。对于 $10^{23}$ 和 $10^{24}$ FLOPs 的预算，你预测的最优数据集规模分别是多少？
+>
+> **交付物**：一张展示数据集规模随算力预算变化的缩放定律图表，图中须标出用于拟合缩放定律的数据点，并至少外推至 $10^{24}$ FLOPs；另附一句话回答你预测的最优数据集规模。
 
 ---
 
-## 2. 缩放定律回顾（Scaling Laws Review）
+## 3 构建缩放定律（Constructing Scaling Laws）
 
-本节回顾 Chinchilla 论文 [J. Hoffmann et al., 2022] 中提出的一种核心缩放定律拟合方法。核心科学问题为：**给定一个用于训练大语言模型的算力预算 $C$，选择怎样的超参数组合（模型参数量 $N$、训练 Token 数 $D$ 等）能够获得最低的训练损失？** 核心工程难点在于：如何根据小尺度实验的结果，可靠地外推到远大于实验规模的目标算力。在作业第二部分（第 3 节）的开放探索中，你也可以自由引入 J. Kaplan et al. [1] 以及 G. Yang et al. ($\mu\text{P}$) [3] 等文献中的思想。
+在本节中，你将使用固定算力预算，通过我们的训练 API（见第 3.2 节）发起训练查询以拟合缩放定律。你的首要目标是选出能够在 **48 B200 小时**（48 B200-hours）内获得最低验证损失的模型规模与超参数；同时你还需要预测该模型最终将达到的验证损失。为了给预测的最优模型规模配置合适的超参数，建议你在较小规模的设定下分析超参数如何影响验证损失。**开始前务必周密规划你的实验运行**——一旦超出 **12 B200 小时**的缩放定律拟合预算，训练 API 将拒绝任何后续请求。
 
-### 2.1 基于 IsoFLOPs 剖面的缩放定律（Scaling Laws from IsoFLOPs Profiles）
+### 3.1 训练运行细节（Training Run Details）
 
-回顾 Transformer 的前向与反向训练总算力近似公式：对于一个拥有 $N$ 个参数的模型在包含 $D$ 个 Token 的数据集上训练，所需计算量约为
+训练 API 会在真实的 B200 GPU 上运行训练任务。当你提交一个实验时，它会进入一个共享队列。处于排队中（queued）和运行中（running）状态的实验，会将其完整的 `max_runtime_seconds` 从你的 12 小时缩放定律预算中预留扣除。当实验完成（completes）或失败（fails）时，API 会按该实验实际报告的运行时间重新计算预算，并将该值截断（clipped）到至少 1 秒、至多 `max_runtime_seconds`。因此，如果你为一次实验预留了 30 分钟，而它在 12 分钟内就跑完了，未使用的 18 分钟会退还到你的剩余预算中。如果实验超时（times out），则按完整的 `max_runtime_seconds` 计费。
 
-$$
-C \approx 6ND
-$$
+每次训练任务都会运行 `n_evals` 个分块（chunks）。API 每个分块训练 `total_train_tokens / n_evals` 个 Token，在每个分块结束后于验证集上进行评估，并在 `status.val_losses` 中报告验证损失序列。对于已完成的实验，最终验证损失是该列表的最后一项。对于因超时而失败的实验，API 可能会返回部分验证损失（partial validation losses），但这些实验不属于已完成的运行。
 
-Hoffmann et al. [2] 提出的 **IsoFLOPs（等算力剖面）** 建模流程如下：
-1. **构造等算力切片**：针对若干个固定算力预算 $C_i$，训练一系列不同参数规模 $N_{ij}$ 的语言模型；为维持总算力恒定为 $C_i$，每个模型对应的训练 Token 数量严格设定为
+数据顺序是固定的。训练数据为经过分词的 DCLM 数据，总量最高可达 500B tokens，不进行多轮重复（no data epoching）。对于每一种训练配置，API 都严格按照相同的确定性顺序消费训练 Token。验证集同样固定使用 $2^{18}$ 个验证 Token；最终排行榜（leaderboard）评测计算验证损失时会使用更多 Token。`model_seed` 字段仅控制模型参数初始化，不影响数据顺序。
 
-$$
-D_{ij} = \frac{C_i}{6 N_{ij}}
-$$
+模型架构与作业 1（Assignment 1）基本一致，仅存在少量细微差别。我们在作业仓库中提供了该模型的源码供你参考：`https://github.com/stanford-cs336/assignment3-scaling`。仓库中的训练代码仅供查阅参考，你应当**仅通过 API 训练模型**。
 
-2. **观测 U 形二次损失包络**：训练完成后得到各运行的最终训练损失 $L_{ij}$。经验表明，在固定算力预算 $C_i$ 下，最终训练损失 $L_{ij}$ 与模型规模 $N_{ij}$（通常在对数坐标 $\log N_{ij}$ 下）呈现**二次曲线（抛物线）关系**。其直观物理机制为：
-   - 当 $N_{ij}$ 过小时，模型容量严重受限，无论投入多少算力（训练多少 Token）都无法充分拟合数据分布，因此最终损失处于高位；
-   - 随着 $N_{ij}$ 增大，模型容量提升使最终损失平稳下降，直至越过最优极小点；
-   - 当 $N_{ij}$ 过大时，在固定总算力 $C_i$ 的约束下，能够分摊给梯度下降的训练 Token 数 $D_{ij} = \frac{C_i}{6N_{ij}}$ 急剧缩水，模型无法完成足够多的梯度更新步（极端情况下，当 $N_{ij} \to \infty$ 时，甚至连执行单步梯度更新都会超出算力预算 $C_i$，导致模型几乎停留在初始化的高损失状态）。
-3. **提取最优锚点与幂律外推**：对每个算力预算 $C_i$ 的 IsoFLOPs 剖面，寻找使训练损失最小化的最优模型参数量 $N_{\text{opt}}(C_i)$（以及对应的最优数据量 $D_{\text{opt}}(C_i) = \frac{C_i}{6 N_{\text{opt}}(C_i)}$），形成锚点序列 $\langle C_i, N_{\text{opt}}(C_i) \rangle$ 与 $\langle C_i, D_{\text{opt}}(C_i) \rangle$。随后在这些锚点上拟合幂律（Power Law）：
+模型在采用 32K 词表分词的 DCLM 数据上训练，上下文长度（context length）为 512。API 支持 AdamW 和 SGD 两种优化器，均搭配预热-余弦（warmup-cosine）学习率调度策略。下文 API 示例中的配置使用 AdamW，权重衰减（weight decay）为 0.01，梯度裁剪（gradient clipping）为 1.0，预热比例（warmup fraction）为 0.05，最终学习率比例（final learning rate fraction）为 0.1。训练使用 512-token 序列上的平均下一词元交叉熵损失（mean next-token cross-entropy loss）。API 模型中不使用 Dropout。
 
-$$
-N_{\text{opt}}(C) \propto C^a, \qquad D_{\text{opt}}(C) \propto C^b
-$$
+### 3.2 训练 API（Training API）
 
-利用拟合得到的幂律函数，即可将计算最优的模型规模与数据集规模外推至远高于实验区间的目标算力预算 $C_{\text{target}}$。
+你将使用该训练 API 来查询你想运行的缩放定律实验的最终验证损失。你的 API 密钥（API-key）是你的 8 位斯坦福学号（例如 `06123456`）。请注意，查询此 API 时必须处于斯坦福校园网络内，因此你可能需要连接 VPN。作为连通性检查（sanity check），你应当能够打开 API 文档页面 `http://hyperturing.stanford.edu:8000/docs`，并通过 `/budget` 端点验证你的 API 密钥是否有效（详见下文）。该训练 API 提供以下端点。
 
-### 2.2 问题：`chinchilla_isoflops`（5 分）
-
-> **Problem (`chinchilla_isoflops`): IsoFLOPs scaling laws (5 points)**
-
-编写脚本复现上述 IsoFLOPs 方法，基于一组训练运行的最终损失拟合缩放定律。本题使用 `data/isoflops_curves.json` 中提供的合成训练数据。该文件是一个 JSON 数组，其中每个元素描述一次训练运行，前两条记录格式示例如下：
-
-```json
-[
-  {
-    "parameters": 49999999,
-    "compute_budget": 6e+18,
-    "final_loss": 7.192784500319437
-  },
-  {
-    "parameters": 78730505,
-    "compute_budget": 6e+18,
-    "final_loss": 6.750171320661809
-  }
-]
-```
-
-**实现提示**：拟合曲线时推荐使用 `scipy` 库（尤其是 `scipy.optimize.curve_fit`），也可以使用你喜欢的任何曲线拟合方法。虽然 Hoffmann et al. [2] 在每个 IsoFLOP 剖面上通过拟合二次函数来寻找最小值点，但**本题推荐你直接取每个算力预算下训练损失最低的那次运行作为最小值点**。
-
-你需要完成以下两项小问与交付物：
-- **(a) 模型规模缩放律与外推**：展示你外推得到的计算最优模型规模缩放定律曲线，以及提取出的 $\langle C_i, N_{\text{opt}}(C_i) \rangle$ 数据点。当算力预算为 $10^{23}$ FLOPs 时，你预测的最优模型参数量是多少？当预算为 $10^{24}$ FLOPs 时呢？
-  - **交付物**：一张绘制模型规模随算力预算变化的缩放定律图像，需同时标出用于拟合的实测数据点，并至少外推至 $10^{24}$ FLOPs；外加一句简洁的文字回答给出预测的最优模型规模。
-- **(b) 数据集规模缩放律与外推**：展示你外推得到的计算最优数据集规模缩放定律曲线，以及从训练记录算出的 $\langle C_i, D_{\text{opt}}(C_i) \rangle$ 数据点。当算力预算为 $10^{23}$ 和 $10^{24}$ FLOPs 时，你预测的最优数据集大小（Token 数）分别是多少？
-  - **交付物**：一张绘制数据集规模随算力预算变化的缩放定律图像，需同时标出用于拟合的数据点，并至少外推至 $10^{24}$ FLOPs；外加一句简洁的文字回答给出预测的最优数据集规模。
-
-为便于核对数据结构，下表汇总了 `data/isoflops_curves.json` 全部 9 个算力预算切片（共 72 条记录）的实测边界与离散最优点：
-
-| 算力预算 $C_i$ (FLOPs) | 运行次数 | 参数量搜索区间 $N$ | 最小损失对应 $N_{\text{opt}}$ | 对应 $D_{\text{opt}} = C_i / (6 N_{\text{opt}})$ | 最低 `final_loss` |
-| :---: | :---: | :---: | :---: | :---: | :---: |
-| $6.0 \times 10^{18}$ | 8 | $5.00\times 10^7 \sim 1.20\times 10^9$ | $7.621 \times 10^8$ | $1.312 \times 10^9$ | $5.899930$ |
-| $1.0 \times 10^{19}$ | 8 | $8.33\times 10^7 \sim 2.00\times 10^9$ | $8.066 \times 10^8$ | $2.066 \times 10^9$ | $5.617943$ |
-| $3.0 \times 10^{19}$ | 8 | $2.50\times 10^8 \sim 6.00\times 10^9$ | $1.537 \times 10^9$ | $3.253 \times 10^9$ | $5.107177$ |
-| $6.0 \times 10^{19}$ | 8 | $5.00\times 10^8 \sim 1.20\times 10^{10}$ | $1.952 \times 10^9$ | $5.123 \times 10^9$ | $4.830586$ |
-| $1.0 \times 10^{20}$ | 8 | $8.33\times 10^8 \sim 2.00\times 10^{10}$ | $3.253 \times 10^9$ | $5.123 \times 10^9$ | $4.652893$ |
-| $3.0 \times 10^{20}$ | 8 | $2.50\times 10^8 \sim 1.00\times 10^{10}$ | $5.904 \times 10^9$ | $8.469 \times 10^9$ | $4.311219$ |
-| $6.0 \times 10^{20}$ | 8 | $5.00\times 10^8 \sim 2.00\times 10^{10}$ | $6.971 \times 10^9$ | $1.435 \times 10^{10}$ | $4.121241$ |
-| $1.0 \times 10^{21}$ | 8 | $8.33\times 10^8 \sim 3.33\times 10^{10}$ | $6.859 \times 10^9$ | $2.430 \times 10^{10}$ | $4.002835$ |
-| $3.0 \times 10^{21}$ | 8 | $2.50\times 10^9 \sim 1.00\times 10^{11}$ | $1.215 \times 10^{10}$ | $4.116 \times 10^{10}$ | $3.773188$ |
-
----
-
-## 3. 构建缩放定律（Constructing Scaling Laws）
-
-在本节中，你需要通过第 3.2 节介绍的在线训练 API，在固定预算下发起实验并拟合缩放定律。你的首要目标是选择能够在 **48 B200-hours** 上达到最低验证损失的模型规模与超参数配置，同时预测该模型最终能够取得的验证损失值。
-
-为确定预测最优规模下的超参数（如学习率、Batch Size 等），建议你在较小尺度下系统分析超参数对验证损失的影响规律。**在开始提交实验之前务必周密规划所有运行**——一旦耗尽 **12 B200-hours** 的缩放定律拟合预算，训练 API 将拒绝任何后续请求。
-
-### 3.1 训练作业运行细节（Training Run Details）
-
-训练 API 在真实的 NVIDIA B200 GPU（单卡 Modal 容器，`gpu="B200"`）上执行训练任务，具体调度、计费与模型训练细节如下：
-
-1. **队列调度与预算核算机制**：
-   - 提交实验后，任务进入共享队列（调度器 `experiment_selector.py` 优先保障当前无运行任务的用户公平接入，默认全局并发上限 100）。
-   - **预留扣费**：处于 `queued`（排队）或 `running`（运行中）状态的实验，会预先从你的 12 小时（43,200 秒）预算中**全额预留**其指定的 `max_runtime_seconds`。
-   - **结算退还（Refund）**：当实验进入 `completed` 或 `failed` 终态时，API 按该实验**实际报告的训练时间**重新计算扣费，并将区间截断在 `[1.0, max_runtime_seconds]` 秒之间（源码 `budget.py`：`func.least(func.greatest(1.0, used_runtime_seconds), max_runtime_seconds)`）。因此，如果你为某次运行预留了 30 分钟，而它仅用 12 分钟就跑完了，剩余的 18 分钟会立即退还回你的可用预算。若运行超时，则按全额 `max_runtime_seconds` 扣费。
-   - **精确计时起点（来自 `run.py` 源码）**：内部记录的 `used_runtime_seconds` 从训练分块循环正式启动（`train_started_at = time.perf_counter()`）开始计算——即**数据下载、模型初始化与 XLA 图编译耗时（`compile_seconds`）均不计入你的预算**；若训练超时，系统在 `max_runtime_seconds * 1.05 + 10` 秒的宽限后强制取消容器。
-2. **分块训练与验证评估（`n_evals`）**：
-   - 每次训练作业总共划分为 `n_evals` 个训练块（chunk），每个块消耗 `total_train_tokens / n_evals` 个 Token。
-   - 每完成一个块，系统在验证集上评估一次损失，并将累积结果实时上报至 `status.val_losses` 列表。
-   - 对于已完成的实验（`completed`），该实验的最终验证损失取 `status.val_losses[-1]`（列表最后一项）。对于超时失败（`failed`）的实验，API 可能会在 `status.reason.partial_val_losses` 中返回部分验证损失以供参考，但该运行不被视为已完成实验。
-3. **数据集与确定性顺序**：
-   - **训练语料**：经过分词的 **DCLM（DataComp-LM）** 数据集，规模高达 **500B tokens**，不设多轮重复（No data epoching）。
-   - **确定性数据流**：对任意训练配置，API 都严格按相同的确定性顺序消费训练 Token（内部使用 Llama-2 32K 词表 `NousResearch/Llama-2-7b-hf`，按固定随机种子打乱的 shard 序列读取）。
-   - **验证集规模**：探索阶段使用的验证集固定包含 $2^{18} = 262,144$ 个 Token（最终 Leaderboard 评测 48 小时大模型时会使用更多验证 Token）。
-   - **随机种子**：`model_seed` 字段**仅控制模型参数初始化**，不影响训练数据读取顺序。
-4. **模型架构与训练超参数**：
-   - 模型架构与 Assignment 1 基本一致，代码公开在仓库中（基于 JAX + Equinox + Optax + `flash_hog` 注意力核）。
-   - 词表大小默认 32,000（参考配置中使用 `32_000`），上下文序列长度固定为 `seq_len = 512`。
-   - 训练目标为 512-token 序列上的平均 Next-Token 交叉熵损失（Cross-Entropy Loss），模型**不使用 Dropout**。
-   - **架构细节（来自 `basic_model.py`）**：Decoder 层采用 Pre-RMSNorm；注意力层对 Query 和 Key 应用了 per-head **QK-Norm**（`nn.RMSNorm`）及 `neox_style=True` 的 RoPE（示例 `rope_theta = 1_000_000`）；MLP 采用无偏置的 **SwiGLU**（`gate_proj`、`up_proj`、`down_proj`）。
-   - **优化器与调度**：支持 `AdamWConfig` 和 `SGDConfig`，二者均强制搭配 Warmup-Cosine 学习率调度（`WarmupCosineDecay`）。文档示例中的 AdamW 默认使用 `weight_decay=0.01`、`beta1=0.9`、`beta2=0.95`、`grad_clip_norm=1.0`、`warmup_frac=0.05`、`final_lr_frac=0.1`、`init_value=0.0`。
-
-### 3.2 训练 API 规范与参考源码（Training API）
-
-你需要通过训练 API 提交实验并轮询获取最终验证损失。API Key 为你的 **8 位斯坦福学号**（例如 `06123456`），注意必须处于斯坦福校园网络或连接斯坦福 VPN 才可访问。你可以访问交互式文档页面与监控面板：
-- 文档：`http://hyperturing.stanford.edu:8000/docs`
-- 面板：`http://hyperturing.stanford.edu:8000/dashboard`
-
-所有 HTTP 请求均须携带 `X-API-Key` 请求头：
+所有 API 请求都必须在请求头 `X-API-Key` 中携带你的 API 密钥：
 
 ```python
-import requests
-
-API_BASE_URL = "http://hyperturing.stanford.edu:8000"
-API_KEY = "<YOUR_API_KEY_HERE>"
-headers = {"X-API-Key": API_KEY}
-requests.get(f"{API_BASE_URL}/budget", headers=headers).json()
-# {'used_seconds': 30.0, 'remaining_seconds': 43170.0, 'total_budget_seconds': 43200.0}
+>>> API_BASE_URL = "http://hyperturing.stanford.edu:8000"
+>>> API_KEY = <YOUR_API_KEY_HERE>
+>>> headers = {"X-API-Key": API_KEY}
+>>> requests.get(f"{API_BASE_URL}/budget", headers=headers).json()
+{'used_seconds': 30.0,
+ 'remaining_seconds': 43170.0,
+ 'total_budget_seconds': 43200.0}
 ```
 
-#### 端点 1：`POST /submit`
+你的工作流为：向队列提交实验、轮询（poll）实验状态，并在实验完成后读取验证损失。
 
-提交一条训练配置至队列并返回实验 ID。请求体 JSON 必须严格包含以下字段（`FrozenForbidExtraModel` 禁止任何额外未知字段）：
+#### `POST /submit`
 
-- `architecture_config`：描述 Transformer 架构的 JSON 对象，包含 12 个字段：`attention_bias`（bool）、`head_dim`（int）、`hidden_size`（int）、`intermediate_size`（int）、`num_attention_heads`（int）、`num_hidden_layers`（int）、`num_key_value_heads`（int）、`rms_norm_eps`（float）、`rope_theta`（int）、`tie_word_embeddings`（bool）、`dtype`（必须为 `"float32"` 或 `"bfloat16"`）以及 `vocab_size`（int）。
-- `optimizer_config`：描述优化器的 JSON 对象，支持 AdamW（包含 `lr_scheduler`、`weight_decay`、`beta1`、`beta2`、`eps`、`eps_root`、`grad_clip_norm`）与 SGD（包含 `lr_scheduler`、`grad_clip_norm`）。
-- `train_batch_size`：整数，训练批大小（序列数）。
-- `val_batch_size`：整数，验证批大小（序列数）。
-- `n_evals`：整数，训练期间执行验证评估的分块次数（默认 16）。
-- `total_train_tokens`：整数，总训练 Token 数（上限 `500_000_000_000`）。
-- `max_runtime_seconds`：浮点数，为该实验预留的最大挂钟时间（官方规范写为 1 秒至 12 小时之间；在 `26.0.2` 更新中移除了 `le=12*3600` 的硬性 schema 上限以支持 48 小时终评配置提交，但 `/submit` 仍校验其不得超过你当前剩余的 `remaining_seconds`）。
-- `model_seed`：非负整数，控制模型参数初始化的随机种子（默认 0）。
+给定一条训练配置，将一次训练运行加入队列并返回其实验 ID。请求体应当是一个包含以下键的 JSON 对象：
 
-**一致性校验规则（PDF 规范 + `training_config.py` 源码强校验清单）**：
-1. API 固定 `seq_len = 512` 与 `n_val_tokens = 2**18`（262,144）。
-2. `hidden_size == num_attention_heads * head_dim`（必须严格相等）。
-3. `num_attention_heads % num_key_value_heads == 0`，且源码进一步强制要求 `num_key_value_heads == num_attention_heads`（**当前版本不支持 GQA**，否则报 `GQA is not supported`）。
-4. `head_dim` 必须为**偶数**（满足 RoPE 旋转位置编码成对拆分要求）。
-5. `intermediate_size >= hidden_size`（SwiGLU 中间层维度不得小于隐藏维度）。
-6. `total_train_tokens % (512 * train_batch_size) == 0`（总 Token 数必须整除单步 Optimizer Step 消耗的 Token 数）。
-7. `total_optimizer_steps % n_evals == 0`（总优化步数必须能被评估分块数 `n_evals` 整除）。
-8. `2**18 % (512 * val_batch_size) == 0`（即 `val_batch_size` 必须是 `512` 的约数，如 `1, 2, 4, 8, 16, 32, 64, 128, 256, 512`）。
-9. 优化器参数校验：`warmup_frac` $\in [0, 1)$，`final_lr_frac` $\in [0, 1]$，`init_value` $\ge 0$，`peak_value` $> 0$，`weight_decay` $\ge 0$，`beta1, beta2` $\in [0, 1)$，`eps` $> 0$，`eps_root` $\ge 0$。
+- `architecture_config`：描述 Transformer 架构的 JSON 对象。它包含以下键：`attention_bias`、`head_dim`、`hidden_size`、`intermediate_size`、`num_attention_heads`、`num_hidden_layers`、`num_key_value_heads`、`rms_norm_eps`、`rope_theta`、`tie_word_embeddings`、`dtype` 和 `vocab_size`。其中 `dtype` 字段必须为 `"float32"` 或 `"bfloat16"`。
+- `optimizer_config`：描述优化器的 JSON 对象。API 支持 AdamW 与 SGD 配置；下面的示例使用的是 AdamW。
+- `train_batch_size`：整数类型的训练批大小。
+- `val_batch_size`：整数类型的验证批大小。
+- `n_evals`：训练期间执行验证评估的次数。
+- `total_train_tokens`：训练 Token 总数。
+- `max_runtime_seconds`：为该实验预留的最大挂钟运行时间。该值必须介于 1 秒与 12 小时之间。
+- `model_seed`：用于初始化模型的随机种子。
 
-**响应与错误码**：
-- 成功（200）：返回 `experiment_id`（整数）与扣除本次预留后的 `budget_summary`。
-- **重复配置（409 Conflict）**：若提交与此前完全相同的训练配置（按规范化 JSON 哈希 `unique_id` 判重），API 返回 HTTP `409`，且**不会重复扣除预算**。
-- **预算不足（400 Bad Request）**：若 `max_runtime_seconds` 大于剩余预算 `remaining_seconds`，API 返回 HTTP `400`。
+API 将 `seq_len` 固定为 512，将 `n_validation_tokens` 固定为 $2^{18} \approx 262\text{k}$，并会校验若干一致性条件。例如，`hidden_size` 必须等于 `num_attention_heads * head_dim`，`num_attention_heads` 必须能被 `num_key_value_heads` 整除，且 `total_train_tokens` 必须能被 `512 * train_batch_size` 整除。
 
-完整 `POST /submit` 调用示例：
+响应结果是一个包含以下键的 JSON 对象：
+
+- `experiment_id`：已入队实验的整数 ID。
+- `budget_summary`：包含 `used_seconds`、`remaining_seconds` 和 `total_budget_seconds` 的 JSON 对象。
+
+如果你重复提交相同的训练配置，API 将返回 `409` 响应，且不会额外预留预算。如果 `max_runtime_seconds` 超过了你的剩余预算，API 将返回 `400` 响应。
+
+要查询该端点，请发送一条 HTTP POST 请求：
 
 ```python
-import requests
-
-API_BASE_URL = "http://hyperturing.stanford.edu:8000"
-headers = {"X-API-Key": "<YOUR_API_KEY_HERE>"}
-training_config = {
-    "architecture_config": {
-        "attention_bias": False,
-        "head_dim": 64,
-        "hidden_size": 448,
-        "intermediate_size": 1280,
-        "num_attention_heads": 7,
-        "num_hidden_layers": 9,
-        "num_key_value_heads": 7,
-        "rms_norm_eps": 1e-6,
-        "rope_theta": 1_000_000,
-        "tie_word_embeddings": False,
-        "dtype": "bfloat16",
-        "vocab_size": 32_000,
-    },
-    "optimizer_config": {
-        "lr_scheduler": {
-            "peak_value": 3e-4,
-            "final_lr_frac": 0.1,
-            "warmup_frac": 0.05,
-            "init_value": 0.0,
-        },
-        "weight_decay": 1e-2,
-        "beta1": 0.9,
-        "beta2": 0.95,
-        "eps": 1e-8,
-        "eps_root": 1e-8,
-        "grad_clip_norm": 1.0,
-    },
-    "train_batch_size": 128,
-    "val_batch_size": 32,
-    "n_evals": 16,
-    "total_train_tokens": 1_048_576,
-    "max_runtime_seconds": 30.0,
-    "model_seed": 0,
-}
-
-requests.post(f"{API_BASE_URL}/submit", headers=headers, json=training_config).json()
-# {'experiment_id': 1,
-#  'budget_summary': {'used_seconds': 30.0,
-#   'remaining_seconds': 43170.0,
-#   'total_budget_seconds': 43200.0}}
+>>> import requests
+>>> API_BASE_URL = "http://hyperturing.stanford.edu:8000"
+>>> headers = {"X-API-Key": <YOUR_API_KEY_HERE>}
+>>> training_config = {
+...     "architecture_config": {
+...         "attention_bias": False,
+...         "head_dim": 64,
+...         "hidden_size": 448,
+...         "intermediate_size": 1280,
+...         "num_attention_heads": 7,
+...         "num_hidden_layers": 9,
+...         "num_key_value_heads": 7,
+...         "rms_norm_eps": 1e-6,
+...         "rope_theta": 1_000_000,
+...         "tie_word_embeddings": False,
+...         "dtype": "bfloat16",
+...         "vocab_size": 32_000,
+...     },
+...     "optimizer_config": {
+...         "lr_scheduler": {
+...             "peak_value": 3e-4,
+...             "final_lr_frac": 0.1,
+...             "warmup_frac": 0.05,
+...             "init_value": 0.0,
+...         },
+...         "weight_decay": 1e-2,
+...         "beta1": 0.9,
+...         "beta2": 0.95,
+...         "eps": 1e-8,
+...         "eps_root": 1e-8,
+...         "grad_clip_norm": 1.0,
+...     },
+...     "train_batch_size": 128,
+...     "val_batch_size": 32,
+...     "n_evals": 16,
+...     "total_train_tokens": 1_048_576,
+...     "max_runtime_seconds": 30.0,
+...     "model_seed": 0,
+... }
+>>> requests.post(f"{API_BASE_URL}/submit", headers=headers, json=training_config).json()
+{'experiment_id': 1,
+ 'budget_summary': {'used_seconds': 30.0,
+  'remaining_seconds': 43170.0,
+  'total_budget_seconds': 43200.0}}
 ```
 
-#### 端点 2：`GET /budget`
+#### `GET /budget`
 
-返回当前 API Key 已用/已预留及剩余的挂钟秒数预算：
-- `used_seconds`：已消耗及当前排队/运行中预留的总秒数；
-- `remaining_seconds`：剩余可用秒数；
-- `total_budget_seconds`：总预算（43,200.0 秒，即 12 小时）。
+给定 API 密钥，返回你的实验已预留或已使用的挂钟预算。响应结果是一个包含以下键的 JSON 对象：
+
+- `used_seconds`：你已提交实验所使用或预留的总挂钟秒数。
+- `remaining_seconds`：你的缩放定律预算中剩余的挂钟秒数。
+- `total_budget_seconds`：缩放定律预算的挂钟总秒数。
+
+要查询该端点，请发送一条 HTTP GET 请求：
 
 ```python
-requests.get(f"{API_BASE_URL}/budget", headers=headers).json()
-# {'used_seconds': 30.0, 'remaining_seconds': 43170.0, 'total_budget_seconds': 43200.0}
+>>> requests.get(f"{API_BASE_URL}/budget", headers=headers).json()
+{'used_seconds': 30.0,
+ 'remaining_seconds': 43170.0,
+ 'total_budget_seconds': 43200.0}
 ```
 
-#### 端点 3：`GET /experiments`
+#### `GET /experiments`
 
-返回该 API Key 下提交的所有实验列表，每条记录含 `experiment_id`、`training_config` 与 `status`。其中 `status.status_type` 有四种状态：
-- `"queued"`：正在队列等待调度（含 `queued_at`）。
-- `"running"`：正在运行（含 `dispatched_at`、`run_id` 与目前已测得的 `val_losses`）。注意处于 `running` 状态的时间包含 Modal 容器启动与抢占重试等待，因此从外部观察的持续时间可能长于你设定的 `max_runtime_seconds`。
-- `"completed"`：训练正常完成（含 `used_runtime_seconds`、`val_losses`、`completed_at`）。
-- `"failed"`：实验崩溃或超时（含 `used_runtime_seconds`、`failed_at` 及 `reason`；若为超时，`reason.reason == "timeout"` 且包含已测得的 `partial_val_losses`）。
+返回使用你的 API 密钥提交的所有实验列表。每个实验对象包含以下键：
+
+- `experiment_id`：由 `/submit` 返回的实验 ID。
+- `training_config`：为该实验提交的训练配置。
+- `status`：该实验当前的状态。
+
+其中 `status.status_type` 字段为以下四种取值之一：
+
+- `"queued"`：实验正在队列中等待运行。
+- `"running"`：实验正在运行。该状态包含 `val_losses`，即目前已观测到的验证损失序列。实验在排队之后进入运行状态，这一阶段包含了容器启动时间和被抢占（preemption）等待时间，因此你的实验显示为运行中的时长可能会超过你指定的最大运行时间。
+- `"completed"`：实验已完成。该状态包含 `used_runtime_seconds`、`val_losses` 和 `completed_at`。
+- `"failed"`：实验失败或超时。超时失败的状态中包含 `partial_val_losses` 供你检查，但失败的实验意味着发生了崩溃或超时。
+
+要查询该端点，请发送一条 HTTP GET 请求：
 
 ```python
-requests.get(f"{API_BASE_URL}/experiments", headers=headers).json()
-# [{'experiment_id': 1, 'training_config': {...}, 'status': {'status_type': 'queued', 'queued_at': '...'}}]
+>>> requests.get(f"{API_BASE_URL}/experiments", headers=headers).json()
+[{'experiment_id': 1,
+  'training_config': {...},
+  'status': {'status_type': 'queued', 'queued_at': '...'}}]
 ```
 
-#### 端点 4：`GET /experiment/{experiment_id}`
+#### `GET /experiment/{experiment_id}`
 
-查询单个实验的状态（格式与 `/experiments` 单条记录一致），用于轮询直至 `status.status_type == "completed"`：
+返回单个实验的信息，响应格式与 `/experiments` 返回列表中的条目完全一致。使用此端点轮询已提交的实验，直至其 `status.status_type` 变为 `"completed"`：
 
 ```python
-requests.get(f"{API_BASE_URL}/experiment/1", headers=headers).json()
-# {'experiment_id': 1, 'training_config': {...}, 'status': {'status_type': 'completed', 'val_losses': [3.1, 2.9, ...], ...}}
+>>> requests.get(f"{API_BASE_URL}/experiment/1", headers=headers).json()
+{'experiment_id': 1,
+ 'training_config': {...},
+ 'status': {'status_type': 'completed',
+  'val_losses': [3.1, 2.9, ...], ...}}
 ```
 
-对于已完成的实验，取 `status.val_losses` 的最后一项作为该次运行的最终验证损失。
+对于已完成的实验，请取 `status.val_losses` 的最后一项作为该次运行的最终验证损失。
 
-#### 端点 5 & 6：`POST /final_submission` 与 `GET /final_submission`
+#### `POST /final_submission`
 
-用于提交并覆写（幂等更新）你的最终 48 B200-hours 预测配置与预测最终验证损失：
-- 请求体字段：`training_config`（完整的预测最优训练配置 JSON）与 `predicted_final_loss`（正浮点数，预测最终验证损失）。
-- 重复调用 `POST /final_submission` 时，最新提交将覆盖先前的提交。
-- 调用 `GET /final_submission` 可查询当前已保存的最终提交，若尚未提交则返回 `None`。
+提交你预测的最优超参数以及预测的最终验证损失。请求体应包含以下键：
+
+- `training_config`：你预测的最优训练配置。
+- `predicted_final_loss`：你为该配置预测的最终验证损失。
+
+你可以重复向该端点提交；最新一次提交会覆盖此前的提交。
 
 ```python
-final_submission = {
-    "training_config": training_config,
-    "predicted_final_loss": 2.75,
-}
-requests.post(f"{API_BASE_URL}/final_submission", headers=headers, json=final_submission).json()
-# {'training_config': {...}, 'predicted_final_loss': 2.75, 'submitted_at': '...'}
-
-requests.get(f"{API_BASE_URL}/final_submission", headers=headers).json()
-# {'training_config': {...}, 'predicted_final_loss': 2.75, 'submitted_at': '...'}
+>>> final_submission = {
+...     "training_config": training_config,
+...     "predicted_final_loss": 2.75,
+... }
+>>> requests.post(f"{API_BASE_URL}/final_submission", headers=headers, json=final_submission).json()
+{'training_config': {...},
+ 'predicted_final_loss': 2.75,
+ 'submitted_at': '...'}
 ```
 
-#### 附：官方客户端核心实现（`cs336_scaling/client.py`）
+#### `GET /final_submission`
 
-官方已提供了强类型封装客户端，推荐直接导入调用以在本地通过 Pydantic 提前拦截参数错误（避免发包失败）：
+返回你当前的最终提交；如果你尚未提交，则返回 `None`：
 
 ```python
-import os
-import requests
-from pydantic import JsonValue, TypeAdapter
-from cs336_scaling.schemas import (
-    BudgetSummary,
-    ExperimentResponse,
-    FinalSubmissionRequest,
-    FinalSubmissionResponse,
-    SubmitResponse,
-)
-from cs336_scaling.training.training_config import TrainingConfig
-
-API_BASE_URL = "http://hyperturing.stanford.edu:8000"
-API_KEY = os.getenv("A3_API_KEY", "")
-
-def get_budget() -> BudgetSummary: ...
-def submit_experiment(training_config: TrainingConfig | JsonValue) -> SubmitResponse: ...
-def list_experiments() -> list[ExperimentResponse]: ...
-def get_experiment(experiment_id: int) -> ExperimentResponse: ...
-def save_final_submission(training_config: TrainingConfig | JsonValue, predicted_final_loss: float) -> FinalSubmissionResponse: ...
-def get_final_submission() -> FinalSubmissionResponse | None: ...
+>>> requests.get(f"{API_BASE_URL}/final_submission", headers=headers).json()
+{'training_config': {...},
+ 'predicted_final_loss': 2.75,
+ 'submitted_at': '...'}
 ```
 
-在 `examples/client_example.ipynb` 中，官方还演示了如下标准工作流：设置 `A3_API_KEY` → `get_budget()` 确认初始 `43200.0` 秒 → 构造 `TrainingConfig` 并 `submit_experiment` → 捕获 `409 Conflict` 重复提交异常 → `list_experiments()` / `get_experiment(id)` 轮询直至完成 → `get_budget()` 验证差额退还（Refund） → 调用 `save_final_submission(training_config, predicted_loss)` 提交终评配置。
+### 3.3 排行榜（Leaderboard）
 
----
+现在你将利用训练 API 为 **48 B200 小时**的最终训练挑选一套模型配置，目标是最小化这个最终模型的验证损失。
 
-### 3.3 排行榜任务（Leaderboard）
-
-现在你将利用训练 API 为 **48 B200-hours** 的最终训练选定最优模型配置，目标是**最小化该最终模型的验证损失**。
-
-> **Problem (`scaling_laws`): Constructing scaling laws leaderboard (50 points)**
-
-构建缩放定律，并用它来选择你预期在 **48 B200-hours** 上能够取得最低验证损失的模型规模与超参数配置，同时预测该模型将达到的验证损失值。为构建你的缩放定律，你可以通过训练 API 查询各种实验配置的最终验证损失（第 3.2 节）；**用于拟合缩放定律的所有实验累计耗时不得超过 12 B200-hours，API 将硬性执行该上限拦截**。
-
-#### 交付物与技术报告要求
-
-1. **排版严谨的技术报告（`writeup.pdf`）**：
-   - 完整阐述你拟合缩放定律的方法与工程路线；
-   - 说明你如何利用该缩放定律预测给定 FLOPs 预算（48 B200-hours）下的最优模型规模，并给出你的具体预测数值；
-   - 包含对核心设计决策原因的讨论，描述必须详尽到足以让读者复现你的方法与结果。
-   - **关于 48 B200-hours 运行超参数的自由度**：除单张 B200（`All runs are on single B200s`）及 API Schema 一致性约束外，课程对 48 B200-hours 最终提交的超参数几乎不设额外限制。
-2. **报告必须重点解答的五个核心问题**（你的报告应对下列每一个决策因素给出详尽分析）：
-   - **预算规划**：给定固定的 12 B200-hours 缩放定律拟合预算，你如何决定应当查询哪些实验配置？
-   - **拟合方法**：你采用了何种具体的拟合方法来构建缩放定律？建议结合并参考 J. Kaplan et al. [1] 与 J. Hoffmann et al. [2] 中的方法。
-   - **拟合优度**：你的缩放定律对实测实验数据的拟合程度如何（残差、$R^2$ 或留一交叉验证误差）？
-   - **目标预算预测**：针对给定的 48 B200-hours 算力预算，你的缩放定律预测的最优模型规模是多少？预测的最终验证损失是多少？
-   - **超参数映射**：若要实际训练拥有该预测最优参数量的模型，你会选择哪一套超参数配置？**在估算给定架构超参数的非嵌入参数量（Non-embedding parameters）时，官方规定使用经验公式**：
-
-$$
-N_{\text{non-emb}} \approx 12 \, n_{\text{layer}} \, d_{\text{model}}^2
-$$
-
-3. **在线 API 最终提交**：
-   - 除书面报告外，务必向 API（`/final_submission`）提交你预测的（1）最优超参数配置与（2）模型最终验证损失预测值。
-   - 作业得分的重要组成部分将由你提交的配置在真实训练后的**实际验证损失表现**直接决定。
+> **Problem (`scaling_laws`): 构建缩放定律排行榜（50 分）**
+>
+> 构建一条缩放定律，并用它选出你预期在 **48 B200 小时**上能获得最低验证损失的模型规模与超参数；同时你还应预测该模型最终将达到的验证损失。为了构建缩放定律，你将通过训练 API 查询不同实验配置的最终验证损失（第 3.2 节）；用于拟合缩放定律的实验总耗时不得超过 **12 B200 小时**，该硬性上限将由 API 强制执行。
+>
+> **交付物**：一份排版严谨的技术报告，完整阐述你拟合缩放定律的方法与思路。此外，报告还须说明你是如何利用该缩放定律预测给定 FLOPs 预算下的最优模型规模，并给出你的具体预测值。报告中应当包含对各项具体设计决策背后原因的讨论，其详尽程度应足以让他人复现你的方法与结果。
+>
+> 我们对你在 48 B200 小时训练中所提交的超参数基本不设限制。所有训练均在单张 B200 上运行。
+>
+> 为帮助你顺利起步，我们建议至少深入思考以下问题。你的技术报告应当针对下述每一个决策因素给出补充讨论，说明你是如何做出决定的：
+>
+> - 面对固定的 12 B200 小时缩放定律预算，你如何决定要查询哪些实验运行？
+> - 你是如何拟合缩放定律的？请描述你所使用的具体方法。尤其是熟悉 J. Kaplan et al. [1] 与 J. Hoffmann et al. [2] 中采用的方法会大有裨益。
+> - 你的缩放定律对实验数据的拟合效果如何？
+> - 针对给定的 48 B200 小时 FLOPs 预算，你的缩放定律预测出的最优模型规模是多少？预测的最终验证损失是多少？
+> - 如果要训练一个具有你所预测最优参数量的模型，你会选择哪些超参数？在估算给定模型超参数配置对应的非嵌入参数量（non-embedding parameters）时，请使用公式：
+>
+> $$
+> 12 \, n_{\text{layer}} \, d_{\text{model}}^2
+> $$
+>
+> 除书面报告外，还须向 API 提交你的（1）预测最优超参数以及（2）模型验证损失预测值。本作业的部分成绩将直接取决于你所预测的最优模型在实际训练中的表现。
 
 ---
 
 ## 参考文献（Bibliography）
 
-1. **[1] J. Kaplan et al.**, *"Scaling Laws for Neural Language Models."* 2020.
-2. **[2] J. Hoffmann et al.**, *"Training Compute-Optimal Large Language Models."* 2022.
-3. **[3] G. Yang et al.**, *"Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer."* 2022.
+- `[1]` J. Kaplan et al., “Scaling Laws for Neural Language Models.” 2020.
+- `[2]` J. Hoffmann et al., “Training Compute-Optimal Large Language Models.” 2022.
+- `[3]` G. Yang et al., “Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer.” 2022.
+
+---
+
+## 附录：官方代码仓库与服务端约束速查
+
+以下内容整理自官方仓库 `stanford-cs336/assignment3-scaling`（Version 26.0.5）源码，作为上述作业说明的工程补充，便于避开服务端校验错误与预算计费陷阱。
+
+### A.1 本地客户端环境与官方封装
+
+仓库使用 `uv` 管理依赖，Version 26.0.5 将服务端训练依赖拆分至 `--extra server`，学生端只需同步轻量客户端依赖并设置环境变量：
+
+```sh
+uv sync
+export A3_API_KEY=06123456
+```
+
+除直接使用 `requests` 外，`cs336_scaling/client.py` 提供了经过 Pydantic 本地强校验的封装函数（可提前拦截非法配置，同时服务还提供了监控面板 `http://hyperturing.stanford.edu:8000/dashboard`）：
+
+- `get_budget() -> BudgetSummary`
+- `submit_experiment(training_config: TrainingConfig | JsonValue) -> SubmitResponse`
+- `list_experiments() -> list[ExperimentResponse]`
+- `get_experiment(experiment_id: int) -> ExperimentResponse`
+- `save_final_submission(training_config: TrainingConfig | JsonValue, predicted_final_loss: float) -> FinalSubmissionResponse`
+- `save_final_submission_json(submission: FinalSubmissionRequest | JsonValue) -> FinalSubmissionResponse`
+- `get_final_submission() -> FinalSubmissionResponse | None`
+
+### A.2 服务端 `TrainingConfig` 强校验规则清单
+
+根据 `cs336_scaling/training/training_config.py`，提交配置除不允许出现多余字段（`FrozenForbidExtraModel`）外，还强制校验以下约束：
+
+| 校验项 | 精确约束 | 备注 |
+| :--- | :--- | :--- |
+| 序列与验证集常量 | `seq_len = 512`，`n_val_tokens = 2**18` | 固定类变量，不可覆盖 |
+| 总训练 Token 上限 | `0 < total_train_tokens <= 500_000_000_000` | DCLM 语料上限 500B |
+| 单步整除约束 | `total_train_tokens % (512 * train_batch_size) == 0` | 保证优化步数为整数 |
+| 评估分块整除约束 | `total_optimizer_steps % n_evals == 0` | `n_evals` 默认 16，须为正整数 |
+| 验证批大小整除约束 | `2**18 % (512 * val_batch_size) == 0` | `val_batch_size` 须为 512 的正约数 |
+| 隐藏维度一致性 | `hidden_size == num_attention_heads * head_dim` | 所有维度与层数须为正整数 |
+| 注意力头与 GQA 限制 | `num_key_value_heads == num_attention_heads` | 源码明确报错：`GQA is not supported` |
+| RoPE 偶数维要求 | `head_dim % 2 == 0` | 旋转位置编码成对维度约束 |
+| MLP 中间层下限 | `intermediate_size >= hidden_size` | SwiGLU 三矩阵映射（无偏置） |
+| 归一化与 RoPE 参数 | `rms_norm_eps > 0`，`rope_theta > 0` | 架构中每层含 Pre-RMSNorm 与 QK-Norm |
+| 学习率调度范围 | `warmup_frac` $\in [0, 1)$，`final_lr_frac` $\in [0, 1]$ | `init_value >= 0`，`peak_value > 0` |
+| 优化器超参数 | `weight_decay >= 0`，`beta1, beta2` $\in [0, 1)$ | `eps > 0`，`eps_root >= 0`，`grad_clip_norm` 为正数或 `None` |
+| 运行时长下限 | `max_runtime_seconds >= 1` | Version 26.0.2 移除 schema 12h 上限以支持 48h 终评提交；`/submit` 仍校验不得超过剩余预算 |
+
+### A.3 模型实现与真实计时细节
+
+- **模型结构（`basic_model.py`）**：基于 JAX + Equinox + Optax 实现 `BasicCausalLM`。解码器层采用 Pre-RMSNorm；注意力模块对 Query 和 Key 应用 per-head **QK-Norm**（无偏置 RMSNorm）与 RoPE，在 GPU 上调用 `flash_hog` 因果注意力内核；前馈网络为无偏置 **SwiGLU**（`gate_proj`、`up_proj`、`down_proj`）。
+- **计时起点与超时熔断（`run.py` 与 `budget.py`）**：预算核算仅统计 `train_started_at` 之后的训练与验证分块执行耗时，**数据下载、模型初始化与 XLA 图编译耗时（`compile_seconds`）不计入扣费**。后台守护线程会在 `max_runtime_seconds * 1.05 + 10` 秒后强制取消超时 Modal 容器，并按 `min(max(1.0, used_runtime_seconds), max_runtime_seconds)` 结算实际扣费。
+
+### A.4 `data/isoflops_curves.json` 数据概览
+
+第 2 节热身题数据集共包含 9 档算力预算、72 条合成运行记录（每档 8 次运行），各预算切片的参数范围与最小损失锚点如下：
+
+| 算力预算 $C_i$（FLOPs） | 运行次数 | 参数量区间 $N$ | 最小损失对应 $N_{\text{opt}}$ | 对应 $D_{\text{opt}} = C_i / (6 N_{\text{opt}})$ | 最低 `final_loss` |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| $6.0 \times 10^{18}$ | 8 | $5.00 \times 10^7 \sim 1.20 \times 10^9$ | $7.6209 \times 10^8$ | $1.3122 \times 10^9$ | $5.899930$ |
+| $1.0 \times 10^{19}$ | 8 | $8.33 \times 10^7 \sim 2.00 \times 10^9$ | $8.0665 \times 10^8$ | $2.0662 \times 10^9$ | $5.617943$ |
+| $3.0 \times 10^{19}$ | 8 | $2.50 \times 10^8 \sim 6.00 \times 10^9$ | $1.5369 \times 10^9$ | $3.2534 \times 10^9$ | $5.107177$ |
+| $6.0 \times 10^{19}$ | 8 | $5.00 \times 10^8 \sim 1.20 \times 10^{10}$ | $1.9520 \times 10^9$ | $5.1228 \times 10^9$ | $4.830586$ |
+| $1.0 \times 10^{20}$ | 8 | $8.33 \times 10^8 \sim 2.00 \times 10^{10}$ | $3.2534 \times 10^9$ | $5.1228 \times 10^9$ | $4.652893$ |
+| $3.0 \times 10^{20}$ | 8 | $2.50 \times 10^8 \sim 1.00 \times 10^{10}$ | $5.9038 \times 10^9$ | $8.4691 \times 10^9$ | $4.311219$ |
+| $6.0 \times 10^{20}$ | 8 | $5.00 \times 10^8 \sim 2.00 \times 10^{10}$ | $6.9711 \times 10^9$ | $1.4345 \times 10^{10}$ | $4.121241$ |
+| $1.0 \times 10^{21}$ | 8 | $8.33 \times 10^8 \sim 3.33 \times 10^{10}$ | $6.8593 \times 10^9$ | $2.4298 \times 10^{10}$ | $4.002835$ |
+| $3.0 \times 10^{21}$ | 8 | $2.50 \times 10^9 \sim 1.00 \times 10^{11}$ | $1.2149 \times 10^{10}$ | $4.1156 \times 10^{10}$ | $3.773188$ |

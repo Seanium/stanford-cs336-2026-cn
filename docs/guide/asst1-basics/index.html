@@ -75,53 +75,174 @@
           <a href="../../asst1-basics/">切换至完整讲义版 →</a>
         </div>
       </header>
-      <article class="prose"><p><strong>Stanford CS336 Assignment 1 交互精学与工程避坑指南</strong>。Assignment 1 是整个 CS336 系统栈的基石：不借助 <code>torch.nn.Linear</code>、<code>torch.nn.Embedding</code>、<code>F.softmax</code>、<code>F.cross_entropy</code> 与 <code>torch.optim.AdamW</code> 等高层算子，完全从零构建一个具备工业级吞吐与数值稳定性的现代 Transformer 训练管线。本指南聚焦<strong>算法复杂度降维（BPE 从数小时优化到 30 秒）</strong>、<strong>硬件对齐与混合精度数值陷阱</strong>、<strong>内存/算力账本推导</strong>以及<strong>单卡 B200（45 分钟）排行榜实战策略</strong>。</p>
+      <article class="prose"><p><strong>Stanford CS336 Assignment 1（Version 26.0.3 · Spring 2026）交互精学指南</strong>。本作业要求在不借助 <code>torch.nn.Linear</code>、<code>torch.nn.Embedding</code>、<code>F.softmax</code>、<code>F.cross_entropy</code> 与 <code>torch.optim.AdamW</code> 等高层封装的前提下，完全从零构建现代 Transformer 语言模型训练栈：涵盖 <strong>Byte-level BPE 分词器</strong>、<strong>Pre-Norm / RMSNorm / SwiGLU / RoPE Transformer</strong>、<strong>交叉熵与 AdamW 优化器</strong>、<strong>Memmap 流式训练与解码管线</strong>，以及 <strong>TinyStories 消融实验</strong>与 <strong>45 分钟单卡 B200 OpenWebText 排行榜</strong>。</p>
 <hr>
-<h2 id="1-系统全局定位与模块依赖拓扑">1. 系统全局定位与模块依赖拓扑</h2>
-<p>在开始编写 <code>cs336_basics/</code> 之前，先厘清各模块与 <code>tests/adapters.py</code> 之间的测试依赖关系。所有测试均通过 <code>adapters.py</code> 注入权重或调用函数，因此内部实现必须严格遵守张量形状契约与 <code>state_dict</code> 键名规范：</p>
-<pre><code class="hljs language-text">                       ┌──────────────────────────────────────────┐
-                       │         tests/adapters.py (21 hooks)     │
-                       └─────┬──────────┬──────────┬──────────┬───┘
+<h2 id="1-任务全景代码契约与工程约束">1. 任务全景、代码契约与工程约束</h2>
+<h3 id="11-四大编码模块与五大实验链路">1.1 四大编码模块与五大实验链路</h3>
+<pre><code class="hljs language-text">                       ┌───────────────────────────────────────────┐
+                       │     tests/test_*.py ──► adapters.py       │
+                       │     （只读单元测试）       （纯胶水层）      │
+                       └─────┬──────────┬──────────┬──────────┬────┘
                              │          │          │          │
             ┌────────────────▼┐   ┌─────▼────┐   ┌─▼──────┐  ┌▼────────────┐
-            │    bpe.py       │   │ model.py │   │optim.py│  │  train.py   │
+            │    BPE 模块     │   │ Transformer│  │ 损失/优化│  │ 训练与解码  │
             ├─────────────────┤   ├──────────┤   ├────────┤  ├─────────────┤
             │ train_bpe()     │   │ Linear   │   │ cross_ │  │ get_batch() │
-            │  ├ parallel     │   │ Embedding│   │ entropy│  │ (np.memmap) │
-            │  │  pretokenize │   │ RMSNorm  │   │ AdamW  │  │ save/load_  │
-            │  └ incremental  │   │ SwiGLU   │   │ cosine_│  │ checkpoint()│
-            │    heap merge   │   │ RoPE     │   │ lr()   │  │ generate()  │
-            │ Tokenizer       │   │ SDPA     │   │ clip_  │  │ (temp+top_p)│
-            │  ├ encode()     │   │ CausalMHA│   │ grad() │  └──────┬──────┘
-            │  ├ encode_iter()│   │ Block    │   └───┬────┘         │
-            │  └ decode()     │   │ TransLM  │       │              │
-            └────────┬────────┘   └─────┬────┘       │              │
+            │  ├ 并行预分词    │   │ Embedding│   │ entropy│  │ (np.memmap) │
+            │  └ 增量倒排堆    │   │ RMSNorm  │   │ AdamW  │  │ save/load_  │
+            │ Tokenizer       │   │ SwiGLU   │   │ cosine │  │ checkpoint()│
+            │  ├ encode()     │   │ RoPE     │   │ lr()   │  │ train loop  │
+            │  ├ encode_iter()│   │ Softmax  │   │ clip_  │  │ decode()    │
+            │  └ decode()     │   │ SDPA/MHA │   │ grad() │  │ (temp+top-p)│
+            └────────┬────────┘   └─────┬────┘   └───┬────┘  └──────┬──────┘
                      │                  └────────────┴──────────────┘
-                     │                               │
-                     ▼                               ▼
-           data/*.bin (uint16) ──────────► 45-min Single-B200 Training Loop
+                     ▼                               │
+         TinyStories / OWT                           ▼
+         序列化 uint16 Token 流 ──► TinyStories 基线 &amp; 消融 ──► 45 分钟单卡 B200 榜单
 </code></pre>
-<div class="callout"><p><strong>工程开发黄金次序</strong>：按 <code>bpe</code> → <code>Linear/Embedding/RMSNorm/SiLU/SwiGLU</code> → <code>RoPE/Softmax/SDPA</code> → <code>CausalMHA/Block/LM</code> → <code>CrossEntropy/AdamW/LR/Clip</code> → <code>DataLoader/Checkpoint</code> 的顺序逐个打通 <code>uv run pytest -k ...</code>。切忌在底层组件尚未通过单元测试前直接启动完整训练，否则静默形状广播错误（如 RoPE 误用分半排列）会伪装成“模型不收敛”。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">维度</th>
+<th style="text-align:left">官方规范要求与工程细则</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>四大编码实现</strong></td>
+<td style="text-align:left">1. Byte-level BPE 分词器（§2）；2. Transformer 语言模型（§3）；3. Cross-Entropy Loss 与 AdamW 优化器（§4）；4. 训练循环、Checkpointing 与文本解码（§5–§6）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>五大实验运行</strong></td>
+<td style="text-align:left">1. TinyStories 训练 BPE；2. 语料编码为整数 ID 流；3. TinyStories 训练 LM；4. 采样生成与困惑度评估；5. OpenWebText 训练并提交排行榜 PR</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>允许使用的 PyTorch 原语</strong></td>
+<td style="text-align:left"><strong>禁止</strong>使用 <code>torch.nn</code>、<code>torch.nn.functional</code>、<code>torch.optim</code> 中任何定义，<strong>仅允许例外</strong>：<code>torch.nn.Parameter</code>、<code>torch.nn</code> 容器类（<code>Module</code>、<code>ModuleList</code>、<code>Sequential</code> 等）、<code>torch.optim.Optimizer</code> 基类，以及其余基础 PyTorch 张量算子（如 <code>torch.nn.init.trunc_normal_</code>、<code>einops</code>/<code>einx</code>；在 SwiGLU 中明确允许使用 <code>torch.sigmoid</code> 保证数值稳定）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>代码目录与测试</strong></td>
+<td style="text-align:left">仓库：<code>github.com/stanford-cs336/assignment1-basics</code>。核心代码写在 <code>cs336_basics/*</code>；<code>adapters.py</code> 仅作无逻辑胶水调用；禁止修改 <code>test_*.py</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>AI 工具政策</strong></td>
+<td style="text-align:left">允许用于高层概念问答或查询底层 API 签名（需加载仓库提供的 <code>AGENTS.md</code> 或附带 prompt）；<strong>禁止</strong>使用编码智能体（Cursor Agents、Codex、Claude Code）或 AI 自动补全（Cursor Tab、GitHub Copilot）编写任何作业代码（普通函数名补全允许）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>提交产物</strong></td>
+<td style="text-align:left">运行 <code>make_submission.sh</code>（注意排除大型数据与 Checkpoint 文件），向 Gradescope 提交排版后的 <code>writeup.pdf</code> 与 <code>code.zip</code>；排行榜以 PR 提交至 <code>github.com/stanford-cs336/assignment1-basics-leaderboard</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>数据集与低资源可行性</strong></td>
+<td style="text-align:left">两个单文件纯文本语料：TinyStories（Eldan et al., 2023）与 OpenWebText（Gokaslan et al., 2019）。官方参考实现在 <strong>Apple M4 Max（36 GB RAM）</strong> 上可在 5 分钟内（MPS）或约 30 分钟（CPU）训出流畅小模型</td>
+</tr>
+</tbody>
+</table></div>
+<div class="intuition-box">
+<div class="box-label">工程开发顺序与测试纪律</div>
+<p>按 <strong>BPE</strong> → <strong>Linear / Embedding / RMSNorm / SwiGLU</strong> → <strong>RoPE / Softmax / SDPA / CausalMHA</strong> → <strong>Block / LM</strong> → <strong>CrossEntropy / AdamW / CosineLR / Clip</strong> → <strong>DataLoader / Checkpoint</strong> 的依赖次序逐个打通 <code>uv run pytest -k ...</code>。切忌在底层组件未过单测前直接跑完整训练——静默广播错误或 RoPE 旋转配对错位往往不会报错，而是伪装成“模型收敛缓慢”。</p>
 </div>
 <hr>
-<h2 id="2-byte-level-bpe-核心工程优化从数小时到-30-秒">2. Byte-level BPE 核心工程优化：从数小时到 30 秒</h2>
-<h3 id="21-复杂度分析朴素-om-cdot-p-vs-增量倒排索引-最大堆">2.1 复杂度分析：朴素 $O(M \cdot P)$ vs. 增量倒排索引 + 最大堆</h3>
-<p>在 <code>owt_train.txt</code>（数百 MB 级 subsample，目标 <code>vocab_size = 32,000</code>，即需执行 $M = 31,743$ 次合并）上，如果采用“每轮遍历全部唯一预分词（Pre-tokens）重新统计所有相邻字节对频次”的朴素做法：</p>
+<h2 id="2-byte-level-bpe-分词器编码基础增量训练与流式编解码">2. Byte-Level BPE 分词器：编码基础、增量训练与流式编解码</h2>
+<p>Byte-level BPE（Sennrich et al., 2016；Wang et al., 2019）将任意 Unicode 字符串转为 UTF-8 字节流并在字节序列上迭代合并高频相邻对，兼顾<strong>零未登录词（Zero OOV）</strong>与<strong>紧凑序列长度</strong>（关联概念可对照 <a href="../lec01-overview-tokenization/">Lecture 1 课程动机与 BPE 分词</a>）。</p>
+<h3 id="21-unicode-标准与-utf-8-字节表示">2.1 Unicode 标准与 UTF-8 字节表示</h3>
 <ul>
-<li>设去重后的唯一预分词数为 $W$（OpenWebText 子集可达数百万级），平均序列长度为 $L$，合并次数为 $M \approx 3.2 \times 10^4$。</li>
-<li>朴素算法复杂度为 $O(M \cdot W \cdot L)$，在纯 Python 中总操作次数达到 $10^{11}$ 量级，耗时数小时。</li>
+<li><strong>Unicode 码点空间</strong>：截至 <strong>Unicode 17.0</strong>（2025 年 9 月发布），标准涵盖 <strong>159,801</strong> 个字符与 <strong>172</strong> 套文字系统。例如 <code>'s'</code> 的码点为 <code>115</code>（<code>U+0073</code>），<code>'牛'</code> 的码点为 <code>29275</code>（<code>ord('牛') == 29275</code>，<code>chr(29275) == '牛'</code>）。</li>
+<li><strong>为什么不直接在码点上训练词表</strong>：约 15 万项的基础词表过于庞大且高度稀疏，大量生僻字符在语料中极少出现。</li>
+<li><strong>UTF-8 编码的优势</strong>：Unicode 定义了 UTF-8、UTF-16、UTF-32 三种编码，其中 <strong>UTF-8 占据超过 98% 的互联网网页</strong>。它将 21 位码点映射为 0–255 的字节序列，把初始词表压缩为闭集 <strong>256 项</strong>。注意<strong>一个字节并不等价于一个字符</strong>：</li>
 </ul>
-<p><strong>增量更新（Incremental Indexing）的核心洞见</strong>：当选定最高频字节对 $(A, B)$ 并合并为 $AB$ 时，<strong>只有包含 $(A, B)$ 的那些预分词</strong>内部与 $(A, B)$ 相邻的字节对频次会发生变化，其余 99.9%+ 的预分词频次完全不变！</p>
-<p>通过维护三张数据结构可将单步合并均摊复杂度降至仅与出现 $(A, B)$ 的词数成正比：</p>
+<pre><code class="hljs language-python">test_string = <span class="hljs-string">&quot;hello! こんにちは!&quot;</span>
+utf8_encoded = test_string.encode(<span class="hljs-string">&quot;utf-8&quot;</span>)
+<span class="hljs-comment"># b&#x27;hello! \xe3\x81\x93\xe3\x82\x93\xe3\x81\xab\xe3\x81\xa1\xe3\x81\xaf!&#x27;</span>
+<span class="hljs-built_in">len</span>(test_string)   <span class="hljs-comment"># 13 个 Unicode 字符</span>
+<span class="hljs-built_in">len</span>(utf8_encoded)  <span class="hljs-comment"># 23 个 UTF-8 字节（每个日文假名占 3 字节）</span>
+</code></pre>
+<details class="problem-details"><summary>习题精解：unicode1（1 分）与 unicode2（3 分）逐问解析</summary><div class="details-body"><h4><code>Problem (unicode1)</code>：空字符 <code>chr(0)</code> 的行为</h4>
+<ul>
+<li><strong>(a) 返回字符</strong>：<code>chr(0)</code> 返回 Unicode 空控制字符 <strong>NULL</strong>（<code>U+0000</code>，即 <code>'\x00'</code>）。</li>
+<li><strong>(b) <code>__repr__()</code> 与 <code>print()</code> 差异</strong>：<code>repr(chr(0))</code> 返回可见的转义字面量 <code>&quot;'\\x00'&quot;</code>，而 <code>print(chr(0))</code> 向标准输出写入不可见的零字节，终端上不显示任何可见符号。</li>
+<li><strong>(c) 出现在文本中的效果</strong>：<code>&quot;this is a test&quot; + chr(0) + &quot;string&quot;</code> 的字符串长度为 <code>21</code>（包含该不可见字符），在交互式回显中显示为 <code>'this is a test\x00string'</code>，而 <code>print(...)</code> 打印出来视觉上拼接为 <code>this is a teststring</code>。</li>
+</ul>
+<h4><code>Problem (unicode2)</code>：UTF-8 编码机制与解码陷阱</h4>
+<ul>
+<li><strong>(a) 为何优先选用 UTF-8 而非 UTF-16 / UTF-32？</strong>
 <ol>
-<li><strong><code>word_seqs</code> 与 <code>word_freqs</code></strong>：将每个唯一预分词转为整数 ID 列表（<code>list[int]</code>）或字节元组列表，配合其语料频次 <code>int</code>。使用整数 ID 而非频繁拼接 <code>bytes</code> 对象能大幅减少 Python 对象分配开销。</li>
-<li><strong><code>pair_counts: dict[tuple[bytes, bytes], int]</code></strong>：实时维护当前所有相邻字节对的全局总频次。</li>
-<li><strong><code>pair_to_words: dict[tuple[bytes, bytes], set[int]]</code></strong>：倒排索引，记录哪些预分词 ID 当前包含该字节对。</li>
-<li><strong>惰性最大堆（Lazy Max-Heap）</strong>：将 <code>(freq, pair)</code> 压入优先队列。每次增量更新某字节对的新频次时，直接向堆中追加新条目（Lazy Deletion），出堆时校验 <code>freq == pair_counts[pair]</code> 即可跳过过期条目，无需在堆内做 $O(N)$ 查找删除。</li>
+<li><strong>序列紧凑度</strong>：ASCII 字符在 UTF-8 中仅占 1 字节，而在 UTF-16/UTF-32 中分别占 2 字节和 4 字节，且高位填充大量 <code>0x00</code> 字节，导致拉丁文本和代码的原始字节序列长度膨胀 $2\times$–$4\times$，浪费大量 BPE 合并预算去吸收零字节；</li>
+<li><strong>生态兼容性</strong>：超过 98% 的网页文本原生采用 UTF-8，无大小端字节序（Endianness / BOM）歧义。</li>
 </ol>
-<div class="callout"><p><strong>致命陷阱：Python <code>heapq</code> 最小堆与 BPE 平局打破方向相反！</strong><br>
-CS336 官方规范明确规定：当两个字节对频次相等时，<strong>必须选择字典序更大（lexicographically greater）的字节对</strong>（例如 <code>('s', 't') &gt; ('e', 's')</code>）。若在 Python <code>heapq</code> 中仅对频次取负 <code>(-count, pair)</code>：当 <code>count</code> 相同时，<code>heapq</code> 会按 <code>pair</code> 从小到大弹出，恰好选出字典序<strong>最小</strong>的字节对，导致 <code>test_train_bpe</code> 全盘错位！<br>
-<strong>正确写法</strong>：定义一个轻量包装类重载 <code>__lt__</code>，反转 <code>pair</code> 的比较方向：</p>
+</li>
+<li><strong>(b) 为何逐字节解码函数 <code>decode_utf8_bytes_to_str_wrong</code> 是错误的？</strong><pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">decode_utf8_bytes_to_str_wrong</span>(<span class="hljs-params">bytestring: <span class="hljs-built_in">bytes</span></span>):
+    <span class="hljs-keyword">return</span> <span class="hljs-string">&quot;&quot;</span>.join([<span class="hljs-built_in">bytes</span>([b]).decode(<span class="hljs-string">&quot;utf-8&quot;</span>) <span class="hljs-keyword">for</span> b <span class="hljs-keyword">in</span> bytestring])
+</code></pre>
+<ul>
+<li><strong>错误根因</strong>：UTF-8 是 1–4 字节变长编码，任何非 ASCII 字符（码点 $\ge \text{U+0080}$）都由首字节（<code>110xxxxx</code> / <code>1110xxxx</code> / <code>11110xxx</code>）与若干续字节（<code>10xxxxxx</code>）共同组成，单独一个字节不是合法的 UTF-8 序列。</li>
+<li><strong>反例</strong>：输入 <code>&quot;牛&quot;.encode(&quot;utf-8&quot;)</code>（即 <code>b'\xe7\x89\x9b'</code>）或 <code>&quot;こんにちは&quot;.encode(&quot;utf-8&quot;)</code> 时，循环第一轮执行 <code>bytes([0xe7]).decode(&quot;utf-8&quot;)</code> 即直接抛出 <code>UnicodeDecodeError</code>。</li>
+</ul>
+</li>
+<li><strong>(c) 无法解码为任何 Unicode 字符的 2 字节序列</strong>：
+<ul>
+<li>例如 <code>b'\xc0\xaf'</code>（非法过长编码，UTF-8 规范禁止用 2 字节编码 ASCII 字符 <code>'/'</code>，且首字节 <code>0xC0</code>、<code>0xC1</code> 永不合法）、<code>b'\x80\x80'</code>（两个孤立的续字节 <code>10xxxxxx</code>，缺少引导首字节）或 <code>b'\xff\xfe'</code>（<code>0xF5</code>–<code>0xFF</code> 在 UTF-8 中全部非法）。</li>
+</ul>
+</li>
+</ul>
+</div></details>
+<h3 id="22-子词权衡与-bpe-训练三阶段">2.2 子词权衡与 BPE 训练三阶段</h3>
+<p>纯字节级分词虽然消除 OOV，但会将 10 词句子拉长至 50+ Token，既线性/二次方放大 Transformer 计算量，又拉长上下文远程依赖。字节级 BPE 通过把高频连续字节（如 <code>b'the'</code>）折叠为单个词元，在词表规模与序列压缩率之间取得最优平衡。训练过程分为三步：</p>
+<ol>
+<li><strong>词表初始化（Vocabulary Initialization）</strong>：建立双向映射 <code>vocab: dict[int, bytes]</code>，初始包含全部 256 个单字节（<code>0..255</code>）及用户指定的特殊 Token（如 <code>&lt;|endoftext|&gt;</code>）。最终词表大小上限为 <code>vocab_size</code>，因此最多执行 $\text{vocab\_size} - 256 - |\text{special\_tokens}|$ 轮合并。</li>
+<li><strong>预分词（Pre-tokenization）</strong>：
+<ul>
+<li>若直接跨全文统计字节对，每轮合并都要扫描全量语料，且会产生仅标点不同的冗余变体（如 <code>dog!</code> 与 <code>dog.</code> 占据完全不同的 Token ID，割裂语义共享）。</li>
+<li>早期 Sennrich 原始实现及 SentencePiece（Llama 1/2）仅按空格切分；现代主流采用 <strong>GPT-2 正则预分词器</strong>（取自 <code>tiktoken</code> PR #234）：<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> regex <span class="hljs-keyword">as</span> re
+PAT = <span class="hljs-string">r&quot;&quot;&quot;&#x27;(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+&quot;&quot;&quot;</span>
+<span class="hljs-comment"># 示例：&quot;some text that i&#x27;ll pre-tokenize&quot;</span>
+<span class="hljs-comment"># -&gt; [&#x27;some&#x27;, &#x27; text&#x27;, &#x27; that&#x27;, &#x27; i&#x27;, &quot;&#x27;ll&quot;, &#x27; pre&#x27;, &#x27;-&#x27;, &#x27;tokenize&#x27;]</span>
+</code></pre>
+</li>
+<li>代码中务必使用 <code>re.finditer(PAT, text)</code> 流式迭代构建 <code>pretoken -&gt; count</code> 频次表，避免 <code>re.findall</code> 一次性物化巨型列表撑爆内存。</li>
+<li><strong>硬边界约束</strong>：合并<strong>绝不跨越预分词边界</strong>；同时因空格与标点本身已是词表中的合法字节，字节级 BPE <strong>不需要</strong>原始论文中的显式词尾标记（End-of-Word Token）。</li>
+</ul>
+</li>
+<li><strong>迭代计算 BPE 合并与平局规则（Compute Merges）</strong>：
+<ul>
+<li>每轮统计所有预分词内部相邻词元对的总频次，将最高频对 $(A, B)$ 合并为新词元 $AB$ 并加入词表。</li>
+<li><strong>确定性平局打破（Tie-breaking）</strong>：当多个字节对频次相同时，<strong>必须选择字典序更大（lexicographically greater）的字节对</strong>，例如：<pre><code class="hljs language-python"><span class="hljs-built_in">max</span>([(<span class="hljs-string">&quot;A&quot;</span>, <span class="hljs-string">&quot;B&quot;</span>), (<span class="hljs-string">&quot;A&quot;</span>, <span class="hljs-string">&quot;C&quot;</span>), (<span class="hljs-string">&quot;B&quot;</span>, <span class="hljs-string">&quot;ZZ&quot;</span>), (<span class="hljs-string">&quot;BA&quot;</span>, <span class="hljs-string">&quot;A&quot;</span>)])  <span class="hljs-comment"># -&gt; (&#x27;BA&#x27;, &#x27;A&#x27;)</span>
+</code></pre>
+</li>
+</ul>
+</li>
+<li><strong>特殊 Token 处理（Special Tokens）</strong>：如 <code>&lt;|endoftext|&gt;</code> 用于标记文档边界，在编码时必须保持原子不可拆分；在训练预分词前必须先将其作为分隔符切分语料，<strong>既阻止跨文档合并，又不让特殊 Token 自身参与合并统计</strong>。</li>
+</ol>
+<div class="formula-card">
+<div class="box-label">经典手算示例 · Sennrich 语料 6 轮 BPE 推导（bpe_example）</div>
+<p>给定语料：<code>5× low</code>、<code>2× lower</code>、<code>3× widest</code>、<code>6× newest</code>，特殊 Token 为 <code>&lt;|endoftext|&gt;</code>（本例简化为按空格预分词）：</p>
+<ul>
+<li><strong>初始频次表</strong>（<code>dict[tuple[bytes, ...], int]</code>）：<code>{(l,o,w): 5, (l,o,w,e,r): 2, (w,i,d,e,s,t): 3, (n,e,w,e,s,t): 6}</code></li>
+<li><strong>第 1 轮字节对频次</strong>：<code>{lo: 7, ow: 7, we: 8, er: 2, wi: 3, id: 3, de: 3, es: 9, st: 9, ne: 6, ew: 6}</code>。<code>('e','s')</code> 与 <code>('s','t')</code> 并列最高（9 次），按字典序更大规则选择 <strong><code>('s', 't')</code></strong> → 更新为 <code>(w,i,d,e,st): 3</code>、<code>(n,e,w,e,st): 6</code>。</li>
+<li><strong>第 2 轮</strong>：<code>('e', 'st')</code> 频次 9 最高 → 合并为 <code>est</code>。</li>
+<li><strong>完整 12 轮合并序列</strong>：<code>['s t', 'e st', 'o w', 'l ow', 'w est', 'n e', 'ne west', 'w i', 'wi d', 'wid est', 'low e', 'lowe r']</code>。</li>
+<li><strong>取前 6 轮合并结果</strong>：词表新增 <code>[st, est, ow, low, west, ne]</code>，此时单词 <code>newest</code> 被分词为 <strong><code>[ne, west]</code></strong>。</li>
+</ul>
+</div>
+<p>下面通过交互实验室逐步执行 BPE 合并。建议点击“<strong>下一步合并</strong>”从 Step 0 推进至 Step 7，重点观察：(1) 每步选中的最高频相邻对如何同步折叠所有出现位置；(2) Token 总数从 30 逐步压缩时，<strong>压缩比</strong>（Bytes/Token）的非线性跃升规律。</p>
+<div data-widget="cs336-bpe-lab"></div>
+<h3 id="23-工业级-bpe-训练优化从数小时降维到分钟级">2.3 工业级 BPE 训练优化：从数小时降维到分钟级</h3>
+<p>在 OpenWebText（<code>vocab_size = 32,000</code>，需执行 $M \approx 3.17 \times 10^4$ 次合并）上，若每轮重新遍历全部 $W$ 个唯一预分词（平均长度 $L$），朴素算法复杂度高达 $O(M \cdot W \cdot L) \sim 10^{11}$ 级操作，纯 Python 耗时数小时。核心优化来自两条正交路径：</p>
+<ol>
+<li><strong>多进程并行预分词（Parallel Pre-tokenization）</strong>：
+<ul>
+<li>使用 <code>multiprocessing</code> 并将文件按 <code>pretokenization_example.py</code> 提供的 <code>find_chunk_boundaries(..., b&quot;&lt;|endoftext|&gt;&quot;)</code> 在文档边界处分块（保证分块切点绝不拆断任何待合并词元）。</li>
+<li>每个 Worker 内<strong>先按特殊 Token 切分再跑 <code>PAT</code></strong>：用 <code>re.split(&quot;|&quot;.join(map(re.escape, special_tokens)), chunk)</code>（注意 <code>re.escape</code> 转义 <code>|</code> 等正则元字符），仅对普通文本段执行 <code>regex.finditer(PAT, seg)</code>，返回局部 <code>Counter[bytes, int]</code> 给主进程归并（测试由 <code>test_train_bpe_special_tokens</code> 校验）。</li>
+</ul>
+</li>
+<li><strong>增量倒排索引 + 惰性最大堆（Incremental Indexing + Lazy Max-Heap）</strong>：
+<ul>
+<li>合并 $(A, B) \to AB$ 时，<strong>只有包含 $(A, B)$ 的预分词</strong>内部相邻对频次会变化，其余 99.9%+ 的词完全不受影响。</li>
+<li>维护四套结构：<code>word_seqs</code>（每个唯一预分词的 Token 序列）、<code>word_freqs</code>（词频）、<code>pair_counts</code>（全局字节对频次）、<code>pair_to_words</code>（倒排集合：字节对 $\to$ 含该对的预分词 ID）。</li>
+<li>用惰性最大堆取最大频次对，出堆时校验 <code>freq == pair_counts[pair]</code> 跳过过期条目。<strong>注意平局方向陷阱</strong>：Python <code>heapq</code> 是最小堆，直接存 <code>(-freq, pair)</code> 会在频次相等时弹出字典序<strong>最小</strong>的对，与规范相反！必须自定义比较器：</li>
+</ul>
+</li>
+</ol>
 <pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">_MaxHeapItem</span>:
     __slots__ = (<span class="hljs-string">&quot;freq&quot;</span>, <span class="hljs-string">&quot;pair&quot;</span>)
     <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, freq: <span class="hljs-built_in">int</span>, pair: <span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">bytes</span>, <span class="hljs-built_in">bytes</span>]</span>):
@@ -130,242 +251,628 @@ CS336 官方规范明确规定：当两个字节对频次相等时，<strong>必
     <span class="hljs-keyword">def</span> <span class="hljs-title function_">__lt__</span>(<span class="hljs-params">self, other: <span class="hljs-string">&quot;_MaxHeapItem&quot;</span></span>) -&gt; <span class="hljs-built_in">bool</span>:
         <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.freq != other.freq:
             <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.freq &gt; other.freq
-        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.pair &gt; other.pair  <span class="hljs-comment"># 频次相同时，字典序大者优先出堆</span>
-</code></pre>
-</div>
-<p>下面通过交互模拟器直观观察 TinyStories 示例（<code>low/lower/newest/widest/lowest</code>）中每轮最高频字节对合并与压缩比提升过程：</p>
-<div data-widget="cs336-bpe-lab"></div>
-<h3 id="22-预分词并行化与跨进程序列化">2.2 预分词并行化与跨进程序列化</h3>
-<p>在 OpenWebText 上，GPT-2 正则 <code>PAT</code> 扫描文本往往比增量合并本身更耗时：</p>
-<ol>
-<li><strong>分块策略</strong>：直接复用 <code>pretokenization_example.py</code> 中的 <code>find_chunk_boundaries(f, num_workers, b&quot;&lt;|endoftext|&gt;&quot;)</code>，确保每个 Worker 进程的读取边界对齐到 <code>&lt;|endoftext|&gt;</code> 起始处。</li>
-<li><strong>先切特殊 Token 再运行 <code>PAT</code></strong>：每个进程内必须先用 <code>re.split(&quot;|&quot;.join(map(re.escape, special_tokens)), chunk)</code> 将 <code>&lt;|endoftext|&gt;</code> 等特殊 Token 剥离为硬边界，<strong>切勿让特殊 Token 进入 <code>PAT</code> 统计或发生跨文档合并</strong>。</li>
-<li><strong>主进程合并计数</strong>：各进程返回局部 <code>Counter[bytes, int]</code>（以原始预分词字节串为 Key，避免传输冗长元组），主进程汇总后再展开为整数/单字节序列建索引。</li>
-</ol>
-<h3 id="23-tokenizer-编码性能与-lt-1-mb-流式内存约束">2.3 <code>Tokenizer</code> 编码性能与 <code>&lt; 1 MB</code> 流式内存约束</h3>
-<p><code>tests/test_tokenizer.py</code> 隐藏了三个最容易踩坑的边界用例：</p>
-<ul>
-<li><strong>重叠特殊 Token 匹配（<code>test_overlapping_special_tokens</code>）</strong>：若 <code>special_tokens = [&quot;&lt;|endoftext|&gt;&quot;, &quot;&lt;|endoftext|&gt;&lt;|endoftext|&gt;&quot;]</code>，直接用 <code>&quot;|&quot;.join(...)</code> 构建正则会优先匹配短的 <code>&lt;|endoftext|&gt;</code>。<strong>必须按长度降序排列</strong>：</li>
-</ul>
-<pre><code class="hljs language-python">sorted_specials = <span class="hljs-built_in">sorted</span>(special_tokens, key=<span class="hljs-built_in">len</span>, reverse=<span class="hljs-literal">True</span>)
-special_pat = <span class="hljs-string">&quot;(&quot;</span> + <span class="hljs-string">&quot;|&quot;</span>.join(re.escape(t) <span class="hljs-keyword">for</span> t <span class="hljs-keyword">in</span> sorted_specials) + <span class="hljs-string">&quot;)&quot;</span>
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.pair &gt; other.pair  <span class="hljs-comment"># 频次相同时，字典序更大者优先出堆</span>
 </code></pre>
 <ul>
-<li><strong>编码缓存与排序 Rank 查找</strong>：在 <code>encode()</code> 中为每个预分词按出现顺序线性扫描全部 32,000 条 <code>merges</code> 规则会导致 $O(M)$ 灾难。正确做法是在 <code>__init__</code> 中构建 <code>merge_ranks: dict[tuple[bytes, bytes], int]</code>（映射合并规则到其创建序号 <code>0..M-1</code>），编码单个预分词时每轮仅在当前相邻对中选出 <code>rank</code> 最小的一对进行合并（并可配合 LRU 缓存常见高频词，如 <code>' the'</code>、<code>' and'</code>）。</li>
-<li><strong>流式编码内存上限（<code>test_encode_iterable_memory_usage</code>）</strong>：Linux 下测试通过 <code>resource.setrlimit(RLIMIT_AS, ...)</code> 将 <code>encode_iterable</code> 的增量内存限制在 <strong>1 MB</strong> 以内。若按行读取大文件（<code>for line in iterable:</code>），当某一行极长或跨行存在正则空白匹配（如 <code>\s+(?!\S)</code> 匹配跨行换行符）时需谨慎处理缓冲；切忌使用 <code>&quot;&quot;.join(iterable)</code> 将整个文件加载到内存！同时注意 <code>test_encode_special_token_trailing_newlines</code> 与 <code>double_newlines</code> 测试，确保 <code>PAT</code> 正则逐块/逐行匹配不破坏连续 <code>\n\n</code> 的前瞻断言。</li>
+<li><strong>性能剖析与下采样策略（Low-Resource Tips）</strong>：使用 <code>cProfile</code> 或 <code>py-spy</code> 定位真实热点；调试阶段先在 TinyStories 验证集（22K 文档，仅为训练集 2.12M 文档的 1%）上验证瓶颈与正确性。若选做 C++/Rust 扩展（<code>cppyy</code> / <code>nanobind</code> / <code>PyO3</code>），需注意多数原生正则引擎对 GPT-2 负向前瞻支持不佳（Oniguruma 可用，但 Python <code>regex</code> 包往往更快），且需避免 Python 与原生内存间的多余拷贝。</li>
 </ul>
-<details class="problem-details"><summary>练习 1：BPE 训练确定性与内存受限流式编码排错清单</summary><div class="details-body"><p><strong>问题现象</strong>：</p>
-<ol>
-<li><code>test_train_bpe</code> 报错 <code>merges != reference_merges</code>，前几步相同但第 10 步左右出现分叉；</li>
-<li><code>test_train_bpe_special_tokens</code> 断言 <code>b&quot;&lt;|&quot; not in word_bytes</code> 失败；</li>
-<li><code>test_encode_iterable_tinystories_matches_tiktoken</code> 出现个别换行符处 Token ID 与 <code>tiktoken</code> 不一致。</li>
-</ol>
-<p><strong>逐项根因分析与修复</strong>：</p>
-<ol>
-<li><strong>增量更新时未清除自重叠对或脏数据</strong>：在预分词内部就地合并 <code>(A, B) -&gt; AB</code> 时，若预分词是 <code>(A, B, B, C)</code> 或 <code>(A, B, A, B)</code>，逐个替换相邻对会改变相邻上下文。最稳妥的增量更新范式是：对包含 <code>(A, B)</code> 的每个预分词 ID <code>wid</code>：
-<ul>
-<li>先将其<strong>旧序列</strong>中所有相邻对在 <code>pair_counts</code> 中的频次减去 <code>word_freqs[wid]</code>；</li>
-<li>将旧序列一次性合并生成新序列 <code>new_seq</code>；</li>
-<li>再将<strong>新序列</strong>中所有相邻对在 <code>pair_counts</code> 中的频次加上 <code>word_freqs[wid]</code>，并更新 <code>pair_to_words</code> 与堆。
-这种“全删旧对 → 合并 → 全加新对”的写法可彻底杜绝重叠序列（如 <code>b'aaa'</code> 中合并 <code>('a', 'a')</code>）的计数差一错误（Off-by-one）。</li>
-</ul>
-</li>
-<li><strong>特殊 Token 未从预分词前剥离</strong>：在调用 <code>regex.finditer(PAT, text)</code> 之前，必须先用 <code>re.split</code> 按特殊 Token 切分文本，仅对切分后的普通文本片段调用 <code>PAT</code>。</li>
-<li><strong>跨缓冲区正则断行</strong>：<code>PAT</code> 中的 <code>\s+(?!\S)|\s+</code> 对换行符后面的非空白字符敏感。若 <code>encode_iterable(f)</code> 每次只传单行 <code>line</code> 并独立 <code>encode(line)</code>，当文件存在 <code>\n\nHello</code> 时，第 1 个 <code>\n</code> 后紧跟 <code>\n</code> 会导致 <code>tiktoken</code> 行为与逐行切割不同。<strong>工程解法</strong>：维护固定大小（如 64 KB）的滑动文本缓冲，每次仅消费到缓冲区内倒数第二个特殊边界或安全段落结束处（如最后一个空白/标点边界前），将尾部未完结片段留待下一块拼接，EOF 时清空尾部。这样既保证增量内存远低于 1 MB，又保证切分语义与全量 <code>encode</code> 完全一致。</li>
-</ol>
-</div></details>
-<hr>
-<h2 id="3-transformer-核心数值细节与架构陷阱">3. Transformer 核心数值细节与架构陷阱</h2>
-<h3 id="31-参数初始化方差设计为什么-embedding-是-sigma1-而-linear-是-sqrt2dtextindtextout">3.1 参数初始化方差设计（为什么 Embedding 是 $\sigma=1$ 而 Linear 是 $\sqrt{2/(d_{\text{in}}+d_{\text{out}})}$）</h3>
-<p>Assignment 1 规定了精确的初始化分布，其背后有严格的方差传播推导：</p>
-<ul>
-<li><strong>Linear 层（$\sigma = \sqrt{\frac{2}{d_{\text{in}} + d_{\text{out}}}}$，截断 $[-3\sigma, 3\sigma]$）</strong>：这是标准的 Xavier/Glorot 正态初始化。设输入特征 $x \in \mathbb{R}^{d_{\text{in}}}$ 各分量独立同分布且方差为 1，输出 $y_j = \sum_{i=1}^{d_{\text{in}}} W_{ji} x_i$ 的方差为 $d_{\text{in}} \sigma^2$；同理反向传播梯度方差为 $d_{\text{out}} \sigma^2$。取两者的调和平均 $\sigma^2 = \frac{2}{d_{\text{in}} + d_{\text{out}}}$ 兼顾前向激活与反向梯度的尺度守恒，截断 $\pm 3\sigma$ 防止长尾采样引发初始步 Loss 尖峰。</li>
-<li><strong>Embedding 层（$\sigma = 1$，截断 $[-3, 3]$）</strong>：Embedding 本质是查表操作（Equivalent to one-hot 向量乘矩阵），<strong>不进行 $d_{\text{in}}$ 维求和</strong>。若同样缩小 $1/\sqrt{V}$ 会导致初始隐状态方差几乎为 0。取 $\sigma = 1$ 可直接使输出激活向量各分量保持单位方差（随后直接进入 RMSNorm 被归一化）。
-<ul>
-<li><em>注意 Weight Tying 陷阱</em>：如果在排行榜实验中将 <code>token_embeddings.weight</code> 与 <code>lm_head.weight</code> 权重绑定，此时 LM Head 计算 $x W_{\text{emb}}^\top$ 会对 $d_{\text{model}}$ 维求和，导致初始 logits 方差达到 $d_{\text{model}} \cdot 1^2 = 512$（标准差 $\approx 22.6$），Softmax 瞬间饱和并引发梯度消失！因此如官方第 7.5 节提示，<strong>启用 Weight Tying 时必须显著调小 Embedding 初始化标准差</strong>（如 $\sigma = 1/\sqrt{d_{\text{model}}}$ 或 <code>0.02</code>）。</li>
-</ul>
-</li>
-</ul>
-<h3 id="32-rmsnorm-精度坍塌与-float32-强制提升">3.2 RMSNorm 精度坍塌与 <code>float32</code> 强制提升</h3>
-<p>公式 $\text{RMS}(a) = \sqrt{\frac{1}{d_{\text{model}}} \sum_{i=1}^{d_{\text{model}}} a_i^2 + \varepsilon}$ 在低精度混合精度训练下存在两大硬件陷阱：</p>
-<ol>
-<li><strong>FP16 平方上溢</strong>：FP16 最大正数为 $65,504$，只要残差流激活 $|a_i| > 256$（深层 Pre-Norm 模型极易达到此量级），$a_i^2$ 立即溢出为 <code>inf</code>，导致 <code>RMSNorm</code> 输出 <code>0</code> 或 <code>NaN</code>。</li>
-<li><strong>BF16 累加精度坍塌</strong>：BF16 仅 7 位尾数，机器精度 $\varepsilon_{\text{mach}} \approx 2^{-7} \approx 7.8 \times 10^{-3}$。在对 $d_{\text{model}} = 512$ 或 $1600$ 维平方和顺序累加时，小分量会被大分量彻底吞噬（Swamping），导致分母 $\text{RMS}(a)$ 严重失真。
-因此必须在 <code>RMSNorm.forward</code> 入口显式执行 <code>x = x.to(torch.float32)</code>，在 FP32 中完成平方、均值、开方与乘以可学习增益 $g$ 后，再转回原始 <code>in_dtype</code>。</li>
-</ol>
-<h3 id="33-rope-相邻偶对旋转-vs-huggingface-分半旋转">3.3 RoPE 相邻偶对旋转 vs. HuggingFace 分半旋转</h3>
-<p>这是完成 <code>test_rope</code> 时最常踩的架构坑！业界存在两种等价但权重排列完全不同的 RoPE 复数配对约定：</p>
-<ul>
-<li><strong>CS336 / 原论文 Su et al. (2021) 约定（相邻偶对 Interleaved）</strong>：
-将向量视为相邻对 $(x_0, x_1), (x_2, x_3), \dots, (x_{d-2}, x_{d-1})$，对应公式 (8)-(9) 的分块对角矩阵：
-\[
-  \begin{pmatrix} x'_{2k} \\ x'_{2k+1} \end{pmatrix} = \begin{pmatrix} \cos\theta_{i,k} & -\sin\theta_{i,k} \\ \sin\theta_{i,k} & \cos\theta_{i,k} \end{pmatrix} \begin{pmatrix} x_{2k} \\ x_{2k+1} \end{pmatrix} = \begin{pmatrix} x_{2k}\cos\theta_{i,k} - x_{2k+1}\sin\theta_{i,k} \\ x_{2k}\sin\theta_{i,k} + x_{2k+1}\cos\theta_{i,k} \end{pmatrix}
-  \]
-高效无矩阵乘法实现只需使用 <code>einops.rearrange</code> 拆出最后一维的偶/奇元素或直接切片 <code>x[..., 0::2]</code> 与 <code>x[..., 1::2]</code>，计算后交错还原。</li>
-<li><strong>HuggingFace / Llama 常见实现约定（分半 Split-Half）</strong>：将前 $d/2$ 维与后 $d/2$ 维配对 $(x_0, x_{d/2})$。<strong>在 CS336 Assignment 1 中，官方快照 <code>test_rope</code> 使用的是相邻偶对约定！</strong> 若误用分半 <code>rotate_half</code>，单元测试必然无法匹配。</li>
-</ul>
-<h3 id="34-布尔掩码语义logsumexp-稳定性与内存映射流式-io">3.4 布尔掩码语义、LogSumExp 稳定性与内存映射流式 I/O</h3>
-<ul>
-<li><strong>SDPA 掩码语义反转警告</strong>：Assignment 1 第 3.4.4 节特别指出，<code>mask[i, j] == True</code> 代表<strong>允许</strong> Query $i$ 关注 Key $j$，<code>False</code> 代表<strong>屏蔽</strong>。因此代码必须用 <code>scores.masked_fill(~mask, float(&quot;-inf&quot;))</code>（注意取反 <code>~mask</code>！）。在因果自注意力中，下三角含对角线（<code>row &gt;= col</code>）为 <code>True</code>，上三角严格部分（<code>col &gt; row</code>）为 <code>False</code>。</li>
-<li><strong>Cross-Entropy 的 LogSumExp 梯度稳定性</strong>：
-令 $m = \max_a o_a$，则：
-\[
-  \ell = -o_y + \log \sum_a \exp(o_a) = -(o_y - m) + \log \sum_a \exp(o_a - m)
-  \]
-由于所有指数项 $(o_a - m) \le 0$，故 $\exp(o_a - m) \in (0, 1]$ 绝对不会上溢；同时至少有一项等于 $1$，故求和结果 $\ge 1$，$\log$ 绝对不会下溢为 $-\infty$。对其求导得 $\frac{\partial \ell}{\partial o_j} = \frac{\exp(o_j - m)}{\sum_a \exp(o_a - m)} - \mathbb{1}[j=y] \in [-1, 1]$，梯度天然有界。</li>
-<li><strong><code>np.memmap</code> 高效批采样</strong>：
-由于 TinyStories 10K 与 OpenWebText 32K 的词表大小均小于 $65,536$（$2^{16}$），将 Token 序列序列化为 <code>np.uint16</code> 可比 <code>int64</code> 节省 <strong>75% 磁盘与页缓存空间</strong>。在 <code>get_batch</code> 中切忌用 Python <code>for</code> 循环逐条切片：</li>
-</ul>
-<pre><code class="hljs language-python">ix = torch.randint(<span class="hljs-number">0</span>, <span class="hljs-built_in">len</span>(dataset) - context_length, (batch_size,))
-<span class="hljs-comment"># 利用 NumPy 向量化二维花式索引一次性提取整个 batch，再转 int64（Embedding 索引需要 LongTensor）</span>
-offsets = np.arange(context_length)
-idx_mat = ix.numpy()[:, <span class="hljs-literal">None</span>] + offsets[<span class="hljs-literal">None</span>, :]
-x = torch.from_numpy(dataset[idx_mat].astype(np.int64))
-y = torch.from_numpy(dataset[idx_mat + <span class="hljs-number">1</span>].astype(np.int64))
-</code></pre>
-<p>在 CUDA 上训练时，建议先将 CPU 张量 <code>.pin_memory()</code> 后使用 <code>.to(device, non_blocking=True)</code> 与前向计算流水线重叠，避免 PCIe 拷贝阻塞 GPU。</p>
-<hr>
-<h2 id="4-资源核算全解与交互账本">4. 资源核算全解与交互账本</h2>
-<p>下面提供交互式计算器，可实时验证不同参数规模与批大小下的总计算量（$6ND$ 近似）、静态显存（16 B/参数）及单卡/多卡训练时长：</p>
-<div data-widget="cs336-accounting"></div>
-<details class="problem-details"><summary>练习 2：GPT-2 XL <code>transformer_accounting</code> 与 <code>adamw_accounting</code> 完整代数推导与数值校验</summary><div class="details-body"><p>给定作业第 3.5 节 GPT-2 XL 架构参数：$V = 50,257$，$S = 1,024$，$L = 48$，$d = 1,600$，$h = 25$（$d_k = d_v = 64$）。</p>
-<h4>Part A：<code>transformer_accounting</code>（$d_{\text{ff}} = 4,288$）</h4>
-<ol>
-<li>
-<p><strong>总参数量与 FP32 加载内存</strong>：</p>
-<ul>
-<li>Token Embedding：$V \cdot d = 50,257 \times 1,600 = 80,411,200$</li>
-<li>单个 Transformer Block：
-<ul>
-<li><code>ln1</code> + <code>ln2</code>：$2 d = 3,200$</li>
-<li>Attention（$W_Q, W_K, W_V, W_O$）：$4 d^2 = 4 \times 1600^2 = 10,240,000$</li>
-<li>SwiGLU FFN（$W_1, W_2, W_3$）：$3 d d_{\text{ff}} = 3 \times 1600 \times 4288 = 20,582,400$</li>
-<li>单层小计：$30,825,600$；48 层共计：$48 \times 30,825,600 = 1,479,628,800$</li>
-</ul>
-</li>
-<li>Final RMSNorm：$d = 1,600$</li>
-<li>LM Head：$V \cdot d = 50,257 \times 1,600 = 80,411,200$</li>
-<li><strong>总参数量</strong>：$P = \mathbf{1,640,452,800} \approx \mathbf{1.64\text{B}}$。</li>
-<li><strong>FP32 加载内存</strong>：$1,640,452,800 \times 4\text{ B} = \mathbf{6,561,811,200\text{ B}} \approx \mathbf{6.56\text{ GB}}$（十进制）或 <strong>6.11 GiB</strong>（二进制）。</li>
-</ul>
-</li>
-<li>
-<p><strong>单序列（$S = 1,024$）前向传播矩阵乘 FLOPs（$2mnp$ 规则）</strong>：</p>
-<ul>
-<li>每层 $QKV$ 投影（3 次 $(S \times d) \cdot (d \times d)$）：$3 \times 2 S d^2 = 6 S d^2 = 1.573 \times 10^{10}$</li>
-<li>每层 $QK^\top$（$h$ 个头）：$2 h S^2 d_k = 2 S^2 d = 3.355 \times 10^9$</li>
-<li>每层 $\text{Attn} \cdot V$：$2 h S^2 d_v = 2 S^2 d = 3.355 \times 10^9$</li>
-<li>每层 $W_O$ 投影：$2 S d^2 = 5.243 \times 10^9$</li>
-<li>每层 SwiGLU FFN（$W_1, W_3, W_2$ 共 3 次）：$6 S d d_{\text{ff}} = 4.215 \times 10^{10}$</li>
-<li>48 层总计：$48 \times 6.984 \times 10^{10} = 3.352 \times 10^{12}$ FLOPs</li>
-<li>LM Head（$(S \times d) \cdot (d \times V)$）：$2 S d V = 1.647 \times 10^{11}$ FLOPs</li>
-<li><strong>前向总 FLOPs</strong>：$\mathbf{3.517 \times 10^{12}}$ FLOPs（$\approx 3.52\text{ TFLOPs}$）。其中 <strong>SwiGLU FFN 占比最高</strong>（$\frac{48 \times 4.215 \times 10^{10}}{3.517 \times 10^{12}} \approx \mathbf{57.5\%}$），其次是线性投影（$28.6\%$）、自注意力点积（$9.2\%$）与 LM Head（$4.7\%$）。</li>
-<li><strong>当 $S$ 增至 $16,384$（16 倍）时</strong>：线性层与 FFN 随 $S$ 线性增长（$16\times$），而 $QK^\top$ 与 $\text{Attn}\cdot V$ 随 $S^2$ 平方增长（$256\times$）。总 FLOPs 跃升至 $16 \times 3.195\times 10^{12} + 256 \times 3.221\times 10^{11} = \mathbf{133.58\text{ TFLOPs}}$（约 $38\times$），此时<strong>注意力二次方项占比飙升至 $61.7\%$</strong>，成为绝对计算瓶颈！</li>
-</ul>
-</li>
-</ol>
-<h4>Part B：<code>adamw_accounting</code>（设 $d_{\text{ff}} = \frac{8}{3} d$，全 FP32）</h4>
-<ol>
-<li><strong>静态显存 $b$</strong>：
-此时 $P = 2 V d + L(12 d^2 + 2d) + d = 1,635,537,600$。
-FP32 参数（$4P$）+ 梯度（$4P$）+ AdamW 状态 $m, v$（$8P$）= $16 P = \mathbf{26.17\text{ GB}}$（十进制）或 $24.37\text{ GiB}$。</li>
-<li><strong>激活值显存 $a \cdot \text{batch\_size}$</strong>：
-按题目列出的所有节点统计每样本单精度（4 字节）激活张量元素数：
-<ul>
-<li>每层 Block：$2 S d$（两次 RMSNorm）$+ 3 S d$（$Q,K,V$）$+ 2 h S^2$（$QK^\top$ 与 Softmax）$+ S d$（加权和）$+ S d$（$W_O$ 输出）$+ 4 S d_{\text{ff}}$（$W_1, W_3, \text{SiLU}, \odot$）$+ S d$（$W_2$）$= (8 + \frac{32}{3}) S d + 2 h S^2 = 8.301 \times 10^7$ 浮点数/层 $\implies 48$ 层为 $3.985 \times 10^9$。</li>
-<li>尾部模块：Final RMSNorm（$S d$）+ LM Head logits（$S V$）+ Cross-Entropy（$S V$）$= 1.046 \times 10^8$ 浮点数。</li>
-<li>每样本激活显存 $a \approx (3.985 + 0.105) \times 10^9 \times 4\text{ B} \approx \mathbf{16.36\text{ GB}}$（若 Cross-Entropy 复用 logits 不单算第二个 $S V$，则为 $\mathbf{16.15\text{ GB}}$）。</li>
-<li><strong>80 GB 显存下最大 Batch Size</strong>：$\text{Peak} = 16.36 \cdot B + 26.17 \le 80 \implies B_{\max} = \lfloor 53.83 / 16.36 \rfloor = \mathbf{3}$（即 $80\text{ GiB}$ 亦仅能容纳 $B_{\max} = 3$）！</li>
-</ul>
-</li>
-<li><strong>AdamW 更新步 FLOPs</strong>：每个参数约 $14 P$ FLOPs（权重衰减 $2$、一阶矩 $3$、二阶矩 $4$、开方与更新 $5$），远小于前反向计算量。</li>
-<li><strong>H100 TF32 训练时长（400K 步，$B = 1024$）</strong>：
-<ul>
-<li>总步算力 $= 400,000 \times 1,024 \times (3 \times 3.517 \times 10^{12}) \approx 4.321 \times 10^{21}\text{ FLOPs}$。</li>
-<li>50% MFU 下 H100 TF32 有效算力 $= 0.5 \times 495\text{ TFLOP/s} = 247.5\text{ TFLOP/s}$。</li>
-<li>所需时长 $= \frac{4.321 \times 10^{21}}{247.5 \times 10^{12} \times 3600} \approx \mathbf{4,850\text{ 小时}}$（约 <strong>202 天</strong>）。</li>
-</ul>
-</li>
-</ol>
-</div></details>
-<hr>
-<h2 id="5-架构消融机理与单卡-b20045-分钟排行榜冲榜攻略">5. 架构消融机理与单卡 B200（45 分钟）排行榜冲榜攻略</h2>
-<h3 id="51-四大消融实验背后的训练动力学解析">5.1 四大消融实验背后的训练动力学解析</h3>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">消融实验</th>
-<th style="text-align:left">预期现象</th>
-<th style="text-align:left">底层动力学与数学机制</th>
+<th style="text-align:left">作业题目与分值</th>
+<th style="text-align:left">核心接口 / 交付要求</th>
+<th style="text-align:left">测试命令与资源上限</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>移除全部 RMSNorm</strong></td>
-<td style="text-align:left">原最优学习率下极易发散（NaN），必须大幅降低学习率才能勉强训练且 Loss 更差</td>
-<td style="text-align:left">残差流范数随深度 $L$ 呈指数级膨胀（$\|x_l\|^2 \propto (1 + c)^l$），导致 QKV 内积与 logits 剧烈震荡，梯度范数在浅层与深层间严重失衡</td>
+<td style="text-align:left"><strong><code>train_bpe</code></strong>（15 分）</td>
+<td style="text-align:left"><code>train_bpe(input_path: str, vocab_size: int, special_tokens: list[str]) -&gt; tuple[dict[int, bytes], list[tuple[bytes, bytes]]]</code>（<code>merges</code> 严格按创建顺序排列）</td>
+<td style="text-align:left">适配 <code>adapters.run_train_bpe</code>；<code>uv run pytest tests/test_train_bpe.py</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Post-Norm vs. Pre-Norm</strong></td>
-<td style="text-align:left">Post-Norm 在无超长 Warmup 时深层梯度极大或早期不稳定，同等配置收敛慢于 Pre-Norm</td>
-<td style="text-align:left">Pre-Norm 保留了从输入到输出的无阻塞恒等残差通路（Jacobian 特征值紧邻 1）；Post-Norm 每层主干都经过归一化缩减，深层与浅层梯度期望幅值不再一致</td>
+<td style="text-align:left"><strong><code>train_bpe_tinystories</code></strong>（2 分）</td>
+<td style="text-align:left"><code>vocab_size = 10,000</code>，含 `&lt;</td>
+<td style="text-align:left">endoftext</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>NoPE vs. RoPE</strong></td>
-<td style="text-align:left">NoPE 在短上下文下仍能训练（因果下三角掩码隐式编码位置顺序），但验证集 Loss 显著劣于 RoPE 且长距离检索能力退化</td>
-<td style="text-align:left">RoPE 直接通过正交旋转内积将相对偏移 $(i-j)$ 注入注意力打分矩阵，使模型无需消耗注意力头容量去重构绝对/相对位置计数器</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>SwiGLU vs. SiLU ($4 d_{\text{model}}$)</strong></td>
-<td style="text-align:left">参数量匹配下，SwiGLU 验证集 Loss 稳步优于无门控 SiLU</td>
-<td style="text-align:left">门控支路 $\text{SiLU}(W_1 x) \odot W_3 x$ 引入了特征间的<strong>二阶乘法交互（Bilinear Gating）</strong>，相当于逐通道动态路由，表达效率高于纯逐元素非线性</td>
+<td style="text-align:left"><strong><code>train_bpe_expts_owt</code></strong>（2 分）</td>
+<td style="text-align:left">OpenWebText 上 <code>vocab_size = 32,000</code>；检查最长 Token，对比 TinyStories 与 OpenWebText 词表分布差异</td>
+<td style="text-align:left">$\le 12\text{ hours}$（无 GPU），$\le 100\text{ GB RAM}$</td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="52-45-分钟单卡-b200-排行榜实战架构与系统调优">5.2 45 分钟单卡 B200 排行榜实战架构与系统调优</h3>
-<p>B200 单卡拥有 <strong>180 GB HBM3e（~8 TB/s 带宽）</strong>与极高的 <strong>BF16（~2,250 TFLOPS）/ FP8（~4,500 TFLOPS）Tensor Core 算力</strong>。在 <strong>固定 45 分钟挂钟时间</strong> 约束下，决定最终 OpenWebText 验证集 Loss 的核心公式是：</p>
-<p>\[
-\text{Loss}(N, D) \quad \text{受限于} \quad \text{有效算力吞吐} = \text{B200 峰值} \times \text{MFU} \times 2700\text{ s}
-\]</p>
-<p>这意味着你不仅要优化模型收敛效率（Loss per FLOP），更要极限压榨系统吞吐（Tokens per Second）：</p>
+<h3 id="24-bpe-编码解码流式内存控制与分词实验">2.4 BPE 编码、解码、流式内存控制与分词实验</h3>
+<p><strong>编码流程</strong>（<code>encode</code>）与训练镜像对应：</p>
 <ol>
-<li><strong>算子编译与核融合（<code>torch.compile</code>）</strong>：
-在原生 PyTorch 逐行执行下，手写的 <code>RMSNorm</code>、<code>RoPE</code>、<code>SwiGLU</code> 和 <code>CrossEntropy</code> 会触发数十次 HBM 往返读写（Memory-bound）。启用 <code>torch.compile(model, fullgraph=True)</code> 后，Inductor 会自动生成融合 Triton Kernel，使 MFU 跃升 $1.5\times\text{–}2.5\times$。</li>
-<li><strong>混合精度训练（<code>torch.autocast(&quot;cuda&quot;, dtype=torch.bfloat16)</code>）</strong>：
-所有前向矩阵乘法在 BF16 Tensor Core 上运行（速度比 FP32 快数倍），同时保持 <code>RMSNorm</code>、<code>Softmax</code> 与优化器主权重/动量（Master Weights &amp; Moments）为 FP32。若熟悉 TransformerEngine / <code>torchao</code>，可在大型投影层进一步尝试 FP8。</li>
-<li><strong>FlashAttention / <code>F.scaled_dot_product_attention</code> 替换（针对榜单实验）</strong>：
-注意作业 1 的核心单元实现禁止调用 <code>F.scaled_dot_product_attention</code>；但在第 7.5 节开放式排行榜中，规则明确允许自由优化，将自研注意力替换为 FlashAttention-2/3 或 <code>torch.nn.functional.scaled_dot_product_attention</code> 可消除 $O(S^2)$ HBM 读写瓶颈，允许使用更大 <code>context_length</code>（如 <code>512</code> 或 <code>1024</code>）与更大 <code>batch_size</code>。</li>
-<li><strong>Muon 优化器与 AdamW 混合配比（参考 <code>modded-nanogpt</code>）</strong>：
-对于隐藏层二维权重矩阵（QKV、O、SwiGLU $W_{1,2,3}$），<strong>Muon</strong>（Momentum Orthogonalized by Newton-Schulz）通过 5 步牛顿-舒尔茨迭代将动量矩阵近似正交化，比纯 AdamW 节省显存且在相同 wall-clock 时间内显著降低收敛所需的训练步数；Embedding、LM Head 与 1D 归一化增益仍保留 AdamW。</li>
-<li><strong>WSD（Warmup-Stable-Decay）学习率调度与算力最优化配比</strong>：
-相比把 $T_c$ 写死步数的余弦退火，在“按时间截断（45 分钟）”的任务中，先以恒定高学习率推进，最后 15%–20% 时间内执行线性或 $1 - \sqrt{t}$ 退火（WSD）更容易踩中高质量收敛终点。模型规模上，应按照 <strong>推理感知过训练</strong> 思路选择中等参数量（例如 50M–150M 范围，视你的 MFU 而定），在 45 分钟内尽可能吃满海量 OpenWebText Tokens（$D/N \gg 20$）。</li>
-<li><strong>架构微调组合拳</strong>：开启输入输出词表 <strong>Weight Tying</strong>（省去一层 $V \cdot d$ 大矩阵并加速收敛）、加入 <strong>QK-Norm</strong>（在注意力点积前对 $Q, K$ 做 RMSNorm 防止高学习率下注意力熵坍塌）、以及 <strong>Logit Soft-Capping</strong>（如 $30 \tanh(\text{logits}/30)$ 稳定交叉熵尾步）。</li>
+<li>若存在 <code>special_tokens</code>，先按<strong>长度降序</strong>构建捕获组正则 <code>(&quot;(&quot; + &quot;|&quot;.join(re.escape(t) for t in sorted(special_tokens, key=len, reverse=True)) + &quot;)&quot;)</code> 切分文本——防止如 <code>[&quot;&lt;|endoftext|&gt;&quot;, &quot;&lt;|endoftext|&gt;&lt;|endoftext|&gt;&quot;]</code> 发生短前缀抢先匹配；</li>
+<li>对普通文本段用 <code>PAT</code> 预分词并转为 UTF-8 单字节序列，各预分词独立处理；</li>
+<li>按训练时的<strong>创建顺序</strong>应用合并规则。在 <code>__init__</code> 中预构建 <code>merge_ranks: dict[tuple[bytes, bytes], int]</code>（映射对到创建序号 <code>0..M-1</code>），每轮仅从当前预分词内存在的相邻对中选 <code>rank</code> 最小者合并（避免每次线性扫描全部 32,000 条规则）。</li>
 </ol>
-<div class="callout"><p><strong>调试清单（Debugging Checklist）</strong>：运行前务必先开启 <code>torch.cuda.synchronize()</code> 测量单步迭代耗时（<code>ms/step</code>）与吞吐量（<code>tokens/s</code>）。如果在 B200 上训练 17M TinyStories 基线耗时超过 30 分钟，或吞吐低于 $10^5\text{ tokens/s}$，瓶颈 90% 出在：(1) 未使用 <code>np.memmap</code> 向量化采样导致 CPU 数据加载卡死；(2) 每 10 步就运行全量验证集或保存完整 Checkpoint 阻塞磁盘 I/O；(3) 忘记开启 <code>bfloat16</code> 与 <code>torch.compile</code>。</p>
-</div>
-<details class="problem-details"><summary>练习 3：从零实现三大隐蔽 Bug 复盘（MPS TF32 静默损坏 / AdamW 衰减顺序 / 梯度裁剪冻结层）</summary><div class="details-body"><h4>陷阱 1：Apple Silicon (MPS) 下开启 TF32 导致训练静默崩溃</h4>
-<p>官方第 7.2 节特别警告：在 PyTorch 2.9.0 下如果在 <code>mps</code> 设备调用了 <code>torch.set_float32_matmul_precision('high')</code>，Metal 后端会调用存在缺陷的 TF32 内核，表现为初始几百步 Loss 正常下降，随后突然出现无法解释的剧烈尖峰甚至 <code>NaN</code>。<strong>修复</strong>：仅在 <code>device.type == &quot;cuda&quot;</code> 时开启 <code>'high'</code>（TF32），<code>mps</code> 设备严格保持 <code>'highest'</code>（纯 FP32）。</p>
-<h4>陷阱 2：AdamW 解耦权重衰减的数值等价性与 <code>test_adamw</code></h4>
-<p>在 Algorithm 1 中，第 8 行写为：
-\[\theta \leftarrow \theta - \alpha \lambda \theta\]
-注意这里乘的是<strong>未修正偏差的当前学习率 $\alpha$</strong>，而非第 7 行的偏差修正步长 $\alpha_t = \alpha \frac{\sqrt{1 - \beta_2^t}}{1 - \beta_1^t}$！同时，直接写 <code>p.data -= lr * weight_decay * p.data</code> 与先做 <code>p.data.mul_(1 - lr * weight_decay)</code> 再做矩更新（PyTorch 官方顺序）在浮点舍入上存在 $10^{-6}$ 量级微差（这正是 <code>tests/test_optimizer.py</code> 同时兼容两种参考快照的原因）。无论哪种顺序，切忌把 $\lambda \theta$ 加进梯度 <code>g</code> 里——那样就退化成了 L2 正则化而非解耦的 AdamW，二阶矩 $v$ 会把权重衰减量错误地除掉！</p>
-<h4>陷阱 3：<code>gradient_clipping</code> 中的设备跨度与冻结参数</h4>
-<p>在实现 <code>run_gradient_clipping(parameters, max_l2_norm)</code> 时，必须注意两点：</p>
-<ol>
-<li><strong>跳过 <code>p.grad is None</code></strong>：如 <code>test_gradient_clipping</code> 中专门设置 <code>t1[-1].requires_grad_(False)</code>，未计算梯度的参数 <code>p.grad</code> 为 <code>None</code>，直接访问 <code>.grad.data</code> 会抛出 <code>AttributeError</code>。</li>
-<li><strong>先算总 $\ell_2$ 范数再统一缩放（禁止逐个张量独立裁剪）</strong>：</li>
+<p><strong>手算示例（<code>bpe_encoding</code>）</strong>：输入 <code>'the cat ate'</code>，词表 <code>{0: b' ', 1: b'a', 2: b'c', 3: b'e', 4: b'h', 5: b't', 6: b'th', 7: b' c', 8: b' a', 9: b'the', 10: b' at'}</code>，合并序 <code>[(b't',b'h'), (b' ',b'c'), (b' ',b'a'), (b'th',b'e'), (b' a',b't')]</code>：</p>
+<ul>
+<li>预分词得 <code>['the', ' cat', ' ate']</code>；</li>
+<li><code>'the'</code>：<code>[b't', b'h', b'e']</code> $\xrightarrow{(t,h)}$ <code>[b'th', b'e']</code> $\xrightarrow{(th,e)}$ <code>[b'the']</code> $\to$ <code>[9]</code>；</li>
+<li><code>' cat'</code>：<code>[b' ', b'c', b'a', b't']</code> $\xrightarrow{(\text{' '}, c)}$ <code>[b' c', b'a', b't']</code> $\to$ <code>[7, 1, 5]</code>；</li>
+<li><code>' ate'</code>：<code>[b' ', b'a', b't', b'e']</code> $\xrightarrow{(\text{' '}, a)}$ <code>[b' a', b't', b'e']</code> $\xrightarrow{(\text{' a'}, t)}$ <code>[b' at', b'e']</code> $\to$ <code>[10, 3]</code>；</li>
+<li>最终输出：<code>[9, 7, 1, 5, 10, 3]</code>。</li>
+</ul>
+<p><strong>解码流程（<code>decode</code>）</strong>：按 ID 查表取出 <code>bytes</code> 并拼接为完整字节串后，调用 <code>.decode(&quot;utf-8&quot;, errors=&quot;replace&quot;)</code>。因任意整数 ID 序列可能拼出非法 UTF-8 字节，<code>errors=&quot;replace&quot;</code> 会自动将其替换为官方替换符 <strong><code>U+FFFD</code></strong>（``）。</p>
+<p><strong><code>Tokenizer</code> 推荐类接口（<code>Problem tokenizer</code>，15 分，适配 <code>adapters.get_tokenizer</code>，测试 <code>uv run pytest tests/test_tokenizer.py</code>）</strong>：</p>
+<ul>
+<li><code>__init__(self, vocab: dict[int, bytes], merges: list[tuple[bytes, bytes]], special_tokens: list[str] | None = None)</code>（若特殊 Token 不在词表中则追加）</li>
+<li><code>@classmethod from_files(cls, vocab_filepath: str, merges_filepath: str, special_tokens: list[str] | None = None)</code></li>
+<li><code>encode(self, text: str) -&gt; list[int]</code></li>
+<li><code>encode_iterable(self, iterable: Iterable[str]) -&gt; Iterator[int]</code>：惰性生成器，实现大文件<strong>常数级 $O(1)$ 内存</strong>流式编码，并确保跨块边界不会拆断 Token。</li>
+<li><code>decode(self, ids: list[int]) -&gt; str</code></li>
+</ul>
+<p><strong>分词器基准实验（<code>Problem tokenizer_experiments</code>，4 分）</strong>：</p>
+<ul>
+<li><strong>(a) 压缩率测量</strong>：各采样 10 篇 TinyStories 与 OpenWebText 文档，用各自训练好的 10K 与 32K 分词器编码并计算压缩比（$\text{bytes/token}$）。</li>
+<li><strong>(b) 跨域失配退化</strong>：用 TinyStories（10K）分词器编码 OpenWebText 样本——由于儿童故事词表缺乏新闻、技术、代码与专有名词子词，大量词汇被迫退化为碎片化短子词甚至单字节，压缩比显著下降（Token 膨胀）。</li>
+<li><strong>(c) 吞吐与 The Pile 估算</strong>：实测分词器吞吐（$\text{bytes/s}$），推算编码 825 GB The Pile 数据集所需时间（$t = 825 \times 10^9 / \text{throughput}$）。</li>
+<li><strong>(d) 为何序列化为 <code>np.uint16</code></strong>：无符号 16 位整型表示范围为 $0 \text{–} 65{,}535$（$2^{16}-1$），完整覆盖 10,000 与 32,000 词表 ID；相比默认 <code>int64</code>（8 字节），每个 Token 仅占 2 字节，直接节省 <strong>75% 磁盘、内存与页缓存带宽</strong>。</li>
+</ul>
+<details class="problem-details"><summary>工程排错清单：BPE 训练分叉、自重叠计数与 &lt; 1 MB 流式编码</summary><div class="details-body"><ol>
+<li><strong>合并第 10 步左右 <code>merges != reference_merges</code>（自重叠 Off-by-One）</strong>：
+当预分词内含相邻重复字节（如 <code>b'aaa'</code> 合并 <code>('a', 'a')</code>，或 <code>(A, B, A, B)</code>）时，若尝试边修改序列边局部加减相邻对计数极易出错。最稳妥的增量范式是对含 <code>(A, B)</code> 的每个预分词 <code>wid</code> 执行三步原子操作：<strong>全量减去旧序列所有相邻对的 <code>word_freqs[wid]</code></strong> $\to$ <strong>生成合并后新序列</strong> $\to$ <strong>全量加上新序列所有相邻对的 <code>word_freqs[wid]</code> 并更新 <code>pair_to_words</code> 与堆</strong>。</li>
+<li><strong><code>test_encode_iterable_memory_usage</code> 与跨行正则断行</strong>：
+Linux 测试会通过 <code>RLIMIT_AS</code> 限制流式编码增量内存（切忌 <code>&quot;&quot;.join(iterable)</code>）。但若简单逐行调用 <code>encode(line)</code>，<code>PAT</code> 中的 <code>\s+(?!\S)</code> 对连续换行符（如 <code>\n\nHello</code>）敏感，会导致与全量编码结果不同。应维护固定大小（如 64 KB）的滑动文本缓冲，每次仅消费到安全切分边界（留出尾部未定空白/特殊前缀待下一块拼接），EOF 时清空全部余量。</li>
 </ol>
-<pre><code class="hljs language-python">grads = [p.grad <span class="hljs-keyword">for</span> p <span class="hljs-keyword">in</span> parameters <span class="hljs-keyword">if</span> p.grad <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>]
-<span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> grads:
-    <span class="hljs-keyword">return</span>
-total_norm = torch.sqrt(<span class="hljs-built_in">sum</span>((g.detach().<span class="hljs-built_in">float</span>() ** <span class="hljs-number">2</span>).<span class="hljs-built_in">sum</span>() <span class="hljs-keyword">for</span> g <span class="hljs-keyword">in</span> grads))
-<span class="hljs-keyword">if</span> total_norm &gt; max_l2_norm:
-    scale = max_l2_norm / (total_norm + <span class="hljs-number">1e-6</span>)
-    <span class="hljs-keyword">for</span> g <span class="hljs-keyword">in</span> grads:
-        g.detach().mul_(scale)
-</code></pre>
-<p>若错误地对每个参数张量分别做裁剪，会破坏全局梯度方向，导致优化轨迹偏离真实负梯度。</p>
 </div></details>
+<hr>
+<h2 id="3-transformer-语言模型架构张量契约数学推导与模块实现">3. Transformer 语言模型架构：张量契约、数学推导与模块实现</h2>
+<h3 id="31-端到端数据流与-pre-norm-架构">3.1 端到端数据流与 Pre-Norm 架构</h3>
+<p>语言模型接收形状为 <code>(batch_size, sequence_length)</code> 的整型 Token ID 张量，经 Input Embedding、$L$ 层相同的 <strong>Pre-Norm Transformer Block</strong>、最终 <strong>Final RMSNorm</strong> 及线性输出头（LM Head），输出形状为 <code>(batch_size, sequence_length, vocab_size)</code> 的下一个词未归一化 logits：</p>
+<pre><code class="hljs language-text">  Token IDs: (B, S)
+         │
+         ▼
+  ┌─────────────────────────┐
+  │    Token Embedding      │  W_emb: (V, d_model)
+  └────────────┬────────────┘  ──► (B, S, d_model)
+               │
+               ▼  × num_layers（Pre-Norm Transformer Block）
+  ┌──────────────────────────────────────────────────────────┐
+  │  x ──┬──► RMSNorm ──► Causal MHA (含 RoPE) ──► (+) ──► z │
+  │      └──────────────── 残差直通 ────────────────┘        │
+  │  z ──┬──► RMSNorm ──► SwiGLU FFN           ──► (+) ──► y │
+  │      └──────────────── 残差直通 ────────────────┘        │
+  └────────────┬─────────────────────────────────────────────┘
+               │
+               ▼
+  ┌─────────────────────────┐
+  │     Final RMSNorm       │  Pre-Norm 必需：稳定最终残差流尺度
+  └────────────┬────────────┘
+               ▼
+  ┌─────────────────────────┐
+  │   LM Head (Linear 无偏置)│  W_lm: (V, d_model) ──► logits: (B, S, V)
+  └─────────────────────────┘
+</code></pre>
+<p>与原始 Vaswani et al. (2017) 将归一化放在残差相加之后的 <strong>Post-Norm</strong> 不同，<strong>Pre-Norm</strong>（Nguyen &amp; Salazar, 2019；Xiong et al., 2020）保留了一条从输入嵌入直达顶层的无归一化<strong>洁净残差流（Clean Residual Stream）</strong>，前向与反向梯度均沿恒等通路无衰减传播，成为 GPT-3、LLaMA、PaLM 等现代大模型的标准范式。也正因残差流本身未经层末归一化，堆叠完 <code>num_layers</code> 个块后必须在 LM Head 前额外施加一次 <strong>Final RMSNorm</strong>。</p>
+<h3 id="32-批处理维度einsum-记法与内存行主序约定">3.2 批处理维度、Einsum 记法与内存行主序约定</h3>
+<p>Transformer 中大量算子天然带有多个前端<strong>类批维度（Batch-like Dimensions）</strong>：批样本维度 <code>batch</code>、逐位置共享的 <code>sequence</code> 维度，以及多头注意力中相互独立的 <code>num_heads</code> 维度。</p>
+<ul>
+<li><strong>行主序（Row-Major）与列向量记法的转换</strong>：C / NumPy / PyTorch 采用行主序，批维度放在最前面；数学公式习惯用列向量写线性变换，两者对应关系如下：
+<ul>
+<li><strong>行向量形式（公式 1）</strong>：$y = x W^\top$，其中 $W \in \mathbb{R}^{d_{\text{out}} \times d_{\text{in}}}$、$x \in \mathbb{R}^{1 \times d_{\text{in}}}$，批处理直接扩展为 $X \in \mathbb{R}^{\text{batch} \times d_{\text{in}}}$。</li>
+<li><strong>列向量形式（公式 2）</strong>：$y = W x$，批处理需将 batch 置于末维（$\tilde{X} \in \mathbb{R}^{d_{\text{in}} \times \text{batch}}$，对应 Fortran/Matlab/Julia 的列主序约定）。</li>
+</ul>
+</li>
+<li><strong>用 <code>einops</code> / <code>einx</code> 消除转置与 <code>view</code> 错位</strong>：einsum 记法天然自文档化并兼容任意前置批维度（<code>...</code>），推荐配合 <code>jaxtyping</code> 类型标注使用（详见 <a href="../lec02-pytorch-accounting/">Lecture 2 PyTorch 与资源核算</a>）：</li>
+</ul>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> einops <span class="hljs-keyword">import</span> rearrange, einsum
+
+<span class="hljs-comment"># 1. 支持任意前置批维度的线性层（无需手动思考 W 是否转置）</span>
+Y = einsum(D, W, <span class="hljs-string">&quot;... d_in, d_out d_in -&gt; ... d_out&quot;</span>)
+
+<span class="hljs-comment"># 2. 广播缩放（无需手写多个 unsqueeze / rearrange）</span>
+dimmed = einsum(images, dim_by, <span class="hljs-string">&quot;b h w c, k -&gt; b k h w c&quot;</span>)
+
+<span class="hljs-comment"># 3. 逐通道全像素线性混合（替代多层 view + transpose）</span>
+ch_first = rearrange(channels_last, <span class="hljs-string">&quot;b h w c -&gt; b c (h w)&quot;</span>)
+mixed    = einsum(ch_first, B, <span class="hljs-string">&quot;b c p_in, p_out p_in -&gt; b c p_out&quot;</span>)
+out      = rearrange(mixed, <span class="hljs-string">&quot;b c (h w) -&gt; b h w c&quot;</span>, h=height, w=width)
+</code></pre>
+<h3 id="33-参数初始化方差推导与基础模块linear-embedding">3.3 参数初始化方差推导与基础模块（Linear / Embedding）</h3>
+<div class="formula-card">
+<div class="box-label">数学推导 · 为什么 Linear 用 $\sqrt{2/(d_{\text{in}}+d_{\text{out}})}$ 而 Embedding 用 $\sigma = 1$？</div>
+<ul>
+<li><strong>Linear 权重（截断 Xavier/Glorot 正态分布）</strong>：$\mathcal{N}\!\left(0,\; \sigma^2 = \frac{2}{d_{\text{in}} + d_{\text{out}}}\right)$，截断于 $[-3\sigma, 3\sigma]$。
+设输入各分量独立同分布且 $\mathbb{E}[x_i] = 0, \text{Var}(x_i) = 1$，权重独立满足 $\text{Var}(W_{ji}) = \sigma^2$。前向输出 $y_j = \sum_{i=1}^{d_{\text{in}}} W_{ji} x_i$ 的方差为：
+\[\text{Var}(y_j) = \sum_{i=1}^{d_{\text{in}}} \text{Var}(W_{ji})\text{Var}(x_i) = d_{\text{in}} \sigma^2\]
+同理，反向传播梯度 $\frac{\partial \mathcal{L}}{\partial x_i} = \sum_{j=1}^{d_{\text{out}}} W_{ji} \frac{\partial \mathcal{L}}{\partial y_j}$ 满足方差放大倍数 $d_{\text{out}} \sigma^2$。取前向保方差（$1/d_{\text{in}}$）与反向保方差（$1/d_{\text{out}}$）的调和平均即得 $\sigma^2 = \frac{2}{d_{\text{in}} + d_{\text{out}}}$；$\pm 3\sigma$ 截断防止高斯长尾在初始步引发 Loss 尖峰。</li>
+<li><strong>Embedding 权重</strong>：$\mathcal{N}(0, 1)$，截断于 $[-3, 3]$。查表本质是 one-hot 索引，<strong>不存在对 $V$ 维的求和</strong>；取 $\sigma = 1$ 使初始嵌入激活天然具备单位方差。
+<ul>
+<li><strong>Weight Tying 陷阱（§7.5）</strong>：若将 Embedding 与 LM Head 共享权重，LM Head 计算 $x W_{\text{emb}}^\top$ 会对 $d_{\text{model}}$ 维求和，导致初始 logits 方差膨胀至 $d_{\text{model}} \cdot 1^2$（$d=512$ 时标准差达 $22.6$），Softmax 瞬间饱和！启用 Weight Tying 时必须把初始化标准差显著缩小（如 $1/\sqrt{d_{\text{model}}}$ 或 $0.02$）。</li>
+</ul>
+</li>
+<li><strong>RMSNorm 增益 $g$</strong>：初始化为全 1 向量 $\mathbf{1}$，保证初始步为恒等缩放。</li>
+</ul>
+</div>
+<p>实现全部使用 <code>torch.nn.init.trunc_normal_</code>：</p>
+<ul>
+<li><strong><code>Linear</code>（<code>Problem linear</code>，1 分，<code>adapters.run_linear</code>，<code>test_linear</code>）</strong>：继承 <code>nn.Module</code>，<strong>无偏置项</strong>（遵循现代 LLM 惯例）；权重必须以形状 <code>(out_features, in_features)</code> 的 $W$（而非 $W^\top$）封装为 <code>nn.Parameter</code>；支持 <code>device</code> 与 <code>dtype</code> 参数；前向计算 $y = W x$。</li>
+<li><strong><code>Embedding</code>（<code>Problem embedding</code>，1 分，<code>adapters.run_embedding</code>，<code>test_embedding</code>）</strong>：继承 <code>nn.Module</code>，权重矩阵形状为 <code>(num_embeddings, embedding_dim)</code>（<code>d_model</code> 在末维），封装为 <code>nn.Parameter</code>；<code>forward(token_ids)</code> 使用 <code>LongTensor</code> 直接索引查表输出 <code>(batch_size, sequence_length, d_model)</code>。</li>
+</ul>
+<h3 id="34-rmsnorm数值公式与低精度上溢防护">3.4 RMSNorm：数值公式与低精度上溢防护</h3>
+<p>RMSNorm（Zhang &amp; Sennrich, 2019；LLaMA 采用）省去 LayerNorm 的减均值操作，仅按均方根重标定向量 $a \in \mathbb{R}^{d_{\text{model}}}$（公式 4）：</p>
+<p>\[\text{RMSNorm}(a_i) = \frac{a_i}{\text{RMS}(a)}\, g_i, \qquad \text{RMS}(a) = \sqrt{\frac{1}{d_{\text{model}}} \sum_{i=1}^{d_{\text{model}}} a_i^2 + \varepsilon}\]</p>
+<p>其中 $g \in \mathbb{R}^{d_{\text{model}}}$ 为可学习增益，默认 $\varepsilon = 10^{-5}$。</p>
+<div class="intuition-box">
+<div class="box-label">硬件精度陷阱 · 为何 RMSNorm 必须强制提升至 FP32？</div>
+<ol>
+<li><strong>FP16 平方上溢</strong>：FP16 最大有限正数为 $65{,}504$。深层 Pre-Norm 残差流极易出现 $|a_i| > 256$，此时 $a_i^2 > 65{,}536$ 直接溢出为 <code>inf</code>，导致输出瞬间变为 <code>0</code> 或 <code>NaN</code>。</li>
+<li><strong>BF16 累加吞噬（Swamping）</strong>：BF16 仅有 7 位尾数（机器精度 $\approx 2^{-7} \approx 7.8 \times 10^{-3}$），对 512–1600 维平方和顺序累加时，小分量会被大分量舍入丢弃。</li>
+</ol>
+<p>因此 <code>RMSNorm.forward</code>（<code>Problem rmsnorm</code>，1 分，<code>adapters.run_rmsnorm</code>，<code>test_rmsnorm</code>）必须按以下契约执行：先记录 <code>in_dtype = x.dtype</code>，执行 <code>x = x.to(torch.float32)</code> 完成平方、均值、开方与乘以 $g$ 后，再 <code>return result.to(in_dtype)</code>。</p>
+</div>
+<h3 id="35-swiglu-前馈网络门控机制与硬件维度对齐">3.5 SwiGLU 前馈网络：门控机制与硬件维度对齐</h3>
+<p>现代 LLM（Llama 3、Qwen 2.5、PaLM）采用 <strong>SwiGLU</strong>（Shazeer, 2020）替代原始 ReLU FFN，融合了平滑激活 <strong>SiLU / Swish</strong>（公式 5）与<strong>门控线性单元 GLU</strong>（Dauphin et al., 2017，公式 6），同样去除全部偏置项（公式 7）：</p>
+<p>\[\text{SiLU}(x) = x \cdot \sigma(x) = \frac{x}{1 + e^{-x}}, \qquad \text{GLU}(x, W_1, W_2) = \sigma(W_1 x) \odot W_2 x\]</p>
+<p>\[\text{FFN}_{\text{SwiGLU}}(x) = W_2\!\left(\text{SiLU}(W_1 x) \odot W_3 x\right)\]</p>
+<p>其中 $W_1, W_3 \in \mathbb{R}^{d_{\text{ff}} \times d_{\text{model}}}$，$W_2 \in \mathbb{R}^{d_{\text{model}} \times d_{\text{ff}}}$（实现时允许直接调用 <code>torch.sigmoid</code> 保证稳定；<code>Problem positionwise_feedforward</code>，2 分，<code>adapters.run_swiglu</code>，<code>test_swiglu</code>）。</p>
+<ul>
+<li><strong>为何取 $d_{\text{ff}} \approx \frac{8}{3} d_{\text{model}}$ 且对齐 64 的倍数？</strong>
+原始两矩阵 FFN（$d_{\text{ff}} = 4 d_{\text{model}}$）参数量为 $2 \cdot d_{\text{model}} \cdot (4 d_{\text{model}}) = 8 d_{\text{model}}^2$；SwiGLU 包含三个权重矩阵（$W_1, W_2, W_3$），令总参数量相等：
+\[3 \cdot d_{\text{model}} \cdot d_{\text{ff}} = 8 d_{\text{model}}^2 \implies d_{\text{ff}} = \frac{8}{3}\, d_{\text{model}}\]
+工程上向上/就近取 <strong>64 的整数倍</strong>（如 $d_{\text{model}}=512 \to 1344$，$d_{\text{model}}=1600 \to 4288$），使矩阵分块完美契合 GPU Tensor Core 的 Warp 矩阵指令尺寸。需要保持经验主义视角——正如 Shazeer 论文中的名言：<em>&quot;We offer no explanation as to why these architectures seem to work; we attribute their success, as all else, to divine benevolence.&quot;</em></li>
+</ul>
+<h3 id="36-rope-旋转位置编码相对位置正交性推导与配对约定">3.6 RoPE 旋转位置编码：相对位置正交性推导与配对约定</h3>
+<p>RoPE（Su et al., 2021）对位置 $i$ 的查询向量 $q^{(i)} \in \mathbb{R}^{d_k}$ 与位置 $j$ 的键向量 $k^{(j)} \in \mathbb{R}^{d_k}$ 分别施加无参数分块对角正交旋转矩阵 $R^i$、$R^j$（公式 8–9）。每对相邻二维分量按旋转角 $\theta_{i,k} = \frac{i}{\Theta^{(2k-2)/d_k}}$（1-indexed $k \in \{1, \dots, d_k/2\}$；0-indexed $k' \in \{0, \dots, d_k/2 - 1\}$ 时 $\theta_{i,k'} = i \cdot \Theta^{-2k'/d_k}$）做平面旋转：</p>
+<p>\[R^i_k = \begin{pmatrix} \cos\theta_{i,k} & -\sin\theta_{i,k} \\ \sin\theta_{i,k} & \cos\theta_{i,k} \end{pmatrix}, \qquad R^i = \operatorname{block\_diag}\!\left(R^i_1,\; R^i_2,\; \dots,\; R^i_{d_k/2}\right)\]</p>
+<div class="formula-card">
+<div class="box-label">数学推导 · 为什么绝对位置旋转后内积只依赖相对位移 $(j - i)$？</div>
+<p>取任意第 $k$ 个二维子空间，设基频 $\omega_k = \Theta^{-(2k-2)/d_k}$，则 $\theta_{i,k} = i\omega_k$，$\theta_{j,k} = j\omega_k$。计算旋转后 $q_k^{(i)}$ 与 $k_k^{(j)}$ 的内积：</p>
+<p>\[\left(R^i_k q_k^{(i)}\right)^\top \left(R^j_k k_k^{(j)}\right) = \left(q_k^{(i)}\right)^\top \left(R^i_k\right)^\top R^j_k\, k_k^{(j)}\]</p>
+<p>展开二维旋转矩阵乘积，利用和差化积恒等式 $\cos\alpha\cos\beta + \sin\alpha\sin\beta = \cos(\beta-\alpha)$ 与 $\sin\beta\cos\alpha - \cos\beta\sin\alpha = \sin(\beta-\alpha)$：</p>
+<p>\[\left(R^i_k\right)^\top R^j_k = \begin{pmatrix} \cos\theta_{i,k} & \sin\theta_{i,k} \\ -\sin\theta_{i,k} & \cos\theta_{i,k} \end{pmatrix} \begin{pmatrix} \cos\theta_{j,k} & -\sin\theta_{j,k} \\ \sin\theta_{j,k} & \cos\theta_{j,k} \end{pmatrix} = \begin{pmatrix} \cos(\theta_{j,k} - \theta_{i,k}) & -\sin(\theta_{j,k} - \theta_{i,k}) \\ \sin(\theta_{j,k} - \theta_{i,k}) & \cos(\theta_{j,k} - \theta_{i,k}) \end{pmatrix} = R^{j-i}_k\]</p>
+<p>对所有 $d_k/2$ 个正交子空间求和即得：
+\[\left(R^i q^{(i)}\right)^\top \left(R^j k^{(j)}\right) = \left(q^{(i)}\right)^\top R^{j-i} k^{(j)}\]</p>
+<p>注意力打分严格只取决于<strong>相对位置差 $(j - i)$</strong>，且 $R^i$ 正交保范数（$\|R^i q\|_2 = \|q\|_2$），无任何可学习参数，高频分量（小 $k$）捕获局部语法，低频分量（大 $k$）编码长程衰减。</p>
+</div>
+<p><strong>关键实现契约（<code>Problem rope</code>，2 分，<code>adapters.run_rope</code>，<code>test_rope</code>）</strong>：</p>
+<ul>
+<li><strong>接口</strong>：<code>RotaryPositionalEmbedding(theta: float, d_k: int, max_seq_len: int, device=None)</code>，<code>forward(x: Tensor, token_positions: Tensor)</code> 接收任意前置批维度 <code>(..., seq_len, d_k)</code> 与位置索引 <code>(..., seq_len)</code>。</li>
+<li><strong>零矩阵乘法缓存</strong>：初始化时预计算 2D <code>cos</code> / <code>sin</code> 表并用 <code>self.register_buffer(..., persistent=False)</code> 注册（不写入 <code>state_dict</code> 权重、可跨层与跨 batch 共享），前向按 <code>token_positions</code> 切片。</li>
+<li><strong>高频踩坑警告 · 相邻偶对（Interleaved）vs 分半（Split-Half）</strong>：CS336 官方规范与原论文采用<strong>相邻偶对</strong>配对 $(x_{2k}, x_{2k+1})$（用 <code>x[..., 0::2]</code> 与 <code>x[..., 1::2]</code> 计算后交错还原），而非 HuggingFace Llama 常见的分半 <code>rotate_half</code> 配对 $(x_k, x_{k + d_k/2})$！误用分半排列会导致 <code>test_rope</code> 数值完全不匹配。</li>
+<li><strong>作用对象</strong>：RoPE 仅施加于 $Q$ 与 $K$，<strong>不施加于 $V$</strong>；多头维度作为批维度处理，每个头施加完全相同的旋转。</li>
+</ul>
+<h3 id="37-softmax缩放点积注意力sdpa与因果多头自注意力">3.7 Softmax、缩放点积注意力（SDPA）与因果多头自注意力</h3>
+<ol>
+<li><strong>数值稳定 Softmax（公式 10，<code>Problem softmax</code>，1 分，<code>adapters.run_softmax</code>）</strong>：
+\[\text{softmax}(v)_i = \frac{\exp(v_i)}{\sum_{j=1}^n \exp(v_j)} = \frac{\exp(v_i - c)}{\sum_{j=1}^n \exp(v_j - c)}, \qquad c = \max_j v_j\]
+分子分母同乘 $e^{-c}$ 保持数学严格等价，且保证最大指数输入为 $0$（所有 $\exp(v_j - c) \in (0, 1]$，分母 $\ge 1$），彻底消除 <code>inf / inf = NaN</code>。</li>
+<li><strong>缩放点积注意力 SDPA（公式 11，<code>Problem scaled_dot_product_attention</code>，5 分，<code>adapters.run_scaled_dot_product_attention</code>）</strong>：
+\[\text{Attention}(Q, K, V) = \text{softmax}\!\left(\frac{Q K^\top}{\sqrt{d_k}}\right) V\]
+<ul>
+<li><strong>为什么除以 $\sqrt{d_k}$</strong>：若 $q_r, k_r$ 独立同分布且均值 $0$、方差 $1$，则点积 $q^\top k = \sum_{r=1}^{d_k} q_r k_r$ 的方差为 $\text{Var}(q^\top k) = \sum_{r=1}^{d_k} \text{Var}(q_r)\text{Var}(k_r) = d_k$。随 $d_k$ 增大，未缩放点积幅值按 $\sqrt{d_k}$ 膨胀，将 Softmax 推入梯度趋零的饱和区；除以 $\sqrt{d_k}$ 将分数方差精确拉回 $1$。</li>
+<li><strong>布尔掩码语义警示</strong>：规范约定 <code>mask[i, j] == True</code> 表示<strong>允许</strong> Query $i$ 关注 Key $j$，<code>False</code> 表示<strong>屏蔽</strong>！代码中务必在 Softmax 前对 <strong><code>~mask</code></strong> 位置赋 <code>-inf</code>（<code>scores.masked_fill(~mask, float(&quot;-inf&quot;))</code>）。需同时通过 3D（<code>test_scaled_dot_product_attention</code>）与 4D+ 批维度测试（<code>test_4d_scaled_dot_product_attention</code>）。</li>
+</ul>
+</li>
+<li><strong>因果多头自注意力（公式 12–14，<code>Problem multihead_self_attention</code>，5 分，<code>adapters.run_multihead_self_attention</code>）</strong>：
+\[\text{MultiHeadSelfAttention}(x) = W_O\,\text{Concat}(\text{head}_1, \dots, \text{head}_h), \qquad \text{head}_i = \text{Attention}(Q_i, K_i, V_i)\]
+设 $d_k = d_v = d_{\text{model}} / h$，通过 3 次线性投影（或进阶优化：合并为单次融合 $QKV$ 矩阵乘）得到 $Q, K, V$ 后重排为 <code>(..., num_heads, seq_len, d_k)</code>，施加 RoPE（若启用）及下三角因果掩码（$j \le i$ 为 <code>True</code>，阻止位置 $i$ 偷窥未来词元 $t_{i+1\dots n}$），最后拼接各头并经 $W_O$ 投影。</li>
+</ol>
+<h3 id="38-完整组装与测试契约速查表">3.8 完整组装与测试契约速查表</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模块与分值</th>
+<th style="text-align:left">核心参数与公式</th>
+<th style="text-align:left">测试适配器与命令</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong><code>TransformerBlock</code></strong>（3 分）</td>
+<td style="text-align:left"><code>d_model, num_heads, d_ff</code>；公式 (15)：$z = x + \text{MHA}(\text{RMSNorm}(x))$，$y = z + \text{FFN}(\text{RMSNorm}(z))$</td>
+<td style="text-align:left"><code>adapters.run_transformer_block</code>；<code>uv run pytest -k test_transformer_block</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>TransformerLM</code></strong>（3 分）</td>
+<td style="text-align:left"><code>vocab_size, context_length, num_layers, d_model, num_heads, d_ff, rope_theta</code>；Embedding $\to L\times\text{Block} \to$ Final RMSNorm $\to$ LM Head</td>
+<td style="text-align:left"><code>adapters.run_transformer_lm</code>；<code>uv run pytest -k test_transformer_lm</code></td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="4-损失函数优化器动力学与训练基础设施">4. 损失函数、优化器动力学与训练基础设施</h2>
+<h3 id="41-cross-entropy-loss-与-perplexity含-logsumexp-梯度推导">4.1 Cross-Entropy Loss 与 Perplexity（含 LogSumExp 梯度推导）</h3>
+<p>给定长度为 $m+1$ 的序列 $x$，模型单次前向即可并行给出所有位置 $i = 1, \dots, m$ 的 logits $o_i \in \mathbb{R}^{V}$ 与下一词概率 $p_\theta(x_{i+1} \mid x_{1:i}) = \text{softmax}(o_i)[x_{i+1}]$。平均交叉熵损失（公式 16–17）与困惑度（公式 18）定义为：</p>
+<p>\[\ell(\theta; D) = \frac{1}{|D|\, m} \sum_{x \in D} \sum_{i=1}^{m} -\log p_\theta(x_{i+1} \mid x_{1:i}), \qquad \text{Perplexity} = \exp\!\left(\frac{1}{m}\sum_{i=1}^m \ell_i\right)\]</p>
+<div class="formula-card">
+<div class="box-label">数学推导 · 消除 $\log$ 与 $\exp$ 的数值稳定写法与有界梯度</div>
+<p>令单步目标标签为 $y = x_{i+1}$，最大 logit 为 $m = \max_a o_i[a]$。切忌先算 <code>softmax</code> 再取 <code>log</code>（小概率下溢为 $0$ 后 <code>log(0) = -inf</code>），应直接展开并抵消对数与指数：</p>
+<p>\[\ell_i = -\log \frac{\exp(o_i[y])}{\sum_{a=1}^V \exp(o_i[a])} = -o_i[y] + \log\sum_{a=1}^V \exp(o_i[a]) = -\bigl(o_i[y] - m\bigr) + \log\sum_{a=1}^V \exp\!\bigl(o_i[a] - m\bigr)\]</p>
+<ul>
+<li><strong>无溢出保证</strong>：所有 $o_i[a] - m \le 0 \implies \exp(o_i[a] - m) \in (0, 1]$ 绝不上溢；且至少有一项为 $e^0 = 1$，故求和 $\ge 1$，对数绝不下溢。</li>
+<li><strong>梯度推导</strong>：对任意分量 $o_i[j]$ 求偏导得 $\frac{\partial \ell_i}{\partial o_i[j]} = \frac{\exp(o_i[j]-m)}{\sum_a \exp(o_i[a]-m)} - \mathbb{1}[j=y] = p_j - \mathbb{1}[j=y] \in [-1, 1]$，梯度天然有界。</li>
+<li><strong>困惑度信息论含义</strong>：$\text{PPL} = K$ 等价于模型预测下一个 Token 时的不确定性相当于在 $K$ 个等概率候选中随机猜测；均匀随机初始化时 $\ell_i \approx \ln V$（如 $V=10{,}000$ 时初始 Loss $\approx 9.21$）。</li>
+</ul>
+</div>
+<p><code>Problem (cross_entropy)</code>（1 分，<code>adapters.run_cross_entropy</code>，<code>test_cross_entropy</code>）要求支持任意前置批维度（词表维位于末维）并返回跨批标量均值。</p>
+<h3 id="42-pytorch-optimizer-接口与-sgd-学习率动力学">4.2 PyTorch <code>Optimizer</code> 接口与 SGD 学习率动力学</h3>
+<p>标准 SGD 更新为 $\theta_{t+1} \leftarrow \theta_t - \alpha_t \nabla L(\theta_t; B_t)$（公式 19）。自定义优化器需继承 <code>torch.optim.Optimizer</code> 并实现：</p>
+<ul>
+<li><code>__init__(self, params, ...)</code>：校验超参，构建 <code>defaults</code> 字典并调用 <code>super().__init__(params, defaults)</code>（基类自动包装单组或多组 <code>self.param_groups</code>）。</li>
+<li><code>step(self, closure=None)</code>：遍历 <code>self.param_groups</code> 与每个 <code>p</code>（跳过 <code>p.grad is None</code>），通过 <code>self.state[p]</code> 读写每个参数的持久化状态字典，直接<strong>原地修改 <code>p.data</code></strong>。</li>
+</ul>
+<p>官方以衰减步长 SGD（公式 20：$\theta_{t+1} = \theta_t - \frac{\alpha}{\sqrt{t+1}}\nabla L(\theta_t; B_t)$）在二次目标 $L(W) = \frac{1}{100}\sum_{i,j} W_{ij}^2$ 上演示学习率敏感性（<code>Problem learning_rate_tuning</code>，1 分）：</p>
+<details class="problem-details"><summary>推导验证：learning_rate_tuning 中 α = 1, 10, 100, 1000 的精确解析解</summary><div class="details-body"><p>对于 $W \in \mathbb{R}^{10 \times 10}$，$L(W) = \frac{1}{100}\sum W_{ij}^2$，精确梯度为 $\nabla_W L = \frac{2}{100} W = 0.02 W$。代入公式 (20) 得每个元素的线性递推关系：</p>
+<p>\[W_{t+1} = \left(1 - \frac{0.02\,\alpha}{\sqrt{t+1}}\right) W_t, \qquad \frac{L_{t+1}}{L_t} = \left(1 - \frac{0.02\,\alpha}{\sqrt{t+1}}\right)^2\]</p>
+<p>运行 10 步迭代（$t = 0, \dots, 9$），四个学习率呈现截然不同的动力学区间：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">学习率 $\alpha$</th>
+<th style="text-align:center">首步乘子 $1 - 0.02\alpha$</th>
+<th style="text-align:center">10 步后残余 Loss 比 $L_{10}/L_0$</th>
+<th style="text-align:left">行为特征</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center"><strong><code>1</code></strong></td>
+<td style="text-align:center">$0.98$</td>
+<td style="text-align:center">$0.817$</td>
+<td style="text-align:left">缓慢单调下降</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong><code>1e1</code> (10)</strong></td>
+<td style="text-align:center">$0.80$</td>
+<td style="text-align:center">$0.117$</td>
+<td style="text-align:left">显著加速收敛</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong><code>1e2</code> (100)</strong></td>
+<td style="text-align:center">$-1.00$</td>
+<td style="text-align:center"><strong>$0.0$（精确归零）</strong></td>
+<td style="text-align:left">$t=0$ 反向翻转（$L_1=L_0$）；随后震荡衰减，且在 $t=3$ 时 $\frac{0.02\times 100}{\sqrt{4}} = 1$，<strong>第 4 步精确一步命中最小值 $W=0$</strong></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong><code>1e3</code> (1000)</strong></td>
+<td style="text-align:center">$-19.0$</td>
+<td style="text-align:center">$\mathbf{2.63 \times 10^{18}}$</td>
+<td style="text-align:left">乘子绝对值远超 $1$（前 100 步内持续大于 1），Loss 剧烈<strong>指数发散</strong></td>
+</tr>
+</tbody>
+</table></div>
+</div></details>
+<h3 id="43-adamw-优化器算法偏差修正与解耦权重衰减推导">4.3 AdamW 优化器：算法、偏差修正与解耦权重衰减推导</h3>
+<p>现代 LLM 主流采用 <strong>AdamW</strong>（Loshchilov &amp; Hutter, 2019，Algorithm 2）。一般任务常用 $(\beta_1, \beta_2) = (0.9, 0.999)$，而 LLaMA 与 GPT-3 等大模型常取 <strong>$(0.9, 0.95)$</strong> 以加快二阶矩对非平稳梯度的适应速度（$\varepsilon = 10^{-8}$）。</p>
+<p><strong>Algorithm 1：AdamW 优化器（注意迭代步 $t$ 从 <code>1</code> 开始）</strong></p>
+<ol>
+<li>初始化可学习参数 $\theta$；初始化一阶矩 $m \leftarrow 0$、二阶矩 $v \leftarrow 0$（与 $\theta$ 同形）</li>
+<li><strong>for</strong> $t = 1, \dots, T$ <strong>do</strong></li>
+<li>$\quad$ 采样数据批 $B_t$，计算梯度 $g \leftarrow \nabla_\theta \ell(\theta; B_t)$</li>
+<li>$\quad$ 计算偏差修正后的有效学习率：$\alpha_t \leftarrow \alpha \frac{\sqrt{1 - \beta_2^t}}{1 - \beta_1^t}$</li>
+<li>$\quad$ 施加解耦权重衰减：$\theta \leftarrow \theta - \alpha \lambda \theta$</li>
+<li>$\quad$ 更新一阶矩：$m \leftarrow \beta_1 m + (1 - \beta_1) g$</li>
+<li>$\quad$ 更新二阶矩：$v \leftarrow \beta_2 v + (1 - \beta_2) g^2$</li>
+<li>$\quad$ 施加自适应动量更新：$\theta \leftarrow \theta - \alpha_t \frac{m}{\sqrt{v} + \varepsilon}$</li>
+<li><strong>end for</strong></li>
+</ol>
+<div class="formula-card">
+<div class="box-label">数学推导 · 偏差修正因子与解耦权重衰减的本质差异</div>
+<ol>
+<li><strong>为什么需要 $\alpha_t = \alpha \frac{\sqrt{1-\beta_2^t}}{1-\beta_1^t}$？</strong>
+因 $m_0 = 0$，展开递推 $m_t = (1-\beta_1)\sum_{i=1}^t \beta_1^{t-i} g_i$。在梯度分布局部平稳近似下（$\mathbb{E}[g_i] \approx \mathbb{E}[g]$）：
+\[\mathbb{E}[m_t] = \mathbb{E}[g]\,(1-\beta_1)\sum_{i=1}^t \beta_1^{t-i} = (1 - \beta_1^t)\,\mathbb{E}[g]\]
+同理 $\mathbb{E}[v_t] = (1 - \beta_2^t)\,\mathbb{E}[g^2]$。直接用未修正的 $m_t, v_t$ 会在训练初期严重偏向 $0$；改用无偏估计 $\hat{m}_t = \frac{m_t}{1-\beta_1^t}$、$\hat{v}_t = \frac{v_t}{1-\beta_2^t}$ 后，步长化简为：
+\[\alpha \frac{\hat{m}_t}{\sqrt{\hat{v}_t} + \varepsilon} \approx \left(\alpha \frac{\sqrt{1 - \beta_2^t}}{1 - \beta_1^t}\right) \frac{m_t}{\sqrt{v_t} + \varepsilon_{\text{eff}}}\]</li>
+<li><strong>解耦权重衰减（AdamW）vs 传统 L2 正则（Adam + L2）</strong>：
+若把 L2 惩罚项 $\lambda \theta$ 直接加进梯度 $g' = g + \lambda \theta$，随后经过自适应缩放 $\frac{g'}{\sqrt{v_t}}$，则有效衰减率变为 $\frac{\alpha \lambda}{\sqrt{v_t}}$——历史梯度大的参数几乎不被衰减，梯度小的参数反而被过度收缩。AdamW 将 $\theta \leftarrow \theta - \alpha \lambda \theta$ 彻底解耦，确保每个参数以一致比例向原点收缩。</li>
+<li><strong>实现细节（<code>Problem adamw</code>，2 分，<code>adapters.get_adamw_cls</code>，<code>test_adamw</code>）</strong>：
+权重衰减项必须乘<strong>未修正学习率 $\alpha$</strong>，切勿误乘 $\alpha_t$！先衰减再更新（Algorithm 1 顺序）与先更新再衰减仅在浮点舍入上有 $\sim 10^{-6}$ 微差，单元测试均兼容。</li>
+</ol>
+</div>
+<h3 id="44-余弦退火调度与全局梯度裁剪">4.4 余弦退火调度与全局梯度裁剪</h3>
+<ul>
+<li><strong>带线性预热的余弦退火（LLaMA 方案，<code>Problem learning_rate_schedule</code>，1 分，<code>adapters.get_lr_cosine_schedule</code>）</strong>：给定当前步 $t$、最大/最小学习率 $\alpha_{\max}, \alpha_{\min}$、预热步数 $T_w$ 与退火终点 $T_c$：
+\[\alpha_t = \begin{cases} \dfrac{t}{T_w}\,\alpha_{\max}, & t < T_w \\[10pt] \alpha_{\min} + \dfrac{1}{2}\!\left(1 + \cos\!\left(\dfrac{t - T_w}{T_c - T_w}\pi\right)\right)(\alpha_{\max} - \alpha_{\min}), & T_w \le t \le T_c \\[10pt] \alpha_{\min}, & t > T_c \end{cases}\]</li>
+<li><strong>全局 $\ell_2$ 梯度裁剪（<code>Problem gradient_clipping</code>，1 分，<code>adapters.run_gradient_clipping</code>）</strong>：
+计算模型<strong>所有可训练参数梯度拼接向量的全局 $\ell_2$ 范数</strong> $\|g\|_2 = \sqrt{\sum_{p:\, p.\text{grad} \neq \text{None}} \|p.\text{grad}\|_2^2}$。若 $\|g\|_2 > M$，将全部梯度统一原地缩放 $\frac{M}{\|g\|_2 + \varepsilon}$（$\varepsilon = 10^{-6}$），使裁剪后范数略低于 $M$ 且<strong>严格保持原始全局负梯度方向</strong>（绝不可逐张量单独裁剪，亦不可漏跳过 <code>p.grad is None</code> 的冻结参数）。</li>
+</ul>
+<h3 id="45-训练闭环memmap-数据加载checkpointing-与文本解码">4.5 训练闭环：Memmap 数据加载、Checkpointing 与文本解码</h3>
+<ol>
+<li><strong>无填充流式数据加载器（<code>Problem data_loading</code>，2 分，<code>adapters.run_get_batch</code>，<code>test_get_batch</code>）</strong>：
+<ul>
+<li>将全部文档用 <code>&lt;|endoftext|&gt;</code> 拼接为单条一维整数流 $x = (x_1, \dots, x_n)$。任意起点 $0 \le i \le n - m - 1$ 均可构成合法的输入/目标样本对 <code>([x_i..x_{i+m-1}], [x_{i+1}..x_{i+m}])</code>。该策略彻底消除 Padding 算力浪费，天然定长批处理，且支持 <code>np.memmap</code>（或 <code>np.load(..., mmap_mode='r')</code>）通过 Unix <code>mmap</code> 按需分页加载超大语料。</li>
+<li><strong>关键核查</strong>：加载时务必指定正确的 <code>dtype</code>（如 <code>np.uint16</code>），抽查最大 ID 是否 <code>&lt; vocab_size</code>；采样使用 NumPy 二维向量化索引避免 Python <code>for</code> 循环，并转 <code>int64</code> 送入指定设备（<code>'cpu'</code> / <code>'cuda:0'</code> / <code>'mps'</code>；CUDA 上可结合 <code>.pin_memory().to(device, non_blocking=True)</code> 隐藏 PCIe 拷贝延迟）。</li>
+</ul>
+</li>
+<li><strong>断点保存与恢复（<code>Problem checkpointing</code>，1 分，<code>adapters.run_save_checkpoint</code> &amp; <code>run_load_checkpoint</code>）</strong>：
+<ul>
+<li><code>save_checkpoint(model, optimizer, iteration, out)</code>：将 <code>model.state_dict()</code>、<code>optimizer.state_dict()</code> 与 <code>iteration</code> 打包为字典调用 <code>torch.save(obj, out)</code>（兼容路径与 <code>BinaryIO</code> 类文件对象）。</li>
+<li><code>load_checkpoint(src, model, optimizer) -&gt; int</code>：<code>torch.load(src)</code> 后恢复模型与优化器状态并返回 <code>iteration</code>（确保恢复余弦学习率进度与 AdamW 矩状态）。</li>
+</ul>
+</li>
+<li><strong>端到端训练脚本（<code>Problem training_together</code>，4 分）</strong>：支持命令行配置模型/优化器全部超参、基于 <code>np.memmap</code> 加载训练/验证集、周期性落盘 Checkpoint，并在控制台或 Weights &amp; Biases 中同步记录<strong>梯度步数</strong>与<strong>挂钟时间（Wall-Clock Time）</strong>。</li>
+<li><strong>自回归文本解码（§6，<code>Problem decoding</code>，3 分）</strong>：
+给定前缀 $x_{1\dots t}$，每步取最后位置的 logits $v = \text{TransformerLM}(x_{1\dots t})_t \in \mathbb{R}^V$，结合两项核心采样控制生成下一词直至命中 <code>&lt;|endoftext|&gt;</code> 或达到最大长度：
+<ul>
+<li><strong>温度缩放（Temperature Scaling，公式 23）</strong>：
+\[\text{softmax}(v, \tau)_i = \frac{\exp(v_i / \tau)}{\sum_{j=1}^V \exp(v_j / \tau)}\]
+$\tau \to 0$ 时分布锐化为最大 logit 处的 one-hot 向量（贪心解码）；$\tau = 1$ 保持原分布；$\tau > 1$ 平坦化分布提升随机性。</li>
+<li><strong>核采样（Top-$p$ / Nucleus Sampling，Holtzman et al., 2020，公式 24）</strong>：
+将经温度缩放后的概率 $q$ 按降序排列，选取累计概率首次达到阈值 $p$ 的最小词元集合 $V(p)$（$\sum_{j \in V(p)} q_j \ge p$），截断尾部低概率长尾并重新归一化：
+\[P(x_{t+1} = i \mid q) = \begin{cases} \dfrac{q_i}{\sum_{j \in V(p)} q_j}, & i \in V(p) \\[8pt] 0, & \text{otherwise} \end{cases}\]</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h2 id="5-transformer-与-adamw-资源核算全解flops显存与训练时长">5. Transformer 与 AdamW 资源核算全解（FLOPs、显存与训练时长）</h2>
+<p>Transformer 的绝大部分浮点运算集中在矩阵乘法中。由基本法则：<strong>矩阵 $A \in \mathbb{R}^{m \times n}$ 与 $B \in \mathbb{R}^{n \times p}$ 相乘需执行 $2mnp$ FLOPs</strong>（结果矩阵共 $mp$ 个元素，每个元素为长度 $n$ 的点积，含 $n$ 次乘法与 $n$ 次加法）。</p>
+<h3 id="51-交互式训练资源账本">5.1 交互式训练资源账本</h3>
+<p>使用下方计算器实时探索参数规模 $N$、训练 Token 总量 $D$ 与 H100 集群规模对总算力（$6ND$）、混合精度静态显存（$16\text{ B/参数}$）及训练周期的约束。建议尝试：</p>
+<ol>
+<li>将 <strong>$N$ 从 4 B 拖至 5 B</strong>，观察静态显存跨越单卡 H100（80 GB）可用阈值的临界点；</li>
+<li>固定 $N = 7\text{ B}$，将 <strong>$D$ 从 0.14 T（$D/N=20$ Chinchilla 最优）拉升至 1.0 T–7.0 T</strong>，观察面向推理过训练（Over-training）的算力与时间成本。</li>
+</ol>
+<div data-widget="cs336-accounting"></div>
+<h3 id="52-多尺度与长上下文-flops-结构迁移transformeraccounting5-分">5.2 多尺度与长上下文 FLOPs 结构迁移（<code>transformer_accounting</code>，5 分）</h3>
+<p>按照作业规范（SwiGLU 且 $d_{\text{ff}} \approx \frac{8}{3} d_{\text{model}}$ 对齐 64 倍数、Untied 词表、$V = 50{,}257$），下表完整列出 GPT-2 四个规格在 $S = 1{,}024$ 及 XL 在 $S = 16{,}384$ 下的参数量与单序列前向矩阵乘 FLOPs 拆解：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型配置（$L / d / h / d_{\text{ff}}$）</th>
+<th style="text-align:center">上下文 $S$</th>
+<th style="text-align:center">总参数量 $P$（FP32 加载）</th>
+<th style="text-align:center">前向总 FLOPs</th>
+<th style="text-align:center">线性投影 $QKV+O$</th>
+<th style="text-align:center">注意力核心 $QK^\top+PV$</th>
+<th style="text-align:center">SwiGLU FFN</th>
+<th style="text-align:center">LM Head</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>GPT-2 Small</strong>（12 / 768 / 12 / 2048）</td>
+<td style="text-align:center"><code>1,024</code></td>
+<td style="text-align:center">162.15 M（0.65 GB）</td>
+<td style="text-align:center">$2.92 \times 10^{11}$</td>
+<td style="text-align:center">19.88%</td>
+<td style="text-align:center">13.25%</td>
+<td style="text-align:center">39.76%</td>
+<td style="text-align:center"><strong>27.10%</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPT-2 Medium</strong>（24 / 1024 / 16 / 2752）</td>
+<td style="text-align:center"><code>1,024</code></td>
+<td style="text-align:center">406.54 M（1.63 GB）</td>
+<td style="text-align:center">$8.30 \times 10^{11}$</td>
+<td style="text-align:center">24.83%</td>
+<td style="text-align:center">12.42%</td>
+<td style="text-align:center">50.05%</td>
+<td style="text-align:center">12.70%</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPT-2 Large</strong>（36 / 1280 / 20 / 3392）</td>
+<td style="text-align:center"><code>1,024</code></td>
+<td style="text-align:center">833.59 M（3.33 GB）</td>
+<td style="text-align:center">$1.77 \times 10^{12}$</td>
+<td style="text-align:center">27.32%</td>
+<td style="text-align:center">10.93%</td>
+<td style="text-align:center">54.30%</td>
+<td style="text-align:center">7.45%</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPT-2 XL</strong>（48 / 1600 / 25 / 4288）</td>
+<td style="text-align:center"><code>1,024</code></td>
+<td style="text-align:center"><strong>1.640 B（6.56 GB）</strong></td>
+<td style="text-align:center"><strong>$3.52 \times 10^{12}$</strong></td>
+<td style="text-align:center">28.62%</td>
+<td style="text-align:center">9.16%</td>
+<td style="text-align:center"><strong>57.53%</strong></td>
+<td style="text-align:center">4.68%</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPT-2 XL 长上下文</strong>（48 / 1600 / 25 / 4288）</td>
+<td style="text-align:center"><code>16,384</code></td>
+<td style="text-align:center">1.640 B（6.56 GB）</td>
+<td style="text-align:center"><strong>$1.34 \times 10^{14}$</strong></td>
+<td style="text-align:center">12.06%</td>
+<td style="text-align:center"><strong>61.73%</strong></td>
+<td style="text-align:center">24.24%</td>
+<td style="text-align:center">1.97%</td>
+</tr>
+</tbody>
+</table></div>
+<p>两项核心缩放规律一目了然：</p>
+<ol>
+<li><strong>宽度与深度放大（Small $\to$ XL）</strong>：主干矩阵乘按 $O(L d^2)$ 增长，而 LM Head 仅按 $O(V d)$ 增长，因此 <strong>SwiGLU FFN</strong>（$39.8\% \to 57.5\%$）与 <strong>$QKV/O$ 线性投影</strong>（$19.9\% \to 28.6\%$）占比持续攀升，LM Head 占比从 $27.1\%$ 骤降至 $4.7\%$。</li>
+<li><strong>上下文拉长 16 倍（$S: 1024 \to 16384$）</strong>：所有投影层与 FFN 按 $S$ 线性增长（$16\times$），而 $QK^\top$ 与 $PV$ 按 $S^2$ 二次方爆炸（$256\times$）！总前向 FLOPs 猛增约 <strong>$38\times$</strong>，注意力核心占比从 <strong>$9.16\%$ 飙升至 $61.73\%$</strong>，一举取代 FFN 成为绝对算力瓶颈。</li>
+</ol>
+<details class="problem-details"><summary>完整推导：transformer_accounting（5 分）与 adamw_accounting（2 分）逐项代数展开</summary><div class="details-body"><h4>Part A：<code>transformer_accounting</code>（GPT-2 XL，$V=50257, S=1024, L=48, d=1600, h=25, d_{\text{ff}}=4288$）</h4>
+<ol>
+<li><strong>可训练参数与 FP32 加载显存</strong>：
+<ul>
+<li>Token Embedding：$V d = 50{,}257 \times 1{,}600 = 80{,}411{,}200$</li>
+<li>单个 Block：$4d^2$（$W_Q, W_K, W_V, W_O = 10{,}240{,}000$）$+ 3 d d_{\text{ff}}$（$W_1, W_2, W_3 = 20{,}582{,}400$）$+ 2d$（2 次 RMSNorm $= 3{,}200$）$= 30{,}825{,}600$；48 层小计 $1{,}479{,}628{,}800$</li>
+<li>Final RMSNorm：$d = 1{,}600$；LM Head：$V d = 80{,}411{,}200$</li>
+<li><strong>总参数量</strong>：$P = \mathbf{1{,}640{,}452{,}800} \approx 1.64\text{B}$；FP32（4 字节/参数）仅加载权重即需 <strong>$6.56\text{ GB}$</strong>（$6.11\text{ GiB}$）。</li>
+</ul>
+</li>
+<li><strong>单序列前向矩阵乘清单（每层 $\times 48$ + LM Head）</strong>：
+<ul>
+<li>$Q, K, V$ 投影（3 次 $(S, d) \times (d, d)$）：$6 S d^2 = 1.573 \times 10^{10}$ / 层</li>
+<li>$Q K^\top$（$h$ 头，$(S, d_k) \times (d_k, S)$）：$2 h S^2 d_k = 2 S^2 d = 3.355 \times 10^9$ / 层</li>
+<li>$\text{Attn} \cdot V$（$h$ 头，$(S, S) \times (S, d_v)$）：$2 h S^2 d_v = 2 S^2 d = 3.355 \times 10^9$ / 层</li>
+<li>$W_O$ 输出投影（$(S, d) \times (d, d)$）：$2 S d^2 = 5.243 \times 10^9$ / 层</li>
+<li>SwiGLU FFN（$W_1, W_3, W_2$ 共 3 次）：$6 S d d_{\text{ff}} = 4.215 \times 10^{10}$ / 层</li>
+<li>48 层合计：$3.352 \times 10^{12}$；加上 LM Head（$2 S d V = 1.647 \times 10^{11}$），<strong>总计 $3.517 \times 10^{12}\text{ FLOPs}$</strong>（约 3.52 TFLOPs）。</li>
+</ul>
+</li>
+</ol>
+<h4>Part B：<code>adamw_accounting</code>（全 FP32，令 $d_{\text{ff}} = \frac{8}{3} d$）</h4>
+<ol>
+<li><strong>符号峰值显存分解（字节）</strong>：
+<ul>
+<li>总参数数 $P = 2 V d + L(12 d^2 + 2d) + d$（GPT-2 XL 下 $P = 1{,}635{,}537{,}600$）。</li>
+<li><strong>参数</strong>：$4 P$；<strong>梯度</strong>：$4 P$；<strong>AdamW 状态（$m, v$）</strong>：$8 P$ $\implies$ 静态显存 $b = 16 P$。</li>
+<li><strong>激活显存（按题目指定节点逐项统计，每样本元素数）</strong>：
+<ul>
+<li>单层 Block：2 次 RMSNorm（$2 S d$）+ $QKV$ 投影（$3 S d$）+ $QK^\top$ 与 Softmax（$2 h S^2$）+ 值加权和（$S d$）+ $W_O$ 输出（$S d$）+ SwiGLU（$W_1, W_3, \text{SiLU}, \odot$ 各 $S d_{\text{ff}}$，加上 $W_2$ 输出 $S d$，共 $4 S d_{\text{ff}} + S d$）$= \left(8 + \frac{32}{3}\right) S d + 2 h S^2 = \frac{56}{3} S d + 2 h S^2$。</li>
+<li>尾部节点：Final RMSNorm（$S d$）+ 输出 logits（$S V$）+ Cross-Entropy（若缓存概率分布为 $S V$，若仅存逐 Token 损失为 $S$）。</li>
+<li>总激活字节数：$4 B \cdot \left[L\left(\frac{56}{3} S d + 2 h S^2\right) + S d + 2 S V\right]$（不重复计 CE 概率则为 $+ S V + S$）。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>GPT-2 XL 实例化与 80 GB 最大 Batch Size</strong>：
+<ul>
+<li>静态显存：$b = 16 P = \mathbf{26.17\text{ GB}}$（$24.37\text{ GiB}$）。</li>
+<li>单样本激活：$a = \mathbf{16.36\text{ GB}}$（$15.23\text{ GiB}$；若 CE 仅计标量/逐词损失则为 $16.15\text{ GB}$）。</li>
+<li>峰值公式：$\text{Peak}(B) = 16.36 B + 26.17\text{ GB} \le 80\text{ GB} \implies B_{\max} = \left\lfloor \frac{53.83}{16.36} \right\rfloor = \mathbf{3}$（按 80 GiB 计算结果同为 <strong>$B_{\max} = 3$</strong>）。</li>
+</ul>
+</li>
+<li><strong>单步 AdamW 更新 FLOPs</strong>：
+每个参数逐元素执行：权重衰减（2）、一阶矩更新（3）、二阶矩更新（4：含平方）、开方加 $\varepsilon$ 与步长除法更新（5），合计约 <strong>$14 P$ FLOPs</strong>（对 1.64B 参数仅 $\approx 2.3 \times 10^{10}$ FLOPs，不足单个序列前向算力的 $0.7\%$）。</li>
+<li><strong>单卡 H100 TF32 训练 400K 步（$B = 1024$）耗时</strong>：
+<ul>
+<li>按反向 $= 2\times$ 前向估算，单步算力 $= 1024 \times 3 \times 3.517 \times 10^{12} \approx 1.080 \times 10^{16}$ FLOPs；400K 步总算力 $\approx 4.321 \times 10^{21}$ FLOPs。</li>
+<li>H100 TF32（实质为 “bfloat19”）峰值 $495\text{ TFLOP/s}$，50% MFU 下有效吞吐 $= 247.5\text{ TFLOP/s}$。</li>
+<li>总训练时长 $= \frac{4.321 \times 10^{21}}{247.5 \times 10^{12} \times 3600} \approx \mathbf{4{,}850\text{ 小时}}$（约 <strong>202 天</strong>；若用 $d_{\text{ff}} = \frac{8}{3}d$ 精确值则为 $4{,}836\text{ 小时}$）。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<hr>
+<h2 id="6-实验体系架构消融机理与-45-分钟单卡-b200-排行榜实战">6. 实验体系、架构消融机理与 45 分钟单卡 B200 排行榜实战</h2>
+<h3 id="61-tinystories-基线配置调试纪律与低资源方案">6.1 TinyStories 基线配置、调试纪律与低资源方案</h3>
+<p>首先需搭建完善的实验记录系统（<code>Problem experiment_log</code>，3 分），同步追踪训练/验证 Loss 随<strong>梯度步数</strong>与<strong>挂钟时间</strong>的演化曲线。TinyStories 标准基线配置如下：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">超参数</th>
+<th style="text-align:center">官方基线值</th>
+<th style="text-align:left">设计依据与调参说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>vocab_size</code></td>
+<td style="text-align:center"><code>10,000</code></td>
+<td style="text-align:left">与 TinyStories BPE 一致；可探索不同词表大小对困惑度影响</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>context_length</code></td>
+<td style="text-align:center"><code>256</code></td>
+<td style="text-align:left">儿童故事短上下文已足够；OpenWebText 建议拉长并观察步时/PPL 权衡</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>d_model</code> / <code>d_ff</code></td>
+<td style="text-align:center"><code>512</code> / <code>1,344</code></td>
+<td style="text-align:left">$1344 \approx \frac{8}{3}\times 512$ 且为 64 倍数，契合 Tensor Core</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>num_layers</code> / <code>num_heads</code></td>
+<td style="text-align:center"><code>4</code> / <code>16</code></td>
+<td style="text-align:left">非嵌入参数约 17.6M（含输入嵌入总计约 22.7M）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>rope_theta</code> ($\Theta$)</td>
+<td style="text-align:center"><code>10,000</code></td>
+<td style="text-align:left">经典基频参数</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>总处理 Token 数</strong></td>
+<td style="text-align:center"><strong><code>327,680,000</code></strong></td>
+<td style="text-align:left">满足 $B \times \text{steps} \times S \approx 3.28 \times 10^8$；单卡 B200 正常耗时 <strong>20–30 分钟</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>需自行搜索的超参</strong></td>
+<td style="text-align:center">LR, Warmup, $(\beta_1,\beta_2,\varepsilon), \lambda$</td>
+<td style="text-align:left">目标 TinyStories 验证集 Loss <strong>$\le 1.45$</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>模型架构调试三板斧（§7.2.3）</strong>：</p>
+<ol>
+<li>熟练使用 IDE 调试器（VSCode / Zed / <code>ipdb</code>），而非满屏 <code>print</code>；</li>
+<li><strong>单批过拟合测试（Overfit Single Minibatch）</strong>：任何新实现第一时间锁定 1 个 batch 反复迭代，若代码正确，训练 Loss 应迅速降至接近 <code>0</code>；</li>
+<li>在关键层设断点校验中间张量形状，并实时监控激活、权重与梯度的范数防爆炸/消失。</li>
+</ol>
+<div class="intuition-box">
+<div class="box-label">低资源设备（Apple Silicon MPS / CPU）专用指南与致命 Bug 警告</div>
+<ul>
+<li><strong>下采样规模</strong>：可将总 Token 数降至 <strong>40,000,000</strong>，目标验证 Loss 放宽至 <strong>$\le 2.00$</strong>。官方在 M4 Max（36 GB RAM）上采用 $32 \times 5000 \times 256 = 40{,}960{,}000$ tokens，MPS 耗时 <strong>36 分钟</strong>（CPU 1 小时 22 分钟），第 5000 步达验证 Loss <strong>1.80</strong>。将余弦退火终点 $T_c$ 精确对齐总步数 $N$。</li>
+<li><strong>严禁在 MPS 上开启 TF32</strong>：在 PyTorch 2.9.0 中，对 <code>mps</code> 调用 <code>torch.set_float32_matmul_precision('high')</code> 会触发 Metal 后端静默损坏的 TF32 内核，导致训练突发不稳定或 NaN！仅在 <code>cuda</code> 设备启用 <code>'high'</code>。</li>
+<li><strong>JIT 编译配置</strong>：CPU 可直接 <code>torch.compile(model)</code>；MPS（PyTorch 2.9.0 尚不支持 Inductor）应改用 <code>torch.compile(model, backend=&quot;aot_eager&quot;)</code> 加速反向传播。</li>
+</ul>
+</div>
+<p><strong>三大核心超参实验</strong>：</p>
+<ul>
+<li><strong>学习率扫描与“稳定边缘”现象（<code>Problem learning_rate</code>，2 B200 hrs，3 分）</strong>：(a) 系统扫描 LR 达成 TinyStories 验证 Loss $\le 1.45$；(b) 刻意包含至少一次发散实验，检验“最优学习率往往紧贴发散阈值（Edge of Stability）”的收敛动力学。</li>
+<li><strong>Batch Size 扫描（<code>Problem batch_size_experiment</code>，1 B200 hr，1 分）</strong>：从 <code>1</code> 一路扫描至显存上限（含 <code>64</code>、<code>128</code> 等典型值），必要时重调学习率。小 Batch 虽每步噪声大、GPU 利用率低，但同等 Token 预算下参数更新步数多；超过临界 Batch Size 后继续放大将出现每步收益递减。</li>
+<li><strong>文本生成评测（<code>Problem generate</code>，1 分）</strong>：用自研解码器生成至少 256 Tokens（或直至 <code>&lt;|endoftext|&gt;</code>），调优温度 $\tau$ 与 Top-$p$ 并分析影响流畅度的关键因素（如对比官方示例：3.28 亿 Token 训出的 Lily 故事叙事连贯，而 4000 万 Token 训出的 Sue 故事后半段出现人称错乱与语法断裂）。</li>
+</ul>
+<h3 id="62-四大架构消融实验与底层动力学解析73">6.2 四大架构消融实验与底层动力学解析（§7.3）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">消融实验（各 0.5 B200 hrs，1 分）</th>
+<th style="text-align:left">修改方式与公式对比</th>
+<th style="text-align:left">预期实验现象</th>
+<th style="text-align:left">底层数学与训练动力学机理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>1. 移除 RMSNorm</strong>（<code>layer_norm_ablation</code>）</td>
+<td style="text-align:left">删除全部 Transformer Block 与末尾 RMSNorm</td>
+<td style="text-align:left">原最优 LR 下迅速发散（NaN）；大幅降低 LR 勉强稳定但 Loss 明显恶化</td>
+<td style="text-align:left">残差流范数随深度呈指数膨胀（$\|x_l\|^2 \propto (1+c)^l$），导致 QKV 点积与 logits 剧烈震荡、浅深层梯度尺度严重失衡</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2. Post-Norm vs Pre-Norm</strong>（<code>pre_norm_ablation</code>）</td>
+<td style="text-align:left">公式 (25–26) Pre-Norm 改为公式 (27–28)：$z = \text{RMSNorm}(x + \text{MHA}(x))$，$y = \text{RMSNorm}(z + \text{FFN}(z))$</td>
+<td style="text-align:left">同等 Warmup 与 LR 下早期训练更不稳定或收敛慢于 Pre-Norm</td>
+<td style="text-align:left">Pre-Norm 保持恒等残差直通（Jacobian 特征值紧邻 1）；Post-Norm 每次残差加和后都被归一化缩放，削弱深层直达浅层的梯度通路</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>3. NoPE vs RoPE</strong>（<code>no_pos_emb</code>）</td>
+<td style="text-align:left">完全移除 RoPE 位置编码</td>
+<td style="text-align:left">仍可训练并收敛（因因果下三角掩码隐式编码了绝对/相对位置信息，Tsai et al., 2019；Kazemnejad et al., 2023），但验证 Loss 显著劣于 RoPE</td>
+<td style="text-align:left">RoPE 通过正交旋转直接将精确相对位移 $(j-i)$ 注入打分矩阵；NoPE 被迫消耗宝贵的注意力头容量去隐式重构位置计数器</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>4. SwiGLU vs SiLU</strong>（<code>swiglu_ablation</code>）</td>
+<td style="text-align:left">改为公式 (29) $\text{FFN}_{\text{SiLU}}(x) = W_2\,\text{SiLU}(W_1 x)$，且设 $d_{\text{ff}} = 4 d_{\text{model}}$ 匹配参数量</td>
+<td style="text-align:left">同参数量下 SwiGLU 稳定优于无门控 SiLU</td>
+<td style="text-align:left">门控乘积 $\text{SiLU}(W_1 x) \odot W_3 x$ 引入了特征通道间的<strong>二阶双线性交互（Bilinear Gating）</strong>，等价于动态特征路由，表达效率更高</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="63-openwebtext-迁移与-45-分钟单卡-b200-排行榜实战">6.3 OpenWebText 迁移与 45 分钟单卡 B200 排行榜实战</h3>
+<ul>
+<li><strong>OpenWebText 基线实验（<code>Problem main_experiment</code>，2 B200 hrs，2 分）</strong>：保持与 TinyStories 相同的 17M 架构和迭代预算在 OpenWebText 上训练。结果呈现<strong>验证 Loss 显著更高、生成文本连贯性明显下降</strong>。根因有三：(1) 真实网页语料（新闻、体育分析、技术论坛）的<strong>信息熵与分布多样性</strong>远超受控词汇的儿童故事；(2) <strong>词表从 10K 增至 32K</strong>，单 Token 预测概率分布摊薄，自然抬高逐 Token 交叉熵基线；(3) 17M 参数容量在开放域知识建模上处于严重欠拟合状态。</li>
+<li><strong>45 分钟单卡 B200 排行榜（<code>Problem leaderboard</code>，10 B200 hrs 探索预算，6 分）</strong>：
+<ul>
+<li><strong>硬性规则</strong>：单卡 B200 挂钟时间 <strong>$\le 45\text{ 分钟}$（0.75 B200-hrs）</strong>（建议在 SLURM / Modal 脚本中强制超时保护）；仅允许使用官方提供的 OpenWebText 训练集；验证 Loss 需优于朴素基线 <strong><code>5.0</code></strong>，提交 PR 至 <code>assignment1-basics-leaderboard</code>。</li>
+<li><strong>核心优化公式</strong>：在固定挂钟时间 $T = 2700\text{ s}$ 下，最终 Loss 同时受限于<strong>硬件有效吞吐（MFU）</strong>与<strong>单位 FLOP 收敛效率</strong>：
+\[\text{有效总算力} = \text{B200 峰值} \times \text{MFU} \times 2700\text{ s}\]</li>
+<li><strong>系统与架构高杠杆组合拳（参考 Llama 3、Qwen 2.5 与 <code>modded-nanogpt</code>）</strong>：
+<ol>
+<li><strong>算子融合编译</strong>：开启 <code>torch.compile(model, fullgraph=True)</code>，消除手写 <code>RMSNorm</code>、<code>RoPE</code>、<code>SwiGLU</code>、<code>CrossEntropy</code> 引发的数十次 HBM 往返（Memory-bound），MFU 可提升 $1.5\times\text{–}2.5\times$。</li>
+<li><strong>BF16 混合精度与 FlashAttention</strong>：启用 <code>torch.autocast(&quot;cuda&quot;, dtype=torch.bfloat16)</code> 跑满 B200 BF16 Tensor Core（~2,250 TFLOPS），同时保持 <code>RMSNorm</code>、Softmax 与主权重/动量为 FP32。<strong>排行榜阶段规则放开</strong>，可将自研注意力替换为 <code>F.scaled_dot_product_attention</code> / FlashAttention，消除 $O(S^2)$ 显存读写瓶颈并放宽 <code>context_length</code>（如 <code>512</code> / <code>1024</code>）。</li>
+<li><strong>Muon + AdamW 混合优化器</strong>：对隐藏层二维权重矩阵（$QKV, O, W_{1,2,3}$）应用 Muon（通过牛顿-舒尔茨迭代正交化动量矩阵），Embedding、LM Head 与 1D 增益保留 AdamW，在固定时间预算下大幅提速收敛（详见 <a href="../lec03-architectures/">Lecture 3 Transformer 现代架构</a>）。</li>
+<li><strong>WSD 调度与架构微调</strong>：时间截断场景下，<strong>Warmup-Stable-Decay（WSD）</strong> 在最后 15%–20% 时间内线性或平方根退火比固定步数余弦更易对齐 45 分钟终点；配合 <strong>Weight Tying</strong>（切记缩小 Embedding 初始化标准差）、<strong>QK-Norm</strong>（防高学习率下注意力熵坍塌）与 <strong>Logit Soft-Capping</strong>。</li>
+<li><strong>缩放泛化警示</strong>：45 分钟小规模冲榜的局部技巧未必全部迁移至百亿/千亿参数预训练——跨尺度预测方法将在 <a href="../lec09-scaling-laws-isoflop/">Lecture 9 Scaling Laws 与 IsoFLOP</a> 与 <a href="../lec11-scaling-laws-mup/">Lecture 11 μP 迁移与缩放工程</a> 深入展开。</li>
+</ol>
+</li>
+</ul>
+</li>
+</ul>
+<details class="problem-details"><summary>工程排错清单：三大隐蔽训练 Bug 复盘</summary><div class="details-body"><ol>
+<li><strong>吞吐远低于预期（TinyStories 17M 在 B200 超过 30 分钟）</strong>：开启 <code>torch.cuda.synchronize()</code> 测量真实 <code>ms/step</code> 与 <code>tokens/s</code>。90% 瓶颈来自三处：未用 <code>np.memmap</code> 向量化采样导致 CPU 卡死；过于频繁地运行全量验证集或落盘大 Checkpoint 阻塞 I/O；未启用 <code>bfloat16</code> 与 <code>torch.compile</code>。</li>
+<li><strong>AdamW 误用 <code>lr_t</code> 执行权重衰减</strong>：Algorithm 1 第 5 步为 $\theta \leftarrow \theta - \alpha \lambda \theta$，系数是原始学习率 $\alpha$，绝不是第 4 步偏差修正后的 $\alpha_t$；且绝不能把 $\lambda \theta$ 混入梯度 <code>g</code>。</li>
+<li><strong>梯度裁剪遗漏冻结层或逐张量独立裁剪</strong>：<code>test_gradient_clipping</code> 会将部分参数设为 <code>requires_grad_(False)</code>（此时 <code>p.grad is None</code>）。必须先过滤有效梯度并汇总计算<strong>全局 $\ell_2$ 范数</strong>，超阈值时再用同一缩放因子就地乘回全部梯度。</li>
+</ol>
+</div></details>
+<div class="takeaway">
+<p><strong>本作业系统栈总结</strong>：完成 Assignment 1 意味着你已打通现代 LLM 的完整单机闭环——从 UTF-8 字节流压缩、Pre-Norm / RoPE / SwiGLU 张量契约、FP32 数值稳定原语，到 $2mnp$ 算力账本与 $16P + aB$ 显存边界分析。下一步在 <a href="../asst2-systems/">Assignment 2：GPU 剖析、Triton FlashAttention-2 与分布式训练</a> 中，我们将直接针对本作业暴露出的 $O(S^2)$ 注意力 HBM I/O 墙与单卡 $16P$ 静态显存墙，手写融合 Triton 核函数并构建 DDP / ZeRO-1 多卡引擎。</p>
+</div>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -373,7 +880,7 @@ total_norm = torch.sqrt(<span class="hljs-built_in">sum</span>((g.detach().<span
         <a class="pager-card next" href="../asst2-systems/"><span class="pager-dir">下一章 (Asst 2) →</span><span class="pager-title">A2 FlashAttention-2 与 DDP/ZeRO</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-系统全局定位与模块依赖拓扑">1. 系统全局定位与模块依赖拓扑</a></li><li class="toc-h2"><a href="#2-byte-level-bpe-核心工程优化从数小时到-30-秒">2. Byte-level BPE 核心工程优化：从数小时到 30 秒</a></li><li class="toc-h3"><a href="#21-复杂度分析朴素-om-cdot-p-vs-增量倒排索引-最大堆">2.1 复杂度分析：朴素 $O(M \cdot P)$ vs. 增量倒排索引 + 最大堆</a></li><li class="toc-h3"><a href="#22-预分词并行化与跨进程序列化">2.2 预分词并行化与跨进程序列化</a></li><li class="toc-h3"><a href="#23-tokenizer-编码性能与-lt-1-mb-流式内存约束">2.3 Tokenizer 编码性能与 &amp;lt; 1 MB 流式内存约束</a></li><li class="toc-h2"><a href="#3-transformer-核心数值细节与架构陷阱">3. Transformer 核心数值细节与架构陷阱</a></li><li class="toc-h3"><a href="#31-参数初始化方差设计为什么-embedding-是-sigma1-而-linear-是-sqrt2dtextindtextout">3.1 参数初始化方差设计（为什么 Embedding 是 $\sigma=1$ 而 Linear 是 $\sqrt{2/(d_{\text{in}}+d_{\text{out}})}$）</a></li><li class="toc-h3"><a href="#32-rmsnorm-精度坍塌与-float32-强制提升">3.2 RMSNorm 精度坍塌与 float32 强制提升</a></li><li class="toc-h3"><a href="#33-rope-相邻偶对旋转-vs-huggingface-分半旋转">3.3 RoPE 相邻偶对旋转 vs. HuggingFace 分半旋转</a></li><li class="toc-h3"><a href="#34-布尔掩码语义logsumexp-稳定性与内存映射流式-io">3.4 布尔掩码语义、LogSumExp 稳定性与内存映射流式 I/O</a></li><li class="toc-h2"><a href="#4-资源核算全解与交互账本">4. 资源核算全解与交互账本</a></li><li class="toc-h2"><a href="#5-架构消融机理与单卡-b20045-分钟排行榜冲榜攻略">5. 架构消融机理与单卡 B200（45 分钟）排行榜冲榜攻略</a></li><li class="toc-h3"><a href="#51-四大消融实验背后的训练动力学解析">5.1 四大消融实验背后的训练动力学解析</a></li><li class="toc-h3"><a href="#52-45-分钟单卡-b200-排行榜实战架构与系统调优">5.2 45 分钟单卡 B200 排行榜实战架构与系统调优</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-任务全景代码契约与工程约束">1. 任务全景、代码契约与工程约束</a></li><li class="toc-h3"><a href="#11-四大编码模块与五大实验链路">1.1 四大编码模块与五大实验链路</a></li><li class="toc-h2"><a href="#2-byte-level-bpe-分词器编码基础增量训练与流式编解码">2. Byte-Level BPE 分词器：编码基础、增量训练与流式编解码</a></li><li class="toc-h3"><a href="#21-unicode-标准与-utf-8-字节表示">2.1 Unicode 标准与 UTF-8 字节表示</a></li><li class="toc-h3"><a href="#22-子词权衡与-bpe-训练三阶段">2.2 子词权衡与 BPE 训练三阶段</a></li><li class="toc-h3"><a href="#23-工业级-bpe-训练优化从数小时降维到分钟级">2.3 工业级 BPE 训练优化：从数小时降维到分钟级</a></li><li class="toc-h3"><a href="#24-bpe-编码解码流式内存控制与分词实验">2.4 BPE 编码、解码、流式内存控制与分词实验</a></li><li class="toc-h2"><a href="#3-transformer-语言模型架构张量契约数学推导与模块实现">3. Transformer 语言模型架构：张量契约、数学推导与模块实现</a></li><li class="toc-h3"><a href="#31-端到端数据流与-pre-norm-架构">3.1 端到端数据流与 Pre-Norm 架构</a></li><li class="toc-h3"><a href="#32-批处理维度einsum-记法与内存行主序约定">3.2 批处理维度、Einsum 记法与内存行主序约定</a></li><li class="toc-h3"><a href="#33-参数初始化方差推导与基础模块linear-embedding">3.3 参数初始化方差推导与基础模块（Linear / Embedding）</a></li><li class="toc-h3"><a href="#34-rmsnorm数值公式与低精度上溢防护">3.4 RMSNorm：数值公式与低精度上溢防护</a></li><li class="toc-h3"><a href="#35-swiglu-前馈网络门控机制与硬件维度对齐">3.5 SwiGLU 前馈网络：门控机制与硬件维度对齐</a></li><li class="toc-h3"><a href="#36-rope-旋转位置编码相对位置正交性推导与配对约定">3.6 RoPE 旋转位置编码：相对位置正交性推导与配对约定</a></li><li class="toc-h3"><a href="#37-softmax缩放点积注意力sdpa与因果多头自注意力">3.7 Softmax、缩放点积注意力（SDPA）与因果多头自注意力</a></li><li class="toc-h3"><a href="#38-完整组装与测试契约速查表">3.8 完整组装与测试契约速查表</a></li><li class="toc-h2"><a href="#4-损失函数优化器动力学与训练基础设施">4. 损失函数、优化器动力学与训练基础设施</a></li><li class="toc-h3"><a href="#41-cross-entropy-loss-与-perplexity含-logsumexp-梯度推导">4.1 Cross-Entropy Loss 与 Perplexity（含 LogSumExp 梯度推导）</a></li><li class="toc-h3"><a href="#42-pytorch-optimizer-接口与-sgd-学习率动力学">4.2 PyTorch Optimizer 接口与 SGD 学习率动力学</a></li><li class="toc-h3"><a href="#43-adamw-优化器算法偏差修正与解耦权重衰减推导">4.3 AdamW 优化器：算法、偏差修正与解耦权重衰减推导</a></li><li class="toc-h3"><a href="#44-余弦退火调度与全局梯度裁剪">4.4 余弦退火调度与全局梯度裁剪</a></li><li class="toc-h3"><a href="#45-训练闭环memmap-数据加载checkpointing-与文本解码">4.5 训练闭环：Memmap 数据加载、Checkpointing 与文本解码</a></li><li class="toc-h2"><a href="#5-transformer-与-adamw-资源核算全解flops显存与训练时长">5. Transformer 与 AdamW 资源核算全解（FLOPs、显存与训练时长）</a></li><li class="toc-h3"><a href="#51-交互式训练资源账本">5.1 交互式训练资源账本</a></li><li class="toc-h3"><a href="#52-多尺度与长上下文-flops-结构迁移transformeraccounting5-分">5.2 多尺度与长上下文 FLOPs 结构迁移（transformer_accounting，5 分）</a></li><li class="toc-h2"><a href="#6-实验体系架构消融机理与-45-分钟单卡-b200-排行榜实战">6. 实验体系、架构消融机理与 45 分钟单卡 B200 排行榜实战</a></li><li class="toc-h3"><a href="#61-tinystories-基线配置调试纪律与低资源方案">6.1 TinyStories 基线配置、调试纪律与低资源方案</a></li><li class="toc-h3"><a href="#62-四大架构消融实验与底层动力学解析73">6.2 四大架构消融实验与底层动力学解析（§7.3）</a></li><li class="toc-h3"><a href="#63-openwebtext-迁移与-45-分钟单卡-b200-排行榜实战">6.3 OpenWebText 迁移与 45 分钟单卡 B200 排行榜实战</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

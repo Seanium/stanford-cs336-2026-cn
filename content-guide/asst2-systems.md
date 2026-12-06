@@ -1,412 +1,891 @@
-本精学指南面向 **Stanford CS336 Assignment 2: Systems & Parallelism** 的核心工程难点与数学推导，将 Lecture 05（GPU 微架构与 Roofline）、Lecture 06（Nsight 剖析与 Triton 核函数）、Lecture 07（集合通信与 DDP/ZeRO）以及 Lecture 08（FSDP/TP/2D 缩放）串联为一套自洽的系统工程方法论。
+本指南围绕 **Stanford CS336 Assignment 2: Systems and Parallelism**（Spring 2026, v26.1.3）展开，系统整合单卡性能剖析、激活重计算、Triton FlashAttention-2 核函数、分布式数据并行（DDP）、优化器状态切分（ZeRO-1）、完全分片数据并行（FSDP）、多维并行通信数学建模以及双卡 B200 8B 榜单优化，直接衔接 [Lecture 5](../lec05-gpus-tpus/)、[Lecture 6](../lec06-kernels-triton/)、[Lecture 7](../lec07-parallelism-collectives/) 与 [Lecture 8](../lec08-parallelism-3d/) 的硬件与分布式理论。
 
 ---
 
-## 1. 系统全栈定位与瓶颈演进地图
+## 1. 全栈架构、代码结构与六大瓶颈演进
 
-Assignment 2 的六个编码与理论模块并非孤立习题，而是针对大语言模型训练过程中依次暴露出的**五大硬件瓶颈**逐层击破：
+Assignment 2 要求在 [Assignment 1](../asst1-basics/) 的 `cs336_basics` 模型基础上，从零构建 `cs336_systems` 并依次打通六个系统级模块。每个模块对应大模型训练中的一堵核心硬件墙：
 
-| 训练阶段瓶颈 | 核心硬件受限原因 | 对应 Assignment 2 模块 | 关键优化杠杆 |
-| :--- | :--- | :--- | :--- |
-| **1. 测量失真与算子盲区** | CUDA 核函数异步发射导致 CPU 计时失效；非 GEMM 算子访存占比被掩盖 | `benchmarking` + `nsys` + `memory_viz` | `torch.cuda.synchronize()`、`nvtx.range` 隔离、Tensor Core BF16 `autocast` |
-| **2. 激活残差显存爆炸** | Autograd 默认保留前向全部中间激活，$O(L \cdot B \cdot S \cdot d)$ 撑爆单卡 HBM | `RMSNorm` 融合 + `Activation Checkpointing` | `torch.compile` 消去细粒度残差；`checkpoint` 分段或递归重计算 |
-| **3. 注意力 $\Theta(N^2)$ HBM I/O 墙** | $S, P \in \mathbb{R}^{N \times N}$ 频繁往返 HBM，长序列直接 OOM | **Triton FlashAttention-2**（前向 + 重计算反向） | 片上 SRAM 分块 + Online Softmax + 仅存线性 $L \in \mathbb{R}^{N}$ |
-| **4. 多卡梯度通信暴露延迟** | 逐参数同步启动开销大，且通信串行堆积在反向传播之后 | **Flat / Overlapped / Bucketed DDP** | `_flatten_dense_tensors`、反向 Hook 异步 `all_reduce`、分桶流水线重叠 |
-| **5. 权重与优化器冗余副本** | DDP 每卡重复持有 $16\Psi$ 字节静态状态（FP32 权重+梯度+AdamW $m,v$） | **ZeRO-1 分片优化器** + **FSDP** + **2D 并行** | 按 Rank 切分状态/权重；前瞻 2 层 `all_gather` + `reduce_scatter`；TP+FSDP 配比 |
+| 模块序号 | 核心任务 | 对应硬件瓶颈 | 核心技术杠杆 | 官方验证入口 |
+| :--- | :--- | :--- | :--- | :--- |
+| **1** | 性能与显存剖析框架 | CUDA 异步执行失真、非 GEMM 访存占比隐蔽 | `torch.cuda.synchronize()`、`nsys` + NVTX、BF16 `autocast`、`memory_viz` | `benchmark.py` + `nsys` 报告 |
+| **2** | 激活检查点（Checkpointing） | Autograd 残差显存 $O(N \cdot B \cdot S \cdot d)$ 撑爆单卡 HBM | `torch.compile` 算子融合、`checkpoint` 分段/递归重计算 | `saved_tensors_hooks` + 峰值显存剖析 |
+| **3** | FlashAttention-2 Triton 核 | 原生注意力 $S, P \in \mathbb{R}^{N \times N}$ 引发 $\Theta(N^2)$ HBM 读写与 OOM | 片上 SRAM 分块、Online Softmax、仅存线性 $L \in \mathbb{R}^N$、$D$ 向量解耦反向 | `pytest -k test_flash` |
+| **4** | 分布式数据并行（DDP） | 逐参数同步发射开销 $P\alpha$ 与通信串行暴露 | `_flatten_dense_tensors`、`post_accumulate_grad_hook` 异步重叠与分桶 | `pytest tests/test_ddp.py` |
+| **5** | 优化器状态切分（ZeRO-1） | 每卡冗余持有 $2\times$ 权重大小的 AdamW 一/二阶动量 | `OptimizerStateSharding` 跨 Rank 分片 + 参数步后同步 | `pytest tests/test_sharded_optimizer.py` |
+| **6** | 完全分片数据并行（FSDP）与 2D 缩放 | 模型权重在数据并行轴上全量冗余、单轴通信受限 | 2 层前瞻 `All-Gather` + 反向 `Reduce-Scatter` + FP32 主权重 / 低精度通信 + FSDP/TP 2D 配比 | `pytest tests/test_fsdp.py` + 8B B200 榜单 |
+
+### 代码仓库布局与提交规范
+
+官方仓库为 `github.com/stanford-cs336/assignment2-systems`，目录职责明确：
+
+- `cs336-basics/`：官方提供的 Assignment 1 参考实现（含 `cs336_basics/model.py`），根目录 `pyproject.toml` 默认指向该路径；若使用自己的 A1 实现，修改根目录 `pyproject.toml` 的依赖路径即可。通过 `uv run python` 后执行 `import cs336_basics.model` 验证加载。
+- `cs336_systems/`：初始为空模块，所有系统优化代码均在此目录下从零实现。
+- `tests/*.py` 与 `tests/adapters.py`：官方单元测试通过 `adapters.py` 钩子调用你的实现；提交前需确保完整通过原始测试套件。
+- **提交产物**：Gradescope 提交 `writeup.pdf`（所有书面分析、表格与 Nsight/`memory_viz` 截图，建议用 `pandas.DataFrame.to_latex()` 或 `to_typst()` 自动生成表格）与 `code.zip`（运行 `test_and_make_submission.sh` 打包）。
+
+### 基准测试标准模型规格（Table 1）
+
+除第 9 节 8B 榜单外，全文基准与剖析默认采用 `vocab_size = 10,000`、`batch_size = 4`，默认上下文长度 `context_length = 512`（另有说明除外）：
+
+| 模型规格 | `d_model` | `d_ff` | `num_layers` | `num_heads` | `d_head` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **small** | 768 | 3072 | 12 | 12 | 64 |
+| **medium** | 1024 | 4096 | 24 | 16 | 64 |
+| **large** | 1280 | 5120 | 36 | 20 | 64 |
+| **xl** | 2560 | 10240 | 32 | 32 | 80 |
+| **10B** | 4608 | 12288 | 50 | 36 | 128 |
 
 ---
 
-## 2. 性能剖析、混合精度与激活重计算工程实战
+## 2. GPU 性能剖析、混合精度与显存诊断
 
-### 2.1 CUDA 异步流与 Nsight 剖析陷阱
+在动手重写算子前，必须建立精确的**时间**与**显存**观测基线，避免优化占比不足 1% 的冷路径。
 
-在 PyTorch 中调用任何 GPU 算子时，CPU 仅负责通过 CUDA Driver API（`cuLaunchKernel`）将核函数描述符推入当前设备的默认 CUDA Stream，随即返回继续执行下一行 Python 代码：
+### 2.1 CUDA 异步发射与端到端基准测试（`benchmarking_script`）
+
+PyTorch 的所有 CUDA 调用本质上是**异步入队（Asynchronous Launch）**：CPU 仅通过 CUDA Driver API（`cuLaunchKernel`）将核函数参数推入设备的 CUDA Stream 队列，随即立即返回执行下一行 Python，不等待 GPU 完成计算。
 
 ```text
-CPU 线程 (Host) : [PyTorch matmul] -> [PyTorch softmax] -> [timeit 读表!] -> (随后才 synchronize)
-                         \                   \
-CUDA Stream (GPU): .......[======= GEMM =======][== Softmax ==]
-                                                                ^-- 真实 GPU 完成时刻
+CPU 线程 (Host)  : [torch.matmul] -> [softmax] -> [timeit 读表!]        [synchronize 阻塞等待]
+                        \                \                                       ▲
+CUDA Stream (GPU): ......[======= GEMM =======][=== Softmax ===]─────────────────┘
+                                                                ▲ 真实 GPU 完成时刻
 ```
 
-因此，**任何未包裹 `torch.cuda.synchronize()` 的计时测得的只是 CPU 发射延迟（通常数微秒）**。同样在多卡通信基准测试中，即便传入 `async_op=False`，`dist.all_reduce` 在返回时也仅保证 NCCL Kernel 已入队 GPU 流，仍必须在测量尾部显式执行 `torch.cuda.synchronize()`。
+<div class="takeaway">
 
-此外，基准测试前必须完成 **5 步以上 Warm-up**：第 1 步往往触发 CUDA 上下文初始化、PyTorch CUDACachingAllocator 首次 `cudaMalloc` 显存池扩充、cuBLAS `cublasLtMatmul` 算法启发式搜索，以及 `torch.compile`/Triton 的 JIT 编译。仅预热 1–2 步仍可能因动态形状重编译或缓存池继续分裂而呈现较高方差。
+**基准测试四条硬纪律**
 
-### 2.2 混合精度硬件原语与 LayerNorm/RMSNorm 精度退化
+1. **高精度计时器**：使用 `timeit.default_timer()`（单调高分辨率时钟），不要使用易受系统时钟校准跳变影响的 `time.time()`。
+2. **显式同步**：每次计时的起点与每一步尾部必须调用 `torch.cuda.synchronize()`，强制 CPU 等待当前设备 CUDA Stream 中所有已排队核函数执行完毕。
+3. **充分预热（Warm-up $\ge 5$ 步）**：第 1 步会触发 CUDA 上下文初始化、`CUDACachingAllocator` 首次向驱动申请 `cudaMalloc` 显存池、cuBLAS/cuDNN 算法启发式搜索以及 Triton/`torch.compile` 的 JIT 编译；即使仅做 1–2 步预热，显存池碎片重排与缓存冷启动仍会引入显著方差，因此标准实验要求 **5 步预热 + 10 步计时**并报告均值与标准差。
+4. **命令行可配置**：基准脚本应通过 CLI 参数灵活切换模型规格、上下文长度、前向/前反向/含优化器步、BF16 混合精度、`torch.compile` 与显存快照开关，方便贯穿全作业复用。
+
+</div>
+
+### 2.2 Nsight Systems（`nsys`）核函数剖析与 NVTX 标记（`nsys_profile`）
+
+Python 内置 `cProfile` 只能观测主机端 CPU 发射时间，无法透视 GPU 核函数执行。NVIDIA Nsight Systems（`nsys`）可同时记录 CPU CUDA API 与 GPU 硬件执行时间线：
+
+```bash
+# 基础采集
+uv run nsys profile -- python benchmark.py
+
+# 全量采集（含 PyTorch 自动微分 NVTX 标签、CUDA/Python 调用栈与 GPU 硬件利用率）
+uv run nsys profile \
+  --trace=cuda,cudnn,cublas,osrt,nvtx \
+  --pytorch=functions-trace,autograd-shapes-nvtx \
+  --cudabacktrace=all \
+  --python-backtrace=cuda \
+  --gpu-metrics-devices=0 \
+  -- python benchmark.py
+```
+
+- **剖析开销控制**：`--cudabacktrace=all` 与 `--python-backtrace=cuda` 会在每次 API 调用时展开堆栈，带来显著开销；在不需要定位调用栈的耗时对比中应移除这两个选项。
+- **NVTX 范围隔离**：使用 `torch.cuda.nvtx` 标记前向、反向、优化器步以及注意力内部子阶段，并配合 `--nvtx-capture` 过滤掉 Warm-up 阶段；可在基准脚本中直接热替换注意力函数以细粒度观测 `QK^T`、`softmax` 与 `PV`：
+
+```python
+import torch.cuda.nvtx as nvtx
+import cs336_basics.model
+
+@nvtx.range("scaled dot product attention")
+def annotated_scaled_dot_product_attention(Q, K, V, mask=None):
+    with nvtx.range("computing attention scores"):
+        scores = ...  # Q @ K^T / sqrt(d_k) + mask
+    with nvtx.range("computing softmax"):
+        probs = ...   # softmax(scores)
+    with nvtx.range("final matmul"):
+        out = ...     # probs @ V
+    return out
+
+cs336_basics.model.scaled_dot_product_attention = annotated_scaled_dot_product_attention
+```
+
+- **与 `torch.compile` 的交互**：编译融合会将多个 Python 算子合并为单一 Triton 核，导致原始 Python/NVTX 层级归因变模糊，需要分段开关 `torch.compile` 与 NVTX 以精准拆解耗时。
+- **观测要点（对应 `nsys_profile` (a)–(e)）**：在 Nsight 桌面端打开 **Stats System View → CUDA GPU Kernel Summary** 并按 NVTX 范围过滤：
+  - 矩阵乘（`cutlass`/`cublasLt` GEMM 核）消耗 99%+ 的 FLOPs，但非 GEMM 的访存受限算子（`softmax`、`RMSNorm`、elementwise `SiLU`/残差加法、张量复制与类型转换）在总时间中占相当高比例；
+  - 对比前向推理与含 AdamW 的完整训练步：反向传播激活梯度与权重梯度 GEMM 翻倍，同时 AdamW 引入大量逐参数访存的 elementwise 核函数，进一步拉低纯 GEMM 占比；
+  - 在注意力内部，`softmax` 的 FLOPs 远小于 `QK^T` 与 `PV` 矩阵乘，但因为其算术强度极低（需多次读写 $\Theta(N^2)$ 矩阵），在长序列下 `softmax` 耗时与 GEMM 耗时之比远高于二者的 FLOPs 之比。
+
+### 2.3 混合精度硬件原理与精度陷阱（`mixed_precision_accumulation` & `benchmarking_mixed_precision`）
+
+现代 GPU 的 Tensor Core 专为低精度矩阵乘设计：以 **NVIDIA B200** 规格书为例，FP32 峰值算力为 **80 TFLOPS**，而 FP16 / BF16 峰值高达 **2500 TFLOPS**（超过 **$31\times$** 算力红利）。
 
 ![BF16 与 FP16 数值格式及动态范围对比](/assets/images/bf16.png)
 
-观察 `Problem (mixed_precision_accumulation)` 的四组累加循环即可理解硬件累加器设计规则：
-- `FP16 + FP16` 循环 1000 次累加 `0.01` 会显著偏离 `10.0`（实际约 `9.953`）：因为 `0.01` 在 FP16 中无法精确表示，且当部分和增至 `8.0` 以上时，FP16 仅 10 位尾数（ULP 增至 $2^{-7} \approx 0.0078$）造成严重的**大数吃小数舍入截断**；
-- `FP32` 累加器直接吸纳 `FP16` 或转为 `FP32` 后累加，由于 23 位尾数的 ULP 远小于 `0.01`，结果精确收敛至接近 `10.0`；
-- 在 `torch.autocast(device_type="cuda", dtype=torch.float16)` 中：
-  - 模型参数本身仍保存在 **FP32**；
-  - `nn.Linear`（`fc1`, `fc2`）自动将输入与权重临时降精度为 **FP16** 调用 Tensor Core，输出为 **FP16**；
-  - `nn.LayerNorm`（`ln`）被自动提升至 **FP32** 执行（因为均值/方差计算涉及 $\sum x_i^2$ 的大范围平方累加与小方差开方倒数，FP16 易发生上溢或精度崩溃），因此 `ln` 输出为 **FP32**；
-  - `fc2` 再次将输入转为 **FP16** 输出 **FP16** Logits；交叉熵等 Loss 函数通常在 **FP32** 下计算，而反向生成的参数 `.grad` 会还原为与权重一致的 **FP32**。
-- 若改用 **BF16**，由于其拥有与 FP32 相同的 8 位指数（不会平方上溢），但尾数更短（仅 7 位），在方差归一化累加与除法中仍容易产生较大舍入误差，因此 `torch.autocast` 依然默认将 LayerNorm/RMSNorm 保留在 **FP32** 中运行。
+| 数据格式 | 总位宽 | 符号位 | 指数位（决定动态范围） | 尾数位（决定相对精度） | 最大可表示正数 | 最小正规正数 | 典型风险 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **FP32** | 32 bit | 1 | 8 bit | 23 bit | $\approx 3.4 \times 10^{38}$ | $\approx 1.2 \times 10^{-38}$ | 算力低、显存与带宽开销大 |
+| **FP16** | 16 bit | 1 | 5 bit | 10 bit | $65{,}504$ | $\approx 6.1 \times 10^{-5}$ | 小梯度下溢归零（需 Loss Scaling）；大激活/平方和上溢变 `NaN` |
+| **BF16** | 16 bit | 1 | 8 bit | 7 bit | $\approx 3.4 \times 10^{38}$ | $\approx 1.2 \times 10^{-38}$ | 与 FP32 同动态范围（无需 Loss Scaling），但有效精度仅约 2–3 位十进制，累加大数吃小数更明显 |
 
-### 2.3 Autograd 残差、算子融合与检查点显存公式
+<div class="intuition-box">
 
-对于 $N$ 个完全相同的 Transformer Block（设每层保存内部残差显存为 $M_{\text{res}}$，层间输入激活检查点显存为 $M_{\text{ckpt}}$，其中 $M_{\text{res}} \gg M_{\text{ckpt}}$）：
-- **无检查点**：同时驻留 $N \cdot M_{\text{res}}$；
-- **单层均匀分段（每 $k$ 个 Block 设一个 `checkpoint`，不嵌套）**：反向任意时刻仅重算并物化**1 段**的内部残差，同时需长期保存 $N / k$ 个检查点输入。总峰值激活显存为：
-  $$M_{\text{peak}}(k) = \frac{N}{k} M_{\text{ckpt}} + k \cdot M_{\text{res}}$$
-  对 $k$ 求导令导数为零得最优分段跨度 $k^* = \sqrt{\frac{N \cdot M_{\text{ckpt}}}{M_{\text{res}}}}$；在本作业 `xl` 配置下，单个块 $M_{\text{res}} = 3651.31\text{ MiB}$，而单个输入 $x \in \mathbb{R}^{4 \times 2048 \times 2560}$（FP32）仅占 $M_{\text{ckpt}} = \frac{4 \times 2048 \times 2560 \times 4}{1024^2} = 80.00\text{ MiB}$！因为 $M_{\text{ckpt}} \ll M_{\text{res}}$，在 $N=32$ 时 $\sqrt{32 \times 80 / 3651.31} \approx 0.84 < 1$，因此**每 1 个 TransformerBlock 设一个检查点（$k=1$）** 即达到非嵌套条件下的单卡峰值显存最优（长期检查点 $31 \times 80\text{ MiB} \approx 2.42\text{ GiB}$ + 局部重算 $3.57\text{ GiB} \approx 6.0\text{ GiB}$，对比未切分 $114\text{ GiB}$ 压缩近 19 倍！）。
-- **允许递归嵌套（二叉树二分重计算）**：每层递归将区间对半切分并仅保存中点激活，最大递归深度 $\lceil \log_2 N \rceil$，峰值激活显存降至 **$O(\log N)$**（长期检查点仅 $\log_2 N$ 个输入 + 1 个最底层块残差），而总前向重计算次数代价升至 $O(N \log N)$。
+**为什么必须用 FP32 累加器？——解析 `mixed_precision_accumulation` 的四组循环**
+
+对 `0.01` 连续累加 1000 次（理论值 `10.0`）：
+
+1. **`FP32 += FP32`**：结果约 `10.0001`（23 位尾数，在 $8 \le s < 16$ 区间内 ULP $= 2^{3-23} = 2^{-20} \approx 9.5 \times 10^{-7} \ll 0.01$）。
+2. **`FP16 += FP16`**：结果严重偏低（约 `9.9531`）。不仅 `0.01` 在 FP16 中被舍入为 `0.0099945`，更关键的是当部分和 $s$ 跨过 `8.0` 后，FP16 仅 10 位尾数导致步长 ULP 膨胀到 $2^{3-10} = 2^{-7} = 0.0078125$；每加一次 `0.01` 都会被强行舍入到 `0.0078125`（一次丢掉超过 20% 的增量！），形成**大数吃小数（Swamping）**。
+3. **`FP32 += FP16`** 与 **`FP32 += FP16.type(FP32)`**：两者结果几乎一致（约 `9.9945`，误差完全来自被加数 `0.01` 在 FP16 下的初始表示误差，而累加过程本身在 FP32 中零截断）。这就是为什么 Tensor Core 硬件内部执行 **FP16/BF16 乘法 $\to$ FP32 累加**，且混合精度训练必须保留 FP32 主权重与 FP32 归约。
+
+</div>
+
+使用 `torch.autocast(device_type="cuda", dtype=dtype)`（关闭时可用 `contextlib.nullcontext()` 统一代码路径）时，PyTorch 会按算子数值敏感度自动分流精度。以 `benchmarking_mixed_precision` 中的 `ToyModel`（权重初始为 FP32，开启 FP16 `autocast`）为例：
+
+| 模型组件 / 张量 | FP16 `autocast` 下的 `dtype` | 底层原因 |
+| :--- | :---: | :--- |
+| 模型参数本身（`fc1.weight` 等） | **FP32** | `autocast` 不原地修改权重，仅在算子前向内部临时降精度读取 |
+| `ToyModel.fc1` 输出（含 `ReLU`） | **FP16** | `nn.Linear` 属于白名单 GEMM 算子，自动降为 FP16 进 Tensor Core |
+| `ToyModel.ln` 输出 | **FP32** | `LayerNorm` 涉及 $\sum x_i^2$ 平方累加、减均值与方差倒数开方，FP16 极易溢出或灾难性抵消，被 `autocast` 强制提升至 FP32 |
+| 模型输出 Logits（`fc2` 输出） | **FP16** | `fc2` 将 FP32 输入重新降为 FP16 执行矩阵乘 |
+| 损失值（Loss，如 Cross-Entropy） | **FP32** | 交叉熵/归约类损失对动态范围与指数求和敏感，保持 FP32 计算 |
+| 参数梯度（`.grad`） | **FP32** | 反向传播结束后累加至与 FP32 主权重匹配的参数 `.grad` 容器中 |
+
+**切换到 BF16 后，LayerNorm 是否仍需 FP32？** 需要。虽然 BF16 拥有 8 位指数，不会像 FP16 那样在计算 $\sum x_i^2$ 时轻易超过 $65{,}504$ 导致上溢，但 BF16 的尾数只有 **7 位**（比 FP16 还短 3 位），在均值与方差的长向量累加、相减与归一化除法中舍入误差更剧烈，因此 `torch.autocast` 在 BF16 下同样强制将 `LayerNorm` / `RMSNorm` 提升至 FP32。随着模型从 `small` 扩展到 `xl` / `10B`，矩阵乘维度增大、算术强度跃升，BF16 混合精度带来的端到端加速比也愈发显著。
+
+### 2.4 PyTorch 显存时间线与残差账本（`memory_profiling`）
+
+利用 PyTorch 显存分配历史记录器可抓取每次 `cudaMalloc`/张量生命周期与完整 Python 调用栈，并拖入 `pytorch.org/memory_viz` 可视化：
+
+```python
+# 1. 先完成 warm-up
+# 2. 开始记录显存分配历史
+torch.cuda.memory._record_memory_history(max_entries=1000000)
+# 3. 执行待剖析的前向或完整训练步
+...
+# 4. 导出快照并停止记录
+torch.cuda.memory._dump_snapshot("memory_snapshot.pickle")
+torch.cuda.memory._record_memory_history(enabled=None)
+```
+
+<div class="formula-card">
+
+**残差流单张激活张量显存精确核算（`memory_profiling` (d)）**
+
+对于 `xl` 模型（`d_model = 2560`, `batch_size = 4`, FP32 占 4 Bytes），残差流激活张量形状为 $(B, S, d_{\text{model}})$，以 MiB（除以 $1024^2 = 1{,}048{,}576$）计：
+
+$$M_{\text{resid}}(S) = \frac{B \times S \times d_{\text{model}} \times 4}{1024^2}\;\text{MiB} = \frac{4 \times S \times 2560 \times 4}{1{,}048{,}576} = \frac{S}{25.6}\;\text{MiB}$$
+
+- 当默认 `context_length = 512`：$M_{\text{resid}}(512) = \frac{4 \times 512 \times 2560 \times 4}{1024^2} = \mathbf{20.00\;\text{MiB}}$；
+- 当 `context_length = 128`：$M_{\text{resid}}(128) = \mathbf{5.00\;\text{MiB}}$；
+- 当 `context_length = 2048`：$M_{\text{resid}}(2048) = \mathbf{80.00\;\text{MiB}}$。
+
+</div>
+
+**`memory_viz` 与 Nsight 显存剖析观察要点**：
+- **时间线形态**：纯前向推理呈阶梯式上升后若未保留计算图则迅速回落（开启 `requires_grad=True` 则阶梯攀升至前向结束）；完整训练步先阶梯上升保存各层激活残差，随后在反向传播中**一边释放前向残差、一边发射参数梯度**（锯齿状下降），最后在 `AdamW.step()` 首次初始化一阶矩 $m$ 与二阶矩 $v$ 时出现明显的永久性台阶抬升。
+- **最大单次分配定位（Detail 滑块调至 10%）**：在 `xl` 模型中，Top 10% 的超大分配通常来自两类：一是模型权重（尤其是 FFN 的 $2560 \times 10240$ 矩阵，单张 FP32 占 $100\text{ MiB}$）与词表 Logits 张量 `[4, S, 10000]`；二是在 `S = 2048` 时，每层 32 个注意力头的分数/概率矩阵 `[4, 32, 2048, 2048]`（单张 FP32 即占 $\frac{4 \times 32 \times 2048^2 \times 4}{1024^2} = \mathbf{2048\;\text{MiB} = 2\;\text{GiB}}$！）。
+- **单层 `TransformerBlock` 梯度体积校验**：在反向传播中，单层释放全部前向残差（如 `S = 2048` 时约 $3.6\text{ GiB}$），同时新产生的参数梯度总体积严格等于该层权重体积：
+  $$\Psi_{\text{block}} = 4 d^2 + 3 d \cdot d_{\text{ff}} + 2 d = 4(2560)^2 + 3(2560)(10240) + 5120 = 104{,}862{,}720 \approx 104.86\text{M}$$
+  在 FP32 下单层梯度精确占用 $104{,}862{,}720 \times 4 / 1024^2 \approx \mathbf{400.02\;\text{MiB}}$，与 Nsight 中反向阶段净显存变化量（新分配梯度减去释放残差）严格吻合。
 
 ---
 
-## 3. FlashAttention-2 数学推导与 Triton 硬件实现全解
+## 3. 单卡显存优化：Autograd 残差、算子融合与激活检查点
 
-### 3.1 前向传播：Online Softmax 数学不变式推导
+在扩展到多卡之前，必须先解决单卡上因 Autograd 保留中间张量导致的激活显存爆炸问题。
 
-令注意力第 $i$ 个 Query 分块 $Q_i \in \mathbb{R}^{B_q \times d}$ 依次扫描 Key/Value 分块 $(K^{(1)}, V^{(1)}), \dots, (K^{(T_k)}, V^{(T_k)})$。前向传播在片上 SRAM 维护三个 FP32 状态：
-- 行运行最大值：$m_i^{(j)} = \max\!\left(m_i^{(j-1)}, \text{rowmax}(S_i^{(j)})\right)$
-- 行未归一化指数和：$l_i^{(j)} = e^{m_i^{(j-1)} - m_i^{(j)}} l_i^{(j-1)} + \text{rowsum}(\tilde{P}_i^{(j)})$，其中 $\tilde{P}_i^{(j)} = \exp(S_i^{(j)} - m_i^{(j)})$
-- 行未归一化输出累加器：$O_i^{(j)} = \text{diag}\!\left(e^{m_i^{(j-1)} - m_i^{(j)}}\right) O_i^{(j-1)} + \tilde{P}_i^{(j)} V^{(j)}$
+### 3.1 Autograd 残差观测与 `torch.compile` 算子融合
 
-**归纳法证明循环不变式**：假设处理完前 $j-1$ 块后满足：
-
-$$l_i^{(j-1)} = \sum_{r=1}^{j-1} \text{rowsum}\!\left(e^{S_i^{(r)} - m_i^{(j-1)}}\right), \quad O_i^{(j-1)} = \sum_{r=1}^{j-1} e^{S_i^{(r)} - m_i^{(j-1)}} V^{(r)}$$
-
-当引入第 $j$ 块并更新最大值至 $m_i^{(j)}$ 时，将前 $j-1$ 块累加和乘以校正因子 $\alpha_i^{(j)} = \exp(m_i^{(j-1)} - m_i^{(j)})$：
-
-$$\alpha_i^{(j)} O_i^{(j-1)} + \tilde{P}_i^{(j)} V^{(j)} = \sum_{r=1}^{j-1} e^{m_i^{(j-1)} - m_i^{(j)}} e^{S_i^{(r)} - m_i^{(j-1)}} V^{(r)} + e^{S_i^{(j)} - m_i^{(j)}} V^{(j)} = \sum_{r=1}^{j} e^{S_i^{(r)} - m_i^{(j)}} V^{(r)}$$
-
-同理由归纳可得 $l_i^{(j)} = \sum_{r=1}^{j} \text{rowsum}(e^{S_i^{(r)} - m_i^{(j)}})$。当全部 $T_k$ 个块遍历结束，令 $M_i = m_i^{(T_k)}$ 为全局行最大值，于是：
-
-$$O_i = \text{diag}(l_i^{(T_k)})^{-1} O_i^{(T_k)} = \frac{\sum_{r=1}^{T_k} e^{S_i^{(r)} - M_i} V^{(r)}}{\sum_{r=1}^{T_k} \text{rowsum}(e^{S_i^{(r)} - M_i})} = \text{softmax}(S_i) V$$
-
-且前向仅需写回的 LogSumExp 为：
-
-$$L_i = m_i^{(T_k)} + \log\!\left(l_i^{(T_k)}\right) = M_i + \log\!\left(\sum_{k=1}^{N_k} e^{S_{ik} - M_i}\right) = \log\!\left(\sum_{k=1}^{N_k} e^{S_{ik}}\right)$$
-
-这保证前向 SRAM 仅需容纳尺寸为 $O(B_q d + B_k d + B_q B_k)$ 的局部块，彻底消除 $\Theta(N^2)$ HBM 读写。
-
-### 3.2 反向传播：逐行解耦推导（零 $\Theta(N^2)$ 物化）
-
-为什么引入 $D_i = \text{rowsum}(O_i \circ dO_i)$ 后，FlashAttention-2 反向传播能够直接按分块独立计算而无需读取整行 $P_i$？我们从 Softmax Jacobian 逐行展开推导：
-
-1. **输出对注意力概率与 Value 求导**：由 $O = P V$，给定上游梯度 $dO \in \mathbb{R}^{N_q \times d}$：
-   $$dV = P^\top dO, \qquad dP = dO V^\top$$
-2. **Softmax Jacobian 化简**：对于第 $i$ 行，概率向量 $P_i \in \mathbb{R}^{N_k}$ 满足 $P_{ij} = \frac{\exp(S_{ij})}{\sum_m \exp(S_{im})} = \exp(S_{ij} - L_i)$。对分数 $S_{ik}$ 求偏导：
-   $$\frac{\partial P_{ij}}{\partial S_{ik}} = P_{ij} (\delta_{jk} - P_{ik}) \implies dS_i = \left(\text{diag}(P_i) - P_i P_i^\top\right) dP_i$$
-   展开第 $j$ 个分量：
-   $$dS_{ij} = P_{ij} dP_{ij} - P_{ij} \sum_{k=1}^{N_k} P_{ik} dP_{ik} = P_{ij} \left(dP_{ij} - P_i^\top dP_i\right)$$
-3. **关键恒等式消除 $P \circ dP$ 的跨列依赖**：观察内积项 $D_i \triangleq P_i^\top dP_i$：
-   $$D_i = \sum_{k=1}^{N_k} P_{ik} dP_{ik} = \sum_{k=1}^{N_k} P_{ik} \left(\sum_{r=1}^{d} dO_{ir} V_{kr}\right) = \sum_{r=1}^{d} dO_{ir} \left(\sum_{k=1}^{N_k} P_{ik} V_{kr}\right) = \sum_{r=1}^{d} dO_{ir} O_{ir} = dO_i^\top O_i$$
-   **核心洞察**：$D_i = \text{rowsum}(O \circ dO)_i$ 仅依赖于前向最终输出 $O$ 和反向输入 $dO$，是一个长度仅 $N_q$ 的一维向量！一旦在反向核启动前通过一次 $O(N_q d)$ 归约预算出 $D$，则每个分块 $(i, j)$ 内部的 $P_{ij} = \exp(S_{ij} - L_i)$ 与 $dS_{ij} = P_{ij}(dP_{ij} - D_i)$ **完全按元素局部确定，无需任何跨 $K$-tile 的通信或同步**！
-4. **参数梯度分块累加**：
-   $$dQ_i = \frac{1}{\sqrt{d}} \sum_{j=1}^{T_k} dS_i^{(j)} K^{(j)}, \quad dK^{(j)} = \frac{1}{\sqrt{d}} \sum_{i=1}^{T_q} (dS_i^{(j)})^\top Q_i, \quad dV^{(j)} = \sum_{i=1}^{T_q} (P_i^{(j)})^\top dO_i$$
-
-### 3.3 FlashAttention-2 分块数据流图与 Triton 硬件细节
-
-```text
-FlashAttention-2 前向核数据流（Grid = (T_q, Batch * Heads)）：
-  HBM 全局显存                             片上 SRAM / 寄存器 (FP32 累加)
- +------------+                           +-----------------------------------+
- |  Q_i       | ---(1次加载, 驻留)------> | Q_i [B_q, d]                      |
- +------------+                           +-----------------------------------+
- |  K^(j)     | ---(loop j = 1..T_k)----> | S_i^(j) = tl.dot(Q_i, K^T) * scale|
- |  V^(j)     |     tl.make_block_ptr     |   (若 is_causal: 上三角加 -1e6)   |
- +------------+     .advance((B_k, 0))    | m_new = max(m_i, rowmax(S_i^(j))) |
-                                          | P_tilde = exp(S_i^(j) - m_new)    |
-                                          | l_i = exp(m_i - m_new)*l_i + sum  |
-                                          | O_i = alpha * O_i                 |
-                                          | O_i = tl.dot(P_tilde.to(V_dt), V, |
-                                          |              acc=O_i)             |
-                                          +-----------------------------------+
- |  O_i       | <--(写回 1 次, 转目标精度)- | O_i = O_i / l_i[:, None]          |
- |  L_i       | <--(写回 1 次, FP32)----- | L_i = m_i + log(l_i)              |
- +------------+                           +-----------------------------------+
-```
-
-#### Triton 核编写五大硬件与精度陷阱
-
-1. **`tl.dot` 累加器与输入精度规则**：
-   - 在 Triton 中，必须保证累加器 `O_i` 初始化为 `tl.float32`，并使用 `O_i = tl.dot(P_tilde.to(V_dtype), V_j, acc=O_i)` 原地累加。切勿在 `FP16`/`BF16` 精度下做输出累加。
-   - 在 Ampere/Hopper/Blackwell GPU 上，`tl.dot` 对 `FP32` 输入默认会启用 `TF32`（10 位尾数截断）以利用 Tensor Core 加速（等价于 `input_precision="tf32"`）；若对 FP32 单元测试要求极致精度且不计速度损耗，可显式指定 `input_precision="ieee"`，不过本作业测试容差 `rtol=1e-2, atol=1e-2` 在默认 TF32 下即可稳健通过（注意测试中要求 `P_tilde` 转为 `V_block_ptr.type.element_ty` 再乘）。
-2. **Block Pointer 布局与 `order` 参数**：
-   - 若将 4D 张量 `(B, H, N, D)` 展平为 `(B * H, N, D)` 后传入 `flash_fwd_kernel`，必须将 `K_block_ptr` 设置为转置视图或对加载后的 `K` 执行 `tl.trans(K)`：
-     - 方法 A（加载 `(D, K_TILE_SIZE)` 转置视图）：`shape=(D, N_KEYS)`, `strides=(stride_kd, stride_kk)`, `offsets=(0, 0)`, `block_shape=(D, K_TILE_SIZE)`, `order=(0, 1)`，直接 `tl.dot(Q_i, K_j)` 并通过 `K_block_ptr.advance((0, K_TILE_SIZE))` 推进；
-     - 方法 B（加载 `(K_TILE_SIZE, D)` 标准视图）：`shape=(N_KEYS, D)`, `strides=(stride_kk, stride_kd)`, `offsets=(0, 0)`, `block_shape=(K_TILE_SIZE, D)`, `order=(1, 0)`，计算 `tl.dot(Q_i, tl.trans(K_j))` 并 `.advance((K_TILE_SIZE, 0))`。
-3. **Shared Memory（SMEM）限制与 `num_warps` / `num_stages`**：
-   - 每个 Streaming Multiprocessor（SM）的共享内存容量有限（如 A100 164 KB、H100/B200 228 KB）。当 `D = 128` 且 `Q_TILE_SIZE = 128, K_TILE_SIZE = 64` 时，若 Triton 流水线 `num_stages = 3` 同时双/三缓冲驻留 `K, V`，SMEM 需求可能超出上限触发编译期 `OutOfResources: shared memory` 错误。此时应将 `Q_TILE_SIZE, K_TILE_SIZE` 降至 `(64, 32)` 或 `(64, 64)`，或降低 `num_stages=2` 并通过 `@triton.autotune` 搜索 `(Q_TILE_SIZE, K_TILE_SIZE, num_warps, num_stages)` 组合。
-4. **因果掩码（Causal Masking）与 `-1e6` 约定**：
-   - 注意 `tests/test_attention.py` 第 21 行基准使用 `-1e6` 而非 `-inf`！因此掩码写法应为：
-     ```python
-     if is_causal:
-         q_idx = query_tile_index * Q_TILE_SIZE + tl.arange(0, Q_TILE_SIZE)[:, None]
-         k_idx = j * K_TILE_SIZE + tl.arange(0, K_TILE_SIZE)[None, :]
-         S_ij = tl.where(q_idx >= k_idx, S_ij, S_ij - 1e6) # 或直接设为 -1e6（按测试基准为 torch.where(..., S, -1e6)）
-     ```
-     准确对齐测试基准 `torch.where(q_idx >= k_idx, S_ij, -1e6)`（或按讲义说明“对被屏蔽元素加 `-1e6`”，两者在 softmax 后均为 `0` 且 `logsumexp` 一致）。
-   - **Leaderboard 剪枝加速**：当 `is_causal=True` 时，若整个 Key 块的最小索引 `j * K_TILE_SIZE > (query_tile_index + 1) * Q_TILE_SIZE - 1`，该块全部处于严格上三角，可直接截断循环上限 `max_k_tiles = tl.cdiv((query_tile_index + 1) * Q_TILE_SIZE, K_TILE_SIZE)`！而完全处于下三角的非对角块（`j * K_TILE_SIZE + K_TILE_SIZE - 1 <= query_tile_index * Q_TILE_SIZE`）则完全无需构造掩码比较。
-5. **Triton 反向双遍历（Algorithm 2）vs 原子操作**：
-   - 若仅用单遍扫描（如外层循环 $i$），在更新全局 `dK, dV` 时多个 Query 线程块会并发写入同一块 `dK[j], dV[j]`，迫使使用缓慢的 `tl.atomic_add`（且不直接支持部分低精度原子加）。Algorithm 2 宁可多做一次局部 $S, P$ 重计算，拆分为「外层 $K/V$ 并行写 `dK, dV`」与「外层 $Q$ 并行写 `dQ`」两个无冲突核，完全消除跨 Block 写竞争！
-
-{% details FlashAttention-2 前向/反向 Autograd 封装骨架与常见 Bug 检查清单 %}
+使用 `torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook)` 拦截一次纯 FP32 `RMSNorm`（输入形状 `[4, 512, 2560]`）的前反向过程：
 
 ```python
-class FlashAttentionTriton(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, Q, K, V, is_causal=False):
-        B, N_q, D = Q.shape
-        N_k = K.shape[1]
-        Q_TILE_SIZE, K_TILE_SIZE = 64, 64  # 根据 D 与 GPU SMEM 调节
-        O = torch.empty_like(Q)
-        L = torch.empty((B, N_q), device=Q.device, dtype=torch.float32)
-
-        grid = (triton.cdiv(N_q, Q_TILE_SIZE), B)
-        flash_fwd_kernel[grid](
-            Q, K, V, O, L,
-            Q.stride(0), Q.stride(1), Q.stride(2),
-            K.stride(0), K.stride(1), K.stride(2),
-            V.stride(0), V.stride(1), V.stride(2),
-            O.stride(0), O.stride(1), O.stride(2),
-            L.stride(0), L.stride(1),
-            N_q, N_k,
-            scale=1.0 / (D ** 0.5),
-            D=D, Q_TILE_SIZE=Q_TILE_SIZE, K_TILE_SIZE=K_TILE_SIZE,
-            is_causal=is_causal,
-        )
-        # 测试套件严格断言 saved_tensors 中有且仅有 1 个 shape=(B, N_q) 的张量 L
-        ctx.save_for_backward(L, Q, K, V, O)
-        ctx.is_causal = is_causal
-        return O
-
-    @staticmethod
-    def backward(ctx, dO):
-        L, Q, K, V, O = ctx.saved_tensors
-        return _compiled_flash_bwd(Q, K, V, O, dO, L, ctx.is_causal)
+class RMSNorm(nn.Module):
+    def forward(self, x):
+        rms = torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps)
+        x = x * rms
+        return self.weight * x
 ```
 
-**常见 Bug 检查清单**：
-1. **`L` 的保存张量形状**：`test_flash_forward_pass` 会检索 `o.grad_fn.saved_tensors` 中 `t.shape == (q.shape[0], q.shape[1])` 的张量个数并断言必须等于 1。切勿多保存同形状辅助张量（例如提前把 `D` 也存进 `saved_tensors`）！
-2. **输入非连续内存（Non-contiguous）**：不要硬编码 `D` 作为 stride，必须完整透传 `Q.stride(0), Q.stride(1), Q.stride(2)`；但 `L` 若由本函数分配则连续。
-3. **`backward` 返回值数量**：`forward` 有 4 个除 `ctx` 外的输入 `(Q, K, V, is_causal)`，故 `backward` 必须返回 4 个值 `(dQ, dK, dV, None)`！
-4. **Online Softmax 空块/全掩码行数值稳定性**：若因全掩码导致某行 `S_ij` 全为 `-1e6`，确保初始化 `m_i = -inf` 后，更新时 `-1e6 - (-1e6) = 0`，`exp(0) = 1`，避免 `inf - inf = NaN`。若采用先全 `-inf` 掩码则需防 `-inf - (-inf)`，而采用 `-1e6` 恰好规避了 `NaN` 陷阱。
+- **未融合（Eager 模式）**：因为拆分为 `pow`、`mean`、`rsqrt`、两次 `mul` 五个细粒度算子，Autograd 一口气保存了 **6 个张量**——其中包括 **3 份全尺寸 `[4, 512, 2560]` 激活张量**（`x` 保存两次、`x * rms` 保存一次），以及 2 份 `[4, 512, 1]` 与 1 份 `[2560]` 权重！
+- **融合后（`torch.compile(RMSNorm(...))`）**：编译器将整个 `RMSNorm` 合并为单一前向与单一反向原语，保存张量骤减至 **3 个**：仅保留 **1 份全尺寸输入 `[4, 512, 2560]`**、1 份 `[2560]` 权重和 1 份 `[4, 512, 1]` 的 `rms`，且不再持有中间 `grad_fn` 依赖链，激活显存直接削减约 $3\times$。
+
+### 3.2 激活检查点（Activation Checkpointing）原理与显存极值推导
+
+即便用 `torch.compile(block, fullgraph=True)` 融合整个 `xl` 模型的 `TransformerBlock`（`d_model=2560, d_ff=10240, num_heads=16, S=2048, B=4`, FP32）：
+- 单层保存的残差仍高达 **$3651.31\;\text{MiB}$**（约 $3.57\;\text{GiB}$）；
+- 32 层累加即达 **$114\;\text{GiB}$**（4 层即占 $14605.25\;\text{MiB}$），仅激活值便足以撑爆单卡显存。
+
+`torch.utils.checkpoint.checkpoint(fn, x, use_reentrant=False)` 通过**时间换空间**打破这一瓶颈：
+1. **前向阶段**：仅保存该检查点块入口处的输入张量 `x`，抑制块内所有中间残差的保存（例如 4 层分成两个 2 层检查点后，前向长期保存显存从 `14605.25 MiB` 骤降至 **`160.00 MiB`**，即两份 $80\text{ MiB}$ 的入口输入）。
+2. **反向阶段**：反向执行到该块时，从已保存的入口输入**重新运行一次局部前向**以物化该块内部残差，随即完成该块反向传播并立即释放全部局部残差。
+
+<div class="formula-card">
+
+**检查点显存分解与最优策略推导（`gradient_checkpointing` (a) & (b)）**
+
+设模型由 $N$ 个相同的 `TransformerBlock` 串联而成，单层内部残差显存为 $M_{\text{res}}$，层间入口输入检查点显存为 $M_{\text{ckpt}}$（通常 $M_{\text{res}} \gg M_{\text{ckpt}}$）。任意时刻峰值激活显存由**长期保存的检查点输入**与**当前反向正在重算的局部残差**两部分之和决定。
+
+**1. 单次重计算预算（不允许嵌套 `checkpoint`，每 $k$ 层设 1 个检查点）**
+
+共有 $N/k$ 个分段，反向处理某一段时，最多需在显存中同时保存 $\frac{N}{k}$ 个段首检查点输入，外加当前段内 $k$ 层的重算残差：
+
+$$M_{\text{peak}}(k) = \frac{N}{k}\,M_{\text{ckpt}} + k\,M_{\text{res}}$$
+
+对连续松弛变量 $k$ 求导并令导数为零：
+
+$$\frac{\mathrm{d} M_{\text{peak}}}{\mathrm{d} k} = -\frac{N M_{\text{ckpt}}}{k^2} + M_{\text{res}} = 0 \implies k^* = \sqrt{\frac{N \cdot M_{\text{ckpt}}}{M_{\text{res}}}}$$
+
+代入作业 `xl` 参数（$N = 32$，$M_{\text{ckpt}} = 80.00\;\text{MiB}$，$M_{\text{res}} = 3651.31\;\text{MiB}$）：
+
+$$k^* = \sqrt{\frac{32 \times 80.00}{3651.31}} \approx \sqrt{0.7011} \approx \mathbf{0.837} < 1$$
+
+由于 $k$ 须取正整数且函数在 $k \ge k^*$ 单调递增，**$k = 1$（即每个 `TransformerBlock` 单独包裹一层 `checkpoint`）即为非嵌套条件下峰值显存严格最优方案**：
+
+| 分段跨度 $k$ | 长期检查点显存 $\frac{N}{k} M_{\text{ckpt}}$ | 局部重算残差 $k M_{\text{res}}$ | 理论峰值激活显存 |
+| :---: | :---: | :---: | :---: |
+| **$k = 1$（最优）** | $32 \times 80 = 2.50\;\text{GiB}$ | $1 \times 3.57 = 3.57\;\text{GiB}$ | **$\approx 6.07\;\text{GiB}$**（比无检查点 $114\;\text{GiB}$ 压减 $18.8\times$） |
+| $k = 2$ | $16 \times 80 = 1.25\;\text{GiB}$ | $2 \times 3.57 = 7.13\;\text{GiB}$ | $\approx 8.38\;\text{GiB}$ |
+| $k = 4$ | $8 \times 80 = 0.63\;\text{GiB}$ | $4 \times 3.57 = 14.26\;\text{GiB}$ | $\approx 14.89\;\text{GiB}$ |
+
+（注：若进一步允许把检查点切入 Block 内部——例如单独对 Attention 与 FFN 分别 checkpoint，相当于增大 $N$、减小单段 $M_{\text{res}}$，可进一步下探峰值，但若要求粒度为整块 `TransformerBlock`，则 $k=1$ 为最优。）
+
+**2. 忽略算力代价时的全局显存最优策略（允许递归嵌套，对应 (a)）**
+
+采用**二叉树递归二分检查点（Recursive Binary Checkpointing）**：对区间 $[l, r)$ 的层序列，先无梯度前向推进至中点 $m = \lfloor (l+r)/2 \rfloor$，仅保存中点输入激活 $x_m$，再分别对左半段 $[l, m)$ 与右半段 $[m, r)$ 递归调用 `checkpoint`，直至区间长度为 1 时直接执行单个 Block。
+
+- **峰值激活显存**：递归调用栈深度为 $\lceil \log_2 N \rceil$，每层递归仅额外滞留 1 个检查点输入，叶子处物化 1 个单块残差，故峰值显存为 $\lceil \log_2 N \rceil M_{\text{ckpt}} + M_{\text{res}} = \mathbf{O(\log N)}$（若假设单块残差 $M_{\text{res}}$ 占主导且忽略每检查点微弱开销，长期检查点压缩至仅对数级）。
+- **前向重计算复杂度**：由递推式 $T(N) = 2 T(N/2) + \frac{N}{2}$（前半段在左子树反向时需重算一次），解得总前向计算量为 **$\mathbf{O(N \log N)}$**。
+
+</div>
+
+{% details 代码草图：O(log N) 递归二分检查点（Recursive Binary Checkpointing） %}
+
+```python
+from torch.utils.checkpoint import checkpoint
+
+def run_recursive_checkpoint(blocks, x):
+    """将 blocks 序列按二叉树递归切分，峰值检查点显存 O(log N)，前向重算 O(N log N)。"""
+    n = len(blocks)
+    if n == 1:
+        return blocks[0](x)
+    mid = n // 2
+    left_blocks, right_blocks = blocks[:mid], blocks[mid:]
+
+    def run_left(inp):
+        return run_recursive_checkpoint(left_blocks, inp)
+
+    def run_right(inp):
+        return run_recursive_checkpoint(right_blocks, inp)
+
+    x_mid = checkpoint(run_left, x, use_reentrant=False)
+    return checkpoint(run_right, x_mid, use_reentrant=False)
+```
+
+在反向阶段：先重算右子树 `[mid, n)`，此时左子树 `[0, mid)` 仅保留入口 `x` 与中点 `x_mid`；右子树反向完毕并释放全部局部张量后，再进入左子树递归展开。整个执行过程中同时存活的跨层检查点输入数绝不超过 $\lceil \log_2 N \rceil + 1$。
 
 {% enddetails %}
 
 ---
 
-## 4. DDP 异步通信、Hook 陷阱与 Bucketed Overlap 工程
+## 4. GPU 核函数与 FlashAttention-2 的 Triton 全栈实现
 
-### 4.1 朴素 DDP、扁平化、异步重叠与分桶演进对比
+即便对 `TransformerBlock` 启用 `torch.compile`，注意力层在长序列下仍会触发 OOM。原因在于原生注意力：
 
-| DDP 实现方式 | 通信调用次数 / 步 | 通信总字节量 | 计算-通信重叠 | 核心优缺点 |
-| :--- | :---: | :---: | :---: | :--- |
-| **Naïve DDP**（逐参数同步） | $P$ 次（参数张量数） | $2\Psi$ | 无 | 数百次小张量 AllReduce 发射延迟（$P \cdot \alpha$）占据主导 |
-| **Minimal Flat DDP**（扁平化） | $1$ 次 | $2\Psi$ | 无 | 彻底消除核启动开销，但整段通信暴露在反向之后 |
-| **Overlapped Individual DDP** | $P_{\text{grad}}$ 次 | $2\Psi$ | **有** | 借助 `post_accumulate_grad_hook` 重叠传输，但小张量依然有核启动与 Ring 起步开销 |
-| **Bucketed DDP**（PyTorch 原生方案） | $\lceil \text{Size} / B_{\text{mb}} \rceil$ 次 | $2\Psi$ | **最优** | 按逆拓扑序将若干层梯度装桶（典型 `bucket_size_mb=25`），兼顾低启动延迟与全流水线重叠 |
+$$S = \frac{Q K^\top}{\sqrt{d}}, \qquad P = \text{softmax}(\text{mask}(S)), \qquad O = P V$$
 
-### 4.2 DDP 异步 Hook 与权重共享四大工程陷阱
+及其标准反向传播：
 
-阅读官方测试 `tests/test_ddp.py` 与 `tests/common.py` 会发现两个极具杀伤力的测试用例：`ToyModel`（含 `no_grad_fixed_param` 与 `fc2.bias.requires_grad=False`）和 `ToyModelWithTiedWeights`（其中 `self.fc4.weight = self.fc2.weight`）。如果处理不当，极易出现死锁、Hook 重复触发或精度错误：
+$$dV = P^\top dO, \quad dP = dO V^\top, \quad dS_i = \big(\text{diag}(P_i) - P_i P_i^\top\big) dP_i, \quad dQ = \frac{dS\,K}{\sqrt{d}}, \quad dK = \frac{dS^\top Q}{\sqrt{d}}$$
 
-1. **权重绑定（Tied Weights）重复注册 Hook 陷阱**：
-   - `model.named_parameters()` 默认去重，但若用列表/重复遍历模块属性注册 Hook，同一个 `nn.Parameter` 对象（`id(param)` 相同）会被注册**两次** `register_post_accumulate_grad_hook`！
-   - 更微妙的是：在反向传播中，共享权重在 `fc4` 和 `fc2` 处各产生一次梯度，Autograd 会在 `AccumulateGrad` 节点上将两次梯度累加完毕后**仅触发一次** `post_accumulate_grad_hook`。若误以为每个模块出现都会触发一次，或用静态计数器预设“需等待两次”，程序就会永久卡死或重复发起 `all_reduce` 导致梯度翻倍！
-   - **正确解法**：在 `__init__` 中使用 `seen = set()` 对 `module.parameters()` 按对象身份去重，**仅对 `param.requires_grad` 为 `True` 的唯一参数对象注册一次 Hook**。
-2. **冻结参数（`requires_grad=False`）的初始化广播 vs 梯度同步**：
-   - 初始化同步时，**不能只广播 `requires_grad=True` 的参数**！对于如 `fc2.fc.bias`（随机初始化但 `requires_grad=False`）等缓冲/冻结参数，必须对 `module.parameters()` 及 `module.buffers()`（或 `module.state_dict().values()`）全部从 `rank 0` 执行 `dist.broadcast(..., src=0)`，否则不同 Rank 的冻结权重将不一致（`validate_ddp_net_equivalence` 失败）。
-   - 而在注册梯度 Hook 时，必须跳过 `not param.requires_grad` 的参数。
-3. **异步句柄与 CUDA Stream 同步陷阱**：
-   - `handle = dist.all_reduce(param.grad, async_op=True)` 会将通信下发到 NCCL 专用的通信 CUDA Stream，并立即把控制权还给计算 Stream 上的 Autograd 引擎（继续计算前一层梯度）。
-   - 此时**绝对不能直接在 Hook 内就地除以 `world_size`**（`param.grad /= world_size` 必须等到 `handle.wait()` 之后再执行！否则计算 Stream 会在 NCCL 尚未写完数据时读取/覆写 `param.grad`，引发严重的数据竞争！当然，也可在 NCCL 支持时直接传 `op=dist.ReduceOp.AVG`，或在 `finish_gradient_synchronization()` 中 `handle.wait()` 之后统一做 `param.grad.div_(world_size)`——注意 Gloo 后端对整数/部分类型或旧版本不支持 `ReduceOp.AVG`，因此「AllReduce 求和 $\to$ `handle.wait()` $\to$ 除以 `world_size`」在 Gloo CPU 和 NCCL GPU 上最为稳健通用！）。
-4. **Bucketed DDP 的分桶顺序与 `bucket_size_mb` 权衡**：
-   - PyTorch 反向传播大致按 `reversed(list(module.parameters()))` 的顺序就绪，因此构建 Bucket 时应沿**逆向参数顺序**填桶，使最先完成反向的深层参数尽快满桶并异步发射，最大程度隐藏通信延迟。
-   - **分桶尺寸权衡**：设单个通信启动固定延迟为 $\alpha$，单卡带宽为 $W$，桶大小 $B_{\text{bucket}}$，总梯度 $G$：
-     - 桶数 $K \approx G / B_{\text{bucket}}$，总通信延迟 $\approx K \alpha + 2 \frac{N-1}{N} \frac{G}{W}$。
-     - 若 $B_{\text{bucket}}$ 过小（如 1 KB），$K \alpha$ 退化为朴素逐参数开销；
-     - 若 $B_{\text{bucket}}$ 过大（接近整个模型 $G$），最后一批梯度迟迟不能凑满桶，直到反向传播几乎结束才发射全部通信，丧失计算重叠窗口（最后一个桶的通信时间完全暴露在关键路径上）。
+必须在 HBM 中显式物化并反复读写尺寸为 $(B, H, N, N)$ 的 $S$ 与 $P$ 矩阵。例如在 `pytorch_attention`（$B=8$，单头，$S=16384$，FP32）下，单张注意力矩阵就高达 $8 \times 16384^2 \times 4\text{ B} = \mathbf{8.59\;\text{GB}}$；再加上前向同时留存的 $S$、掩码、$P$ 以及反向的 $dP, dS$，显存按 **$\Theta(B \cdot S^2)$** 二次方暴涨，即使 `torch.compile` 融合了部分逐元素操作，仍无法自动改写算法以消除全局 HBM 中的 $N \times N$ 物化。
+
+### 4.1 Triton 编程基石：Block Pointer 与 Weighted Sum 完整范式
+
+编写 FlashAttention-2 前，先掌握 Triton 的 **Block Pointer（`tl.make_block_ptr`）** 编程范式（也是 Hopper/Blackwell 架构启用硬件 TMA 异步拷贝的前提）。以作业给出的加权和 `weighted_sum(x, weight) = (weight * x).sum(axis=-1)` 为例：
+
+1. **网格切分与 Program ID**：每个线程块实例通过 `row_tile_idx = tl.program_id(0)` 负责处理连续 `ROWS_TILE_SIZE` 行，循环沿特征维 `D` 以步长 `D_TILE_SIZE` 推进。
+2. **`tl.make_block_ptr` 六要素**：
+   - `base`：首元素指针（多维批处理时需先加上 `batch_index * stride_b`）；
+   - `shape`：全局张量形状，用于自动越界检查；
+   - `strides`：各维度步长，禁止硬编码，必须透传 PyTorch 张量的 `.stride()`；
+   - `offsets`：当前线程块起始坐标（务必乘以对应 `TILE_SIZE`）；
+   - `block_shape`：单次加载/写回的编译期常量分块尺寸（`tl.constexpr`）；
+   - `order`：维度按内存步长从大到小（或从主到次，`np.argsort(strides)`）的排列顺序，行主序 2D 张量为 `order=(1, 0)`。
+3. **循环推进与边界保护**：使用 `tl.load(ptr, boundary_check=(0, 1), padding_option="zero")` 读入分块，循环末尾必须用重新赋值写法 `ptr = ptr.advance((0, D_TILE_SIZE))` 移动指针。
+4. **反向传播的零原子加策略（Two-Stage Reduction）**：
+   对 $f(x, w)_i = \sum_j x_{ij} w_j$，链式法则给出：
+   $$(\nabla_x \mathcal{L})_{ij} = w_j \cdot (\nabla_f \mathcal{L})_i, \qquad (\nabla_w \mathcal{L})_j = \sum_{i=1}^{n} x_{ij} \cdot (\nabla_f \mathcal{L})_i$$
+   计算 $\nabla_x$ 时各行块互相独立，直接写回全局显存；但计算 $\nabla_w$ 需要跨全部行求和。为了避免多个线程块并发写同一地址引发昂贵的 `atomic_add`，每个线程块先在片上归约自己负责的 `ROWS_TILE_SIZE` 行，写入独立缓冲 `partial_grad_weight`（形状 `[n_row_tiles, D]`）的第 `row_tile_idx` 行，核函数结束后在 PyTorch 侧调用 `partial_grad_weight.sum(axis=0)` 完成最终汇总。
+
+### 4.2 FlashAttention-2 前向传播：Online Softmax 数学不变式严格证明
+
+FlashAttention-2 依靠三大支柱彻底消除 $\Theta(N^2)$ HBM 访存：**分块（Tiling）**、**重计算（Recomputation）** 与 **核融合（Operator Fusion）**。
+
+将 $Q \in \mathbb{R}^{N_q \times d}$ 切为 $T_q = \lceil N_q / B_q \rceil$ 个块 $Q_i \in \mathbb{R}^{B_q \times d}$，将 $K, V \in \mathbb{R}^{N_k \times d}$ 切为 $T_k = \lceil N_k / B_k \rceil$ 个块 $K^{(j)}, V^{(j)} \in \mathbb{R}^{B_k \times d}$（隐藏维 $d$ 不切分）。每个 Triton 线程块负责固定的一个 $Q_i$，仅在单层循环 $j = 1, \dots, T_k$ 中依次流式加载 $(K^{(j)}, V^{(j)})$，并在片上 SRAM 维护三个 FP32 状态量 $(m_i^{(j)}, l_i^{(j)}, O_i^{(j)})$：
+
+- 初始化：$O_i^{(0)} = \mathbf{0} \in \mathbb{R}^{B_q \times d}$，$l_i^{(0)} = \mathbf{0} \in \mathbb{R}^{B_q}$，$m_i^{(0)} = -\infty \in \mathbb{R}^{B_q}$；
+- 第 $j$ 步更新（Algorithm 1 核心循环）：
+  1. $S_i^{(j)} = \frac{1}{\sqrt{d}} Q_i (K^{(j)})^\top \in \mathbb{R}^{B_q \times B_k}$（若 `is_causal=True`，对满足 $q\_idx < k\_idx$ 的位置加上 `-1e6`）；
+  2. $m_i^{(j)} = \max\!\big(m_i^{(j-1)},\; \text{rowmax}(S_i^{(j)})\big)$；
+  3. $\tilde{P}_i^{(j)} = \exp\!\big(S_i^{(j)} - m_i^{(j)}\big)$；
+  4. 令校正因子 $\alpha_i^{(j)} = \exp\!\big(m_i^{(j-1)} - m_i^{(j)}\big) \in (0, 1]$，更新：
+     $$l_i^{(j)} = \alpha_i^{(j)} \circ l_i^{(j-1)} + \text{rowsum}(\tilde{P}_i^{(j)}), \qquad O_i^{(j)} = \text{diag}(\alpha_i^{(j)})\, O_i^{(j-1)} + \tilde{P}_i^{(j)} V^{(j)}$$
+- 循环结束后一次性归一化并写回全局显存：
+  $$O_i = \text{diag}(l_i^{(T_k)})^{-1} O_i^{(T_k)}, \qquad L_i = m_i^{(T_k)} + \log\!\big(l_i^{(T_k)}\big)$$
+
+<div class="formula-card">
+
+**数学归纳法证明 Online Softmax 精确等价性**
+
+假设处理完前 $j-1$ 个 Key 块时满足循环不变式：
+
+$$l_i^{(j-1)} = \sum_{r=1}^{j-1} \text{rowsum}\!\left(e^{S_i^{(r)} - m_i^{(j-1)}}\right), \qquad O_i^{(j-1)} = \sum_{r=1}^{j-1} e^{S_i^{(r)} - m_i^{(j-1)}} V^{(r)}$$
+
+在第 $j$ 步更新运行最大值至 $m_i^{(j)}$ 后，乘以 $\alpha_i^{(j)} = e^{m_i^{(j-1)} - m_i^{(j)}}$ 将历史所有项的基准最大值无损平移至 $m_i^{(j)}$：
+
+$$\begin{aligned}
+O_i^{(j)} &= \text{diag}\!\left(e^{m_i^{(j-1)} - m_i^{(j)}}\right) \sum_{r=1}^{j-1} e^{S_i^{(r)} - m_i^{(j-1)}} V^{(r)} + e^{S_i^{(j)} - m_i^{(j)}} V^{(j)} \\
+&= \sum_{r=1}^{j-1} e^{S_i^{(r)} - m_i^{(j)}} V^{(r)} + e^{S_i^{(j)} - m_i^{(j)}} V^{(j)} = \sum_{r=1}^{j} e^{S_i^{(r)} - m_i^{(j)}} V^{(r)}
+\end{aligned}$$
+
+同理 $l_i^{(j)} = \sum_{r=1}^{j} \text{rowsum}(e^{S_i^{(r)} - m_i^{(j)}})$。遍历全部 $T_k$ 块后，记全局行最大值 $M_i = m_i^{(T_k)}$：
+
+$$O_i = \frac{\sum_{r=1}^{T_k} e^{S_i^{(r)} - M_i} V^{(r)}}{\sum_{r=1}^{T_k} \text{rowsum}(e^{S_i^{(r)} - M_i})} = \text{softmax}(S_i) V$$
+
+同时写回的 $L_i$ 严格等于精确 LogSumExp（长度仅 $N_q$，显存 $O(N)$）：
+
+$$L_i = M_i + \log\!\left(\sum_{k=1}^{N_k} e^{S_{ik} - M_i}\right) = \log\!\left(e^{M_i} \sum_{k=1}^{N_k} e^{S_{ik} - M_i}\right) = \log\!\left(\sum_{k=1}^{N_k} e^{S_{ik}}\right)$$
+
+</div>
+
+### 4.3 FlashAttention-2 反向传播：$D$ 向量解耦推导与双遍历 Triton 核
+
+前向仅保存 $(Q, K, V, O, L)$ 而不存 $P$。反向传播时如何避免跨列归约重新计算 Softmax？
+
+<div class="intuition-box">
+
+**核心恒等式：为什么预计算 $D = \text{rowsum}(O \circ dO)$ 能彻底解除跨列耦合？**
+
+在标准反向传播中，Softmax 的 Jacobian 给出第 $i$ 行第 $j$ 列分数梯度：
+
+$$dS_{ij} = \sum_{m=1}^{N_k} \frac{\partial P_{im}}{\partial S_{ij}}\, dP_{im} = \sum_{m=1}^{N_k} P_{im}(\delta_{mj} - P_{ij})\, dP_{im} = P_{ij} \left(dP_{ij} - \sum_{m=1}^{N_k} P_{im}\, dP_{im}\right)$$
+
+括弧内的第二项 $\sum_{m=1}^{N_k} P_{im}\, dP_{im} = \text{rowsum}(P \circ dP)_i$ 看似需要整行 $P_i$ 才能算出，但代入 $dP_{im} = \sum_{r=1}^d dO_{ir} V_{mr}$ 并交换求和次序：
+
+$$\sum_{m=1}^{N_k} P_{im}\, dP_{im} = \sum_{m=1}^{N_k} P_{im} \left(\sum_{r=1}^{d} dO_{ir} V_{mr}\right) = \sum_{r=1}^{d} dO_{ir} \left(\sum_{m=1}^{N_k} P_{im} V_{mr}\right) = \sum_{r=1}^{d} dO_{ir} O_{ir} = \text{rowsum}(O \circ dO)_i \triangleq D_i$$
+
+矩阵形式等价于 $\text{rowsum}(A \circ B) = \text{diag}(AB^\top)$ 与 $P dP^\top = P(dO V^\top)^\top = (PV) dO^\top = O dO^\top$。
+
+**工程意义**：$D \in \mathbb{R}^{N_q}$ 完全只取决于已知的 $O$ 和 $dO$，可在反向开始前用一次 $O(N_q d)$ 归约算出。随后，每个分块 $(i, j)$ 内部仅凭局部的 $Q_i, K^{(j)}, V^{(j)}, dO_i, L_i, D_i$ 即可**完全独立**算出 $P_{ij}$ 与 $dS_{ij}$：
+
+$$S = \frac{QK^\top}{\sqrt{d}}, \quad P_{ij} = \exp(S_{ij} - L_i), \quad dV = P^\top dO, \quad dP = dO V^\top, \quad dS_{ij} = P_{ij}(dP_{ij} - D_i)$$
+$$dQ = \frac{dS\,K}{\sqrt{d}}, \qquad dK = \frac{dS^\top Q}{\sqrt{d}}$$
+
+</div>
+
+- **必做要求（`flash_backward`，5 分）**：由于上述 7 条方程已不含任何 Online Softmax 逻辑，可直接用普通 PyTorch 写出上述公式并套上 `@torch.compile` 即可通过 `pytest -k test_flash_backward`。
+- **可选高阶优化（Section 4.2.3 Algorithm 2：双遍历 Triton 反向核）**：若将反向写成 Triton 分块核并在榜单上冲击极致速度，不能在单一循环中同时更新全局 $dQ$ 和 $dK, dV$（否则不同线程块会竞争写同一显存区域，被迫使用极慢的 `tl.atomic_add`）。Algorithm 2 采取**两次无冲突扫描**：
+  - **Pass 1（外层并行遍历 $j = 1\dots T_k$）**：每线程块常驻 $(K^{(j)}, V^{(j)})$，内层扫过 $i = 1\dots T_q$，在片上 SRAM 累加局部 $dK^{(j)}, dV^{(j)}$，循环结束一次性写回 HBM；
+  - **Pass 2（外层并行遍历 $i = 1\dots T_q$）**：每线程块常驻 $(Q_i, dO_i, L_i, D_i)$，内层扫过 $j = 1\dots T_k$，在片上 SRAM 累加局部 $dQ_i$，循环结束一次性写回 HBM。
+  虽然多算了一次局部 $S, P$，但彻底消灭了跨线程块同步与原子加，且显存严格保持 $O(N)$。
+
+### 4.4 Triton FlashAttention-2 硬件数据流与五大防踩坑清单
 
 ```text
-Bucketed DDP 反向计算与通信流重叠时间线（Compute Stream vs NCCL Stream）：
-Compute Stream: [Bwd Layer L] [Bwd L-1] [Bwd L-2] [Bwd L-3] ... [Bwd L0] | wait | [AdamW]
-                     |             |                 |                    ^      ^
-                     v             v                 v                    |      |
-NCCL Comm Stream:   (凑满 Bucket 0) [=== AllReduce B0 ===]                |      |
-                                         (凑满 Bucket 1) [== AllReduce B1 ==]    |
-                                                            [= AllReduce B_last =]
-                                                                          ^-- 仅尾部暴露延迟
+FlashAttention-2 前向核片上数据流（Launch Grid = (cdiv(N_q, B_q), B * H)）：
+   HBM 全局显存                               片上 SRAM / 寄存器 (全 FP32 累加)
+  +-----------+                              +-----------------------------------------+
+  |   Q_i     | ──(加载 1 次，全程驻留)────▶ | Q_i [B_q, d]                            |
+  +-----------+                              +-----------------------------------------+
+  |   K^(j)   | ──(for j = 1..T_k)────────▶  | S = tl.dot(Q_i, K^T) * scale            |
+  |   V^(j)   |   block_ptr.advance(...)     |   (is_causal: 上三角位置加 -1e6)        |
+  +-----------+                              | m_new = max(m_i, rowmax(S))             |
+                                             | P_tilde = exp(S - m_new)                |
+                                             | alpha = exp(m_i - m_new)                |
+                                             | l_i = alpha * l_i + rowsum(P_tilde)     |
+                                             | O_i = alpha[:, None] * O_i              |
+                                             | O_i = tl.dot(P_tilde.to(V_dt), V, acc=O)|
+                                             +-----------------------------------------+
+  |   O_i     | ◀─(写回 1 次，转为目标精度)─ | O_i = O_i / l_i[:, None]                |
+  |   L_i     | ◀─(写回 1 次，FP32)───────── | L_i = m_i + log(l_i)                    |
+  +-----------+                              +-----------------------------------------+
 ```
 
-<div class="callout" markdown="1">
-**工程铁律：不要在 `post_accumulate_grad_hook` 内部直接修改异步通信中的 `param.grad`！**
-调用 `dist.all_reduce(param.grad, op=dist.ReduceOp.SUM, async_op=True)` 后，NCCL 通信流正在异步读写 `param.grad` 显存地址。在 `finish_gradient_synchronization()` 调用 `handle.wait()` 将 NCCL 流与当前计算流同步之前，任何计算流上的 `div_(world_size)` 原地缩放都会构成**未同步流间数据竞争（Race Condition）**——这也是为什么官方讲义提示要连续运行 5 次 `pytest` 排查偶发 Bug。
+<div class="takeaway">
+
+**Triton FlashAttention-2 五大高频 Bug 检查清单**
+
+1. **严格满足 `saved_tensors` 形状断言**：`test_flash_forward_pass` 会检查 `o.grad_fn.saved_tensors` 中形状等于 `(B, N_q)` 的张量数量必须**恰好为 1**（即仅存 `L`）。调用 `ctx.save_for_backward(L, Q, K, V, O)`，切勿提前把同形状的辅助张量存进 `saved_tensors`；`is_causal` 用 `ctx.is_causal = is_causal` 挂在 `ctx` 属性上，且 `backward` 必须返回 4 个值 `(dQ, dK, dV, None)`。
+2. **FP32 累加器与类型强转规则**：`O_i`、`l_i`、`m_i` 必须全部为 `tl.float32`；在执行 `P_tilde @ V` 前，必须将 `P_tilde` 转换为 `V` 的精度（`P_tilde.to(V_block_ptr.type.element_ty)`）并使用 `O_i = tl.dot(..., acc=O_i)` 累加；写回 `O` 时再转换为 `O_block_ptr.type.element_ty`。
+3. **因果掩码 `-1e6` 约定与 `tl.constexpr`**：核函数签名必须声明 `is_causal: tl.constexpr`（使编译期裁剪分支），且对被屏蔽的 `q_idx < k_idx` 元素加上 `-1e6`（而非 `-inf`，可天然规避全掩码行出现 `(-inf) - (-inf) = NaN`）。榜单加速时可进一步**剪枝上三角循环上限** `max_k_tiles = tl.cdiv((q_idx + 1) * B_q, B_k)`，并对完全位于下三角的非对角块跳过掩码比较。
+4. **SMEM 容量溢出（`OutOfResources: shared memory`）**：当 `D = 128` 且 `B_q = 128, B_k = 64` 配合流水线 `num_stages = 3` 时，单 Block 共享内存需求易突破 SM 上限（A100 164 KB / H100 & B200 228 KB）。应按 `D` 与精度动态下调 `(B_q, B_k)` 至 `(64, 64)` 或 `(64, 32)`，或降低 `num_stages = 2` 并利用 `@triton.autotune` 搜索。
+5. **调试方法**：先完成纯 PyTorch 分块参考实现（`test_flash_forward_pass_pytorch`），再逐行与 Triton 中间张量比对；核内调试使用 `tl.device_print`，尽量避免依赖存在已知 Bug 的 `TRITON_INTERPRET=1`。
+
+</div>
+
+{% details FlashAttention-2 Autograd 封装与 Triton 前向核核心骨架 %}
+
+```python
+import triton
+import triton.language as tl
+import torch
+
+@triton.jit
+def flash_fwd_kernel(
+    Q_ptr, K_ptr, V_ptr, O_ptr, L_ptr,
+    stride_qb, stride_qq, stride_qd,
+    stride_kb, stride_kk, stride_kd,
+    stride_vb, stride_vk, stride_vd,
+    stride_ob, stride_oq, stride_od,
+    stride_lb, stride_lq,
+    N_QUERIES, N_KEYS,
+    scale,
+    D: tl.constexpr,
+    Q_TILE_SIZE: tl.constexpr,
+    K_TILE_SIZE: tl.constexpr,
+    is_causal: tl.constexpr,
+):
+    q_tile_idx = tl.program_id(0)
+    batch_idx = tl.program_id(1)
+
+    Q_block_ptr = tl.make_block_ptr(
+        Q_ptr + batch_idx * stride_qb,
+        shape=(N_QUERIES, D), strides=(stride_qq, stride_qd),
+        offsets=(q_tile_idx * Q_TILE_SIZE, 0),
+        block_shape=(Q_TILE_SIZE, D), order=(1, 0),
+    )
+    K_block_ptr = tl.make_block_ptr(
+        K_ptr + batch_idx * stride_kb,
+        shape=(N_KEYS, D), strides=(stride_kk, stride_kd),
+        offsets=(0, 0), block_shape=(K_TILE_SIZE, D), order=(1, 0),
+    )
+    V_block_ptr = tl.make_block_ptr(
+        V_ptr + batch_idx * stride_vb,
+        shape=(N_KEYS, D), strides=(stride_vk, stride_vd),
+        offsets=(0, 0), block_shape=(K_TILE_SIZE, D), order=(1, 0),
+    )
+    O_block_ptr = tl.make_block_ptr(
+        O_ptr + batch_idx * stride_ob,
+        shape=(N_QUERIES, D), strides=(stride_oq, stride_od),
+        offsets=(q_tile_idx * Q_TILE_SIZE, 0),
+        block_shape=(Q_TILE_SIZE, D), order=(1, 0),
+    )
+    L_block_ptr = tl.make_block_ptr(
+        L_ptr + batch_idx * stride_lb,
+        shape=(N_QUERIES,), strides=(stride_lq,),
+        offsets=(q_tile_idx * Q_TILE_SIZE,),
+        block_shape=(Q_TILE_SIZE,), order=(0,),
+    )
+
+    Q_i = tl.load(Q_block_ptr)
+    O_i = tl.zeros((Q_TILE_SIZE, D), dtype=tl.float32)
+    l_i = tl.zeros((Q_TILE_SIZE,), dtype=tl.float32)
+    m_i = tl.full((Q_TILE_SIZE,), float("-inf"), dtype=tl.float32)
+
+    q_offsets = q_tile_idx * Q_TILE_SIZE + tl.arange(0, Q_TILE_SIZE)[:, None]
+    n_k_tiles = tl.cdiv(N_KEYS, K_TILE_SIZE)
+
+    for j in range(n_k_tiles):
+        K_j = tl.load(K_block_ptr)
+        V_j = tl.load(V_block_ptr)
+
+        S_ij = tl.dot(Q_i, tl.trans(K_j)) * scale
+        if is_causal:
+            k_offsets = j * K_TILE_SIZE + tl.arange(0, K_TILE_SIZE)[None, :]
+            S_ij = tl.where(q_offsets >= k_offsets, S_ij, S_ij - 1e6)
+
+        m_new = tl.maximum(m_i, tl.max(S_ij, axis=1))
+        P_tilde = tl.exp(S_ij - m_new[:, None])
+        alpha = tl.exp(m_i - m_new)
+
+        l_i = alpha * l_i + tl.sum(P_tilde, axis=1)
+        O_i = O_i * alpha[:, None]
+        O_i = tl.dot(P_tilde.to(V_block_ptr.type.element_ty), V_j, acc=O_i)
+        m_i = m_new
+
+        K_block_ptr = K_block_ptr.advance((K_TILE_SIZE, 0))
+        V_block_ptr = V_block_ptr.advance((K_TILE_SIZE, 0))
+
+    O_i = O_i / l_i[:, None]
+    L_i = m_i + tl.log(l_i)
+    tl.store(O_block_ptr, O_i.to(O_block_ptr.type.element_ty))
+    tl.store(L_block_ptr, L_i)
+```
+
+基准测试要求（`flash_benchmarking`）：使用 `triton.testing.do_bench` 在单卡 B200 上，固定 `batch_size = 1`、`is_causal = True`，扫描序列长度 $N \in \{128, 256, \dots, 65536\}$、嵌入维度 $D \in \{16, 32, 64, 128\}$ 与精度 `{bfloat16, float32}` 的笛卡尔积，对比 Triton FA-2 与原生 PyTorch 的前向、反向及端到端延迟。
+
+{% enddetails %}
+
+---
+
+## 5. 分布式数据并行（DDP）：从朴素同步到异步分桶重叠
+
+单卡优化到极限后，需要借助多卡扩展训练吞吐与显存容量。
+
+### 5.1 PyTorch 单机多进程通信基础与基准规范
+
+在单节点多卡环境中，通过 `torch.multiprocessing.spawn` 启动 `world_size` 个进程，每个进程以 `rank`（$0 \dots \text{world\_size}-1$）作为首参进入入口函数，配置 `MASTER_ADDR` / `MASTER_PORT` 后调用 `dist.init_process_group(backend, rank=rank, world_size=world_size)`。
+
+| 分布式术语 | 精确定义 | 示例（2 节点 × 每机 4 卡） |
+| :--- | :--- | :--- |
+| **Node** | 网络中的一台物理计算节点 | 2 台服务器 |
+| **Worker** | 参与分布式训练的一个程序实例（本作业每 Worker 对应 1 进程） | 共 8 个进程 |
+| **World Size** | 进程组内的 Worker 总数 | `world_size = 8` |
+| **Global Rank** | 进程组内全局唯一编号（`0` 为 Master） | `0, 1, ..., 7` |
+| **Local World Size** | 单个物理节点上的局部 Worker 数（单机时等于 World Size） | `local_world_size = 4` |
+| **Local Rank** | 单机内的局部编号（用于绑定 `torch.cuda.set_device(local_rank)`） | 每机均为 `0, 1, 2, 3` |
+
+- **通信后端选择**：本地 CPU 调试使用 `"gloo"`；GPU 训练与基准测试必须使用 `"nccl"`，且每个进程需调用 `torch.cuda.set_device(rank)` 或显式指定 `cuda:{rank}` 避免多进程挤占 `cuda:0`。
+- **NCCL 基准测试纪律（`distributed_communication_single_node`）**：测试 FP32 张量 `{1MB, 10MB, 100MB, 1GB}` 在 `{2, 4, 6}` 张 GPU 上的 `all_reduce` 耗时时，必须先执行 **5 步以上 NCCL 预热**，每次计时末尾调用 `torch.cuda.synchronize()`（**即便传入 `async_op=False`，`dist.all_reduce` 返回时也仅保证 NCCL 核函数已入队 GPU 流，并不代表传输已完成**），最后可用 `dist.all_gather_object` 收集所有 Rank 的耗时做跨卡统计。小消息（1 MB）受固定启动延迟 $\alpha$ 主导，大消息（100 MB–1 GB）进入带宽受限区，随卡数 $N$ 按 Ring 因子 $2\frac{N-1}{N}$ 缓慢上升后趋近饱和。
+
+### 5.2 DDP 四代演进：消除启动开销与暴露通信
+
+朴素 DDP 流程为：**Rank 0 广播初始权重 $\to$ 将批大小 $n$ 均分为 $n/d$（要求 $d \mid n$）$\to$ 各卡独立前反向 $\to$ `All-Reduce` 平均梯度 $\to$ 各卡同步执行优化器步**。它存在两大缺陷：(1) 每个参数发起独立 `All-Reduce` 产生高额发射延迟 $P\alpha$；(2) 所有通信串行阻塞在反向传播结束之后。
+
+| DDP 演进阶段 | 通信调用次数 / 步 | 通信总字节量 | 计算-通信重叠 | 核心机制与性能特征 |
+| :--- | :---: | :---: | :---: | :--- |
+| **1. Naïve DDP** | $P$（参数张量数） | $2\Psi$ | 无 | 数百次小张量同步，$P\alpha$ 发射延迟严重拖慢迭代 |
+| **2. Minimal Flat DDP** | $1$ | $2\Psi$ | 无 | 用 `torch._utils._flatten_dense_tensors` 拼成单张大张量一次 `All-Reduce` 再 `_unflatten_dense_tensors` 写回；消除启动延迟，但整段通信仍暴露在反向尾部 |
+| **3. Overlapped Individual DDP** | $P_{\text{grad}}$ | $2\Psi$ | **有** | 对每个可训练参数注册 `register_post_accumulate_grad_hook`，梯度就绪立即发起 `dist.all_reduce(..., async_op=True)`，并在 `finish_gradient_synchronization()` 统一 `handle.wait()` |
+| **4. Bucketed DDP**（工业标准） | $\lceil \text{Size} / B_{\text{mb}} \rceil$ | $2\Psi$ | **最优** | 按参数**逆序**（与反向梯度产出顺序一致）将若干梯度装入固定上限（典型 25 MB）的连续桶，满桶即异步发射，兼顾低启动延迟与深度流水线重叠 |
+
+```text
+计算流与 NCCL 通信流异步重叠时间线（Compute Stream vs NCCL Stream）：
+Compute Stream  : [Bwd L_n] [Bwd L_{n-1}] [Bwd L_{n-2}] ... [Bwd L_0] | wait() | [div_ & AdamW]
+                      │           │             │                         ▲
+                      ▼           ▼             ▼                         │
+NCCL Comm Stream:   [AllReduce] [AllReduce] [AllReduce] ... [AllReduce]───┘
+                                                                    ▲ 仅尾部少量暴露延迟
+```
+
+<div class="takeaway">
+
+**DDP 异步 Hook 与测试套件四大工程陷阱（务必连续运行 5 次 `pytest` 排查竞态）**
+
+1. **权重绑定（Tied Weights）去重**：官方测试 `ToyModelWithTiedWeights` 中 `self.fc4.weight = self.fc2.weight` 指向内存中同一个 `nn.Parameter` 实例。反向时 Autograd 在 `AccumulateGrad` 节点累加完两处梯度后**仅触发一次** `post_accumulate_grad_hook`。必须在 `__init__` 中按 `id(p)` 去重，确保每个唯一且 `p.requires_grad` 为 `True` 的参数只注册 **1 个 Hook**，否则会重复发起 `all_reduce` 导致梯度翻倍甚至死锁。
+2. **冻结参数的初始化广播**：`ToyModel` 包含 `requires_grad=False` 的随机初始化参数（如冻结 bias）。初始化同步必须对 `module.parameters()`（及 `buffers()`）**全量**从 `rank 0` 执行 `dist.broadcast(..., src=0)`，不能跳过冻结参数；仅在注册梯度同步 Hook 时跳过 `not p.requires_grad`。
+3. **绝对禁止在异步通信未完成前原地修改 `param.grad`**：在 Hook 中调用 `handle = dist.all_reduce(p.grad, op=dist.ReduceOp.SUM, async_op=True)` 后，NCCL 通信流正在异步读写该显存地址。**必须在 `finish_gradient_synchronization()` 调用 `handle.wait()` 之后再执行 `p.grad.div_(world_size)`**！（此外，`SUM` 后除以 `world_size` 在 CPU Gloo 与 GPU NCCL 下均完全兼容，避免 Gloo 对 `ReduceOp.AVG` 的兼容性问题。）
+4. **`handle.wait()` 的真实语义**：对 CUDA 张量调用 `handle.wait()` 并非让 CPU 干等网络传完，而是确保该通信操作已在 GPU 流间插入事件依赖（Event Sync），使得后续依赖该梯度的 `optimizer.step()` 核函数安全排队在通信完成之后；但做端到端计时时仍须额外调用 `torch.cuda.synchronize()`。
+
 </div>
 
 ---
 
-## 5. ZeRO-1 优化器状态切分与 FSDP（ZeRO-3）深入解析
+## 6. 零冗余内存优化：ZeRO-1（优化器切分）与 FSDP（ZeRO-3）
 
-借助下方交互账本，直观感受模型参数量 $\Psi$ 与数据并行度 $N_d$ 变化时，DDP、ZeRO-1、ZeRO-2 与 FSDP (ZeRO-3) 的单卡静态显存压缩比：
+DDP 的致命软肋在于**静态状态全量冗余**：以 AdamW 训练参数量为 $\Psi$ 的模型为例，在纯 FP32 下每卡需存权重（$4\Psi$）、梯度（$4\Psi$）与 AdamW 一/二阶动量 $m, v$（$8\Psi$），合计 **$16\Psi$ Bytes**；在混合精度下需存低精度权重（$2\Psi$）、低精度梯度（$2\Psi$）、FP32 主权重（$4\Psi$）与 FP32 $m, v$（$8\Psi$），同样高达 **$16\Psi$ Bytes**。每增加一张卡，静态显存一字节都不会减少。
+
+通过下方交互式显存账本，拖动**模型参数量 $\Psi$** 与**数据并行度 $N_d$** 滑块，对比 DDP、ZeRO-1、ZeRO-2 与 FSDP（ZeRO-3）的单卡静态显存压缩规律：
 
 <div data-widget="cs336-parallel-mem"></div>
 
-### 5.1 ZeRO-1（`OptimizerStateSharding`）显存节省与参数注册表
+- **动手观察 1（ZeRO-1 的常数地板）**：固定 $\Psi = 70\text{ B}$，将 $N_d$ 从 2 拉到 64——DDP 始终死锁在 **1120 GB**；ZeRO-1 虽然砍掉了绝大部分优化器状态，但最终会撞上 **$4\Psi = 280\text{ GB}$** 的参数+梯度地板（混合精度下）；只有开启 **FSDP（ZeRO-3）** 才能将单卡静态显存线性压缩至 $16\Psi / 64 = \mathbf{17.5\;\text{GB}}$，代价是总通信量从 $2\Psi$ 增至 $3\Psi$（$1.5\times$）。
+- **动手观察 2（双卡 8B 场景）**：设 $\Psi = 8\text{ B}, N_d = 2$，DDP 需 128 GB（含激活在双卡上极其紧张），FSDP 将静态显存直接腰斩至 **64 GB**，为 32K 长上下文留出关键显存空间。
 
-在混合精度训练中，每参数静态显存为 $16\Psi$ 字节（FP16 权重 $2\Psi$ + FP16 梯度 $2\Psi$ + FP32 主权重 $4\Psi$ + AdamW 一阶矩 $m$ $4\Psi$ + 二阶矩 $v$ $4\Psi$）；在纯 FP32 训练中为 $16\Psi$（权重 $4\Psi$ + 梯度 $4\Psi$ + $m$ $4\Psi$ + $v$ $4\Psi$）。当我们将优化器状态切分到 $N_d$ 张卡后，每卡仅保存 $\frac{1}{N_d}$ 的优化器状态（以纯 FP32 AdamW 为例，优化器状态从 $8\Psi$ 降至 $8\Psi / N_d$；混合精度下含主权重的 $12\Psi$ 状态降至 $12\Psi / N_d$）。
+### 6.1 优化器状态切分（`OptimizerStateSharding`）与标准 ZeRO-1 对比
 
-#### `OptimizerStateSharding` 工程实现核心逻辑
+在 Section 6 中，我们通过继承 `torch.optim.Optimizer` 实现一个通用的优化器状态分片包装器：
 
-1. **继承与参数组对齐**：
-   - `OptimizerStateSharding` 继承自 `torch.optim.Optimizer`，构造函数中初始化 `self.local_optimizer = None`（或延迟/增量添加参数组），然后调用 `super().__init__(params, defaults={})`。
-   - 基类构造函数会自动遍历传入的 `params` 并调用子类重写的 `add_param_group(param_group)`！
-2. **参数全局注册表与负载均衡切分**：
-   - 必须维护全局每个参数对应的归属 Rank 映射 `self.param_to_rank: dict[int, int]`（以 `id(p)` 为键，防止权重绑定重复分配）。
-   - 采用**按元素数量（`p.numel()`）贪心均衡分配**（每次将下一个未分配参数指派给当前累计负载最小的 Rank），或按全局一致顺序轮询分配。**注意**：所有 Rank 必须以完全确定性的一致顺序处理 `param_group['params']`，确保全集群对每个参数的归属 Rank 达成绝对共识。
-3. **局部更新与跨卡广播同步**：
-   - 仅将属于 `rank == current_rank` 的参数构成子参数组传给底层 `self.local_optimizer`（若该组在本 Rank 分得 0 个参数则跳过添加或维护空状态）；
-   - 执行 `step()` 时：先 `loss = self.local_optimizer.step(closure, **kwargs)`，随后遍历全部全局参数（去重），由其归属 Rank `owner_rank` 调用 `dist.broadcast(param.data, src=owner_rank)` 同步更新后的权重至其余所有 Rank！
-4. **与论文标准 ZeRO-1（$P_{os}$）的通信量差异**：
-   - **本作业简化版（DDP AllReduce + Broadcast）**：反向阶段执行了完整梯度 AllReduce（通信量 $2\Psi$），优化器步之后又执行一次参数全量 Broadcast（采用 Ring 算法等价于 AllGather，通信量 $\Psi$），总通信量为 **$3\Psi$**（且 Broadcast 若逐参数调用会产生较高的启动延迟）。
-   - **标准 ZeRO-1（DeepSpeed）**：反向阶段直接用 **Reduce-Scatter**（$\Psi$）替代 AllReduce，让每个 Rank 只拿回自己负责分片的完整平均梯度；优化器局部更新后，再用一次 **All-Gather**（$\Psi$）广播新权重，总通信量严格等于 **$2\Psi$**（与传统 DDP 通信量完全持平，零额外通信开销！）。
+1. **构造与参数组钩子**：在 `__init__(self, params, optimizer_cls, **kwargs)` 中初始化状态表（如 `self.rank`、`self.world_size`、`self.local_optimizer`），**必须调用 `super().__init__(params, defaults={})`**。PyTorch 基类构造函数会自动解析 `params`（无论传入迭代器还是 `param_groups` 字典列表）并对每个组调用子类重写的 `add_param_group(param_group)`。
+2. **跨 Rank 确定性均衡分配（`add_param_group`）**：
+   - 该方法既在初始化时被基类调用，也可能在训练中途（如逐步解冻网络层时）被动态调用。
+   - 按 `p.numel()` 贪心将参数分配给当前总元素数最少的 Rank（同时用 `id(p)` 去重防止绑定权重被重复分片）。**所有 Rank 必须按严格相同的确定性遍历顺序执行分配**，从而无需通信即可对每个参数的归属 `owner_rank` 达成全局一致。
+   - 仅将归属于当前 Rank 的参数子集组成局部 `local_group`，送入 `self.local_optimizer`（若某参数组本卡分得 0 个参数则安全跳过或建空组）。
+3. **局部更新与参数广播（`step`）**：先调用 `loss = self.local_optimizer.step(closure, **kwargs)` 仅更新本卡负责的 $1/N_d$ 参数（及其对应的 AdamW $m, v$ 状态），随后遍历全部全局唯一参数，由各参数的 `owner_rank` 调用 `dist.broadcast(p.data, src=owner_rank)` 将最新权重同步至集群所有 Rank。
 
-### 5.2 FSDP（`FullyShardedDataParallel`）架构与预取时序
+| 维度 | 本作业简化版 `OptimizerStateSharding` | 论文标准 ZeRO Stage 1（$P_{os}$，Rajbhandari et al.） |
+| :--- | :--- | :--- |
+| **优化器状态显存** | $8\Psi / N_d$（纯 FP32）或 $12\Psi / N_d$（含主权重） | 相同（均缩减为 $1/N_d$） |
+| **反向梯度通信** | 沿用 DDP 全量 **`All-Reduce`**（$2\Psi$） | 直接使用 **`Reduce-Scatter`**（$\Psi$），每卡只拿回自己负责分片的平均梯度 |
+| **步后参数同步** | 逐参数 **`Broadcast`**（总数据量等价于 **`All-Gather`**，约 $\Psi$，且逐张量发射开销高） | 扁平化连续缓冲 **`All-Gather`**（$\Psi$），低启动开销 |
+| **每步总通信量** | **$3\Psi$**（比 DDP 多 50% 通信量与额外逐参延迟） | **$2\Psi$**（与原生 DDP 通信总量完全持平，零额外带宽代价） |
 
-FSDP 在 ZeRO-1 基础上将模型参数本身也一并切分，把单卡静态显存从线性常数压缩为彻底的 $O(\Psi / N_d)$。实现要点如下：
+### 6.2 完全分片数据并行（`FullyShardedDataParallel` / FSDP）
+
+ZeRO-1 之后，每卡依然冗余保存完整模型权重。FSDP 将权重本身也沿数据并行轴切分，使静态显存彻底降至 $O(\Psi / N_d)$：
 
 ```text
-FSDP 前瞻 2 层预取与反向流流水线（L0, L1, L2, L3 均为 Linear/Embedding）：
+FSDP 前向 2 层前瞻预取（2-Layer Lookahead）与反向流水线：
 Forward:
-  Compute Stream : [AG(L0)] [AG(L1)] [Fwd L0] [Fwd L1] [Fwd L2] [Fwd L3] ...
-                                       |  (L0 完成!) |
-                                       v             v
-  Comm Stream    :                  [AG(L2)]      [AG(L3)]  --> (立即释放 L0 完整权重)
+  Compute Stream : [AG(L0)] [AG(L1)] [Fwd L0]    [Fwd L1]    [Fwd L2]    [Fwd L3] ...
+                                        │           │           │
+                                        ▼(释放 W_L0) ▼(释放 W_L1) ▼(释放 W_L2)
+  Comm Stream    :                   [AG(L2)]    [AG(L3)]    [AG(L4)]
 
 Backward:
-  Compute Stream : ... [Bwd L3]       [Bwd L2]       [Bwd L1]       [Bwd L0] | wait | [Step]
-                         |  (g_L3 就绪) |              |              |
-                         v              v              v              v
-  Comm Stream    : [RS(g_L3)]     [RS(g_L2)]     [RS(g_L1)]     [RS(g_L0)]
-                   (用毕释放 W_L3)
+  Compute Stream : ... [Bwd L3]       [Bwd L2]       [Bwd L1]       [Bwd L0] | wait | [AdamW]
+                          │ (释放 W_L3)  │ (释放 W_L2)  │              │
+                          ▼              ▼              ▼              ▼
+  Comm Stream    :    [RS(g_L3)]     [RS(g_L2)]     [RS(g_L1)]     [RS(g_L0)]
 ```
 
-1. **层筛选与 1D 分片规则**：
-   - 递归遍历 `module`，仅对 `Linear` 和 `Embedding` 层权重沿第 0 维切分（`chunk` 或 `pad` 至能被 `world_size` 整除，保证 `all_gather` 与 `reduce_scatter` 张量形状整齐）；`RMSNorm` 等小层保持各卡复制，反向梯度仅需异步 `all_reduce`。
-   - 将原参数替换或重新赋值为本地分片张量，保留原始形状元信息（`orig_shape`）与填充长度，以便 `optimizer` 直接在分片后的 `nn.Parameter` 上创建与管理分片动量！
-2. **前向 2-Layer Lookahead 预取规则**：
-   - 为每层注册 `forward_pre_hook` 与 `forward_hook`。第 $k$ 层执行完前向计算（`forward_hook`）时，**立即释放第 $k$ 层的完整权重缓存（还原为分片视图），并异步发起第 $k+2$ 层的权重 `all_gather`**（仅前两层在模型入口或预热阶段提前发起）。这样任意时刻最多同时存在当前层、下一层与预取层的完整权重，在控制峰值显存的同时将通信完全隐藏在相邻层的矩阵计算中。
-3. **`compute_dtype` 混合精度无缝契约（对齐 `tests/test_fsdp.py`）**：
-   - 主权重（Master weight）始终维持 **FP32** 存储；
-   - 发起 `all_gather` 前，将本地 FP32 权重切片先转为 `compute_dtype`（通信带宽减半！）；
-   - 前向计算使用重构出的 `compute_dtype` 完整权重，算毕丢弃完整权重并恢复 FP32 分片指向；
-   - 反向传播前重新 `all_gather` 出 `compute_dtype` 完整权重用于计算输入梯度 `grad_input` 与权重梯度 `grad_weight`，计算完成后释放完整权重，将梯度转回 **FP32** 再执行 `reduce_scatter`（或本地切片求和后转 FP32），确保最终 `param.grad.shape == param.data.shape` 且 `param.grad.dtype == torch.float32`！
+<div class="takeaway">
 
-<div class="callout" markdown="1">
-**FSDP 混合精度关键细节：为什么 `Embedding` 与 `Linear` 的 `grad_fn` 钩子行为不同？**
-参考 `tests/test_fsdp.py` 中的 `_apply_mixed_precision_hooks`：`Linear` 在反向计算 `grad_input = grad_output @ W` 时仍然依赖完整权重 `W`，因此在反向阶段同样需要 `all_gather` 恢复权重；而 `Embedding` 的反向传播仅是将 `grad_output` 按 `token_ids` 散列累加至词表行，不需要读取 `Embedding.weight` 的数值，只需确保梯度容器形状与精度正确并完成 `reduce_scatter` 即可（尽管统一按层 pre/post hook 管理也完全正确）。
+**FSDP 核心设计契约（严格对齐 `Problem (fsdp)` 与 `tests/test_fsdp.py`）**
+
+1. **分片对象筛选**：递归遍历 `module`，仅对计算与显存占主导的 **`Linear`** 与 **`Embedding`** 层权重做分片（若第 0 维不能被 `world_size` 整除，进行 1D 展平填充或末尾 Padding 后切分，并记录原始 `orig_shape` 与 `numel`）；对参数量极小的 **`RMSNorm`** 等层保留各卡全量复制（反向仅做梯度 `all_reduce`），避免得不偿失的通信启动延迟。
+2. **与 Assignment 1 `AdamW` 无缝兼容**：将分片层的 `weight` 替换为指向本地 $1/N_d$ 切片的 `nn.Parameter`，这样外部标准的 `AdamW(fsdp_model.parameters())` 自动只为本地切片分配一/二阶动量，无需自定义优化器。
+3. **2 层前瞻预取（2-Layer Lookahead）与即时释放**：前向中，仅在前两层之前预热发起 `all_gather`；第 $k$ 层前向完成后，**立刻释放第 $k$ 层的完整权重并恢复分片视图，同时异步发起第 $k+2$ 层的 `all_gather`**。反向传播中，每层使用前需重新 `all_gather` 权重（供计算输入梯度），反向算完立刻释放完整权重，并对产生的全量权重梯度发起异步 **`reduce_scatter`**（将平均后的本卡梯度切片写入本地 `param.grad`）。
+4. **`compute_dtype` 混合精度通信减半法则**：主权重与优化器更新始终维持 **FP32**；当传入 `compute_dtype`（如 `torch.bfloat16`）时，**先将本地 FP32 权重切片降精度转为 `compute_dtype` 再发起 `all_gather`**（直接将前向与反向的权重通信量减半！）；在计算完成后，将低精度梯度还原回 **FP32** 完成 `reduce_scatter` 与本地累加，确保优化器步始终读取精确的 FP32 `param.grad`。
+
 </div>
 
+**`fsdp_accounting` 峰值显存与重叠验证**：
+- 对比 Section 6（ZeRO-1）：在 2 卡 `xl` 模型（约 2.1B 参数，纯 FP32 下全量权重 $4\Psi \approx 8.4\text{ GB}$，全量梯度 $4\Psi \approx 8.4\text{ GB}$）上，忽略瞬态 `all_gather` 预分配缓冲时，FSDP 将每卡常驻权重与常驻梯度进一步各砍半，再节省约 $\frac{N_d - 1}{N_d} \cdot 8\Psi$（2 卡即省 $4\Psi$，FP32 下约半份权重 + 半份梯度；在混合精度含 FP32 主权重下则从 $4\Psi + 12\Psi/N_d$ 降至 $16\Psi/N_d$）。
+- 通过 Nsight 观察 2 卡 `xl` 轨迹：若每层 `all_gather` 在前两层计算结束前已落入就绪状态（Compute Stream 无空泡等待 `ncclKernel_AllGather`），则权重通信被完全隐藏；反之若出现明显同步空隙，则说明单卡微批过小或跨卡带宽成为瓶颈——这正是下一节定量建模要回答的核心问题。
+
 ---
 
-## 6. 多维并行缩放模型与 8B Leaderboard 优化全景
+## 7. 多维并行通信建模与缩放上限完整推导
 
-### 6.1 通信-计算均衡临界点总结表
+除数据并行（DP / FSDP）外，大规模训练还涉及**张量并行（TP，沿输入/输出维切分权重矩阵）**、**流水线并行（PP，按层切分阶段）**与**专家并行（EP，切分 MoE 专家）**（延伸阅读见 *TPU Scaling Book* [6] 与 *The Ultra-Scale Playbook* [7]）。本节完整推导 DP、FSDP、TP 及 2D 混合并行（FSDP + TP）的计算-通信临界平衡点。
 
-在每元素 2 字节（FP16/BF16）、算力 $C$（FLOP/s）、单向出站带宽 $W$（Bytes/s）、批大小 $B$、隐藏维 $D$、FFN 中间维 $D_{\text{FF}}$ 的 SwiGLU 层假设下，各并行策略的计算量、通信时间及不成为瓶颈的设备数上限如下（含精确环系数 $\frac{N-1}{N}$ 与大集群近似 $\frac{N-1}{N}\to 1$）：
+### 7.1 理想环（Ring）集合通信原语与耗时公式
 
-| 并行策略 | 阶段 | 单卡计算时间 $T_{\text{comp}}$ | 通信时间 $T_{\text{comm}}$ | 不受通信限制上限（精确 / 渐近） |
+设集群有 $N$ 台设备（编号 $0 \dots N-1$），全互联，每台设备单向出站（egress）带宽为 $W$（Bytes/s），完整张量大小为 $S$ Bytes。
+
+| 通信原语 | 输入 / 输出状态 | Ring 算法核心步骤（共 $N-1$ 步） | 精确耗时 |
+| :--- | :--- | :--- | :---: |
+| **Ring All-Gather** | 每卡持有 $x_i$（$S/N$）$\to$ 每卡获得完整 $x$（$S$） | 每步同时向右邻居发 1 块 $S/N$、从左邻居收 1 块 | $\dfrac{N-1}{N}\dfrac{S}{W}$ |
+| **Ring Reduce-Scatter** | 每卡持有完整 $x^{(i)}$（$S$）$\to$ 每卡获得规约切片 $y_i$（$S/N$） | 切分为 $N$ 块，第 $t$ 步设备 $i$ 发送 $y_{(i-t)\bmod N}$ 给 $(i+1)\bmod N$，接收 $z_{(i-t-1)\bmod N}$ 并累加到局部和 | $\dfrac{N-1}{N}\dfrac{S}{W}$ |
+| **Ring All-Reduce** | 每卡持有完整 $x^{(i)}$（$S$）$\to$ 每卡获得完整规约和 $y$（$S$） | **Reduce-Scatter + All-Gather** 两阶段串联 | $2\dfrac{N-1}{N}\dfrac{S}{W}$ |
+
+<div class="intuition-box">
+
+**为什么不能直接用朴素环传完整张量做 All-Reduce？（`alternate_ring_all_reduce`）**
+
+如果跳过切分，每步 $t = 1 \dots N-1$ 让设备 $i$ 直接向 $(i+1)\bmod N$ 发送完整张量 $x^{((i-t+1)\bmod N)}$（大小 $S$），接收后累加到 $y$：
+- 耗时为 **$(N-1)\dfrac{S}{W}$**（因为共 $N-1$ 步，每步每台设备以带宽 $W$ 发送完整体积 $S$）。
+- 对比标准 Ring All-Reduce 的 $2\frac{N-1}{N}\frac{S}{W}$，朴素环传输量放大了 **$\frac{N}{2}$ 倍**——卡数越多，效率劣化越呈线性崩塌！分块流水线（Reduce-Scatter + All-Gather）将通信量严格锁死在 $O(1) \cdot S$ 而不随卡数 $N$ 爆炸。
+
+</div>
+
+### 7.2 基准算子：SwiGLU FFN 前向与反向方程
+
+所有后续计算均基于单个 **FP16（2 Bytes/元素）** SwiGLU FFN 层，输入 $x \in \mathbb{R}^{B \times D}$，权重 $W_1, W_2 \in \mathbb{R}^{D \times D_{\text{FF}}}$，$W_3 \in \mathbb{R}^{D_{\text{FF}} \times D}$，加速卡算力 $C$（FLOP/s），仅计矩阵乘（$(A, K) \times (K, C)$ 耗时 $2AKC$ FLOPs）：
+
+- **前向传播（3 个 GEMM，总计 $6 B D D_{\text{FF}}$ FLOPs）**：
+  $$x_1 = x W_1, \qquad x_2 = x W_2, \qquad z = f(x_1) * x_2, \qquad y = z W_3$$
+- **反向传播（6 个 GEMM，总计 $12 B D D_{\text{FF}}$ FLOPs）**：
+  $$\begin{aligned}
+  dz &= dy\, W_3^\top, & dx_2 &= dz * f(x_1), & dx_1 &= dz * f'(x_1) * x_2 \\
+  dx &= dx_1 W_1^\top + dx_2 W_2^\top, & dW_3 &= z^\top dy, & dW_2 &= x^\top dx_2, \qquad dW_1 = x^\top dx_1
+  \end{aligned}$$
+
+### 7.3 DP、FSDP 与 TP 一维缩放上限逐项推导
+
+因为计算与通信可流水重叠，只要满足 **$T_{\text{comm}} \le T_{\text{comp}}$** 系统就处于计算受限（Compute-bound）状态；一旦 $T_{\text{comm}} > T_{\text{comp}}$ 即撞上通信瓶颈。
+
+<div class="formula-card">
+
+**一、数据并行 DP（`data_parallel_calcs`）**
+
+每卡分得批切片 $x^{(i)} \in \mathbb{R}^{(B/N_{\text{DP}}) \times D}$。前向无通信；反向产生局部梯度 $dW_1^{(i)}, dW_2^{(i)}, dW_3^{(i)}$ 后，需对三张权重梯度（总字节数 $S = 3 \times 2 D D_{\text{FF}} = 6 D D_{\text{FF}}$）做 `All-Reduce`：
+
+1. **单卡反向计算时间**：
+   $$T_{\text{comp, bwd}}^{\text{DP}} = \frac{12 B D D_{\text{FF}}}{N_{\text{DP}}\, C}$$
+2. **反向通信时间**：
+   $$T_{\text{comm, bwd}}^{\text{DP}} = 2\,\frac{N_{\text{DP}} - 1}{N_{\text{DP}}}\,\frac{6 D D_{\text{FF}}}{W} = \frac{N_{\text{DP}} - 1}{N_{\text{DP}}}\,\frac{12 D D_{\text{FF}}}{W}$$
+3. **计算受限临界点**：令 $T_{\text{comm, bwd}}^{\text{DP}} \le T_{\text{comp, bwd}}^{\text{DP}}$，消去两侧公共正因子 $\frac{12 D D_{\text{FF}}}{N_{\text{DP}}}$：
+   $$\frac{N_{\text{DP}} - 1}{W} \le \frac{B}{C} \implies \mathbf{N_{\text{DP}} \le 1 + \frac{B W}{C}} \;\left(\approx \frac{B W}{C}\right)$$
+
+*结构洞察*：$D$ 与 $D_{\text{FF}}$ 完全约去！DP 的可扩展卡数只受**批大小 $B$** 与硬件**带宽-算力比 $W/C$** 控制。
+
+---
+
+**二、完全分片数据并行 FSDP（`fsdp_calcs`）**
+
+每卡持有权重切片 $W_{1,2,3}^{(i)}$（每张大小 $\frac{D D_{\text{FF}}}{N_{\text{FSDP}}}$）。前向先做 1 次三权重 `All-Gather`（$S = 6 D D_{\text{FF}}$）；反向做 1 次三权重 `All-Gather` + 1 次三梯度 `Reduce-Scatter`（总通信等价于 1 次 `All-Reduce`）：
+
+- **前向**：$T_{\text{comp, fwd}} = \dfrac{6 B D D_{\text{FF}}}{N_{\text{FSDP}} C}$，$\;T_{\text{comm, fwd}} = \dfrac{N_{\text{FSDP}} - 1}{N_{\text{FSDP}}}\dfrac{6 D D_{\text{FF}}}{W} \implies \mathbf{N_{\text{FSDP}} \le 1 + \frac{B W}{C}}$；
+- **反向**：$T_{\text{comp, bwd}} = \dfrac{12 B D D_{\text{FF}}}{N_{\text{FSDP}} C}$，$\;T_{\text{comm, bwd}} = 2\dfrac{N_{\text{FSDP}} - 1}{N_{\text{FSDP}}}\dfrac{6 D D_{\text{FF}}}{W} \implies \mathbf{N_{\text{FSDP}} \le 1 + \frac{B W}{C}}$。
+
+*结构洞察*：FSDP 前向的计算量与通信量恰好都是反向的一半，因此前向、反向与传统 DP 的**最大不阻塞卡数上限完全相同**！
+
+---
+
+**三、张量并行 TP（`tp_calcs`）**
+
+采用 Megatron 经典配对：**$W_1, W_2$ 列并行**（Column-Parallel）切分输出维，每卡形状 $(D, \frac{D_{\text{FF}}}{N_{\text{TP}}})$；**$W_3$ 行并行**（Row-Parallel）切分输入维，每卡形状 $(\frac{D_{\text{FF}}}{N_{\text{TP}}}, D)$。因为逐元素运算 $z^{(i)} = f(x_1^{(i)}) * x_2^{(i)}$ 在切分维上天然解耦，前向中间省去通信，仅在 $y^{(i)} = z^{(i)} W_3^{(i)}$ 后执行 **1 次 `All-Reduce`**（张量体积 $S = 2BD$ Bytes）。
+
+- **TP 完整反向传播方程（对应 `tp_calcs` (a)）**：给定各卡均持有的完整上游梯度 $dy \in \mathbb{R}^{B \times D}$：
+  $$\begin{aligned}
+  dz^{(i)} &= dy\, (W_3^{(i)})^\top, & dW_3^{(i)} &= (z^{(i)})^\top dy \\
+  dx_2^{(i)} &= dz^{(i)} * f(x_1^{(i)}), & dx_1^{(i)} &= dz^{(i)} * f'(x_1^{(i)}) * x_2^{(i)} \\
+  dW_2^{(i)} &= x^\top dx_2^{(i)}, & dW_1^{(i)} &= x^\top dx_1^{(i)} \\
+  dx^{(i)} &= dx_1^{(i)} (W_1^{(i)})^\top + dx_2^{(i)} (W_2^{(i)})^\top, & dx &= \text{all-reduce}\!\left(\{dx^{(i)}\}_{i=0}^{N_{\text{TP}}-1}\right)
+  \end{aligned}$$
+  可见反向传播也恰好只需 **1 次 `All-Reduce`**（作用于 $dx$，同样为 $2BD$ Bytes），而三张分片权重梯度 $dW_{1,2,3}^{(i)}$ 均在本地直接算出，无需额外同步！
+
+- **通信与计算平衡点**：
+  - 单卡计算时间：前向 $T_{\text{comp, fwd}} = \dfrac{6 B D D_{\text{FF}}}{N_{\text{TP}} C}$，反向 $T_{\text{comp, bwd}} = \dfrac{12 B D D_{\text{FF}}}{N_{\text{TP}} C}$；
+  - 通信时间（前向与反向相同）：$T_{\text{comm}} = 2\dfrac{N_{\text{TP}} - 1}{N_{\text{TP}}}\dfrac{2 B D}{W} = \dfrac{N_{\text{TP}} - 1}{N_{\text{TP}}}\dfrac{4 B D}{W}$；
+  - **前向临界点**（更紧）：$\dfrac{N_{\text{TP}} - 1}{N_{\text{TP}}}\dfrac{4 B D}{W} \le \dfrac{6 B D D_{\text{FF}}}{N_{\text{TP}} C} \implies \mathbf{N_{\text{TP}} \le 1 + \frac{3 D_{\text{FF}} W}{2 C}}$；
+  - **反向临界点**：$\dfrac{N_{\text{TP}} - 1}{N_{\text{TP}}}\dfrac{4 B D}{W} \le \dfrac{12 B D D_{\text{FF}}}{N_{\text{TP}} C} \implies \mathbf{N_{\text{TP}} \le 1 + \frac{3 D_{\text{FF}} W}{C}}$。
+
+*结构洞察*：$B$ 与 $D$ 完全约去！TP 的扩展上限与 Batch Size 无关，只取决于模型宽度 **$D_{\text{FF}}$** 与节点内高带宽 $W$。
+
+</div>
+
+### 7.4 二维混合并行（FSDP + TP）最优扩展上限推导（`fsdp_tp_calcs`）
+
+为什么必须组合二维并行？单独拉大 Batch Size 会撞上**临界批大小**（Critical Batch Size）上限——梯度噪声过小会损失 SGD 的隐式正则化并降低样本效率；而单靠模型尺寸又受 [Scaling Laws](../asst3-scaling/) 约束。将 $N = N_{\text{TP}} \cdot N_{\text{FSDP}}$ 台设备排成二维网格 $(i, j)$：
+- $W_1, W_2$ 同时沿 $D_{\text{FF}}$（TP 轴）和 $D$（FSDP 轴）双重切分，每卡持有 $W_1^{(i,j)}, W_2^{(i,j)} \in \mathbb{R}^{(D/N_{\text{FSDP}}) \times (D_{\text{FF}}/N_{\text{TP}})}$，$W_3^{(i,j)} \in \mathbb{R}^{(D_{\text{FF}}/N_{\text{TP}}) \times (D/N_{\text{FSDP}})}$；
+- 输入沿批维切分 $x^{(j)} \in \mathbb{R}^{(B/N_{\text{FSDP}}) \times D}$。
+
+**考察前向传播**：
+1. **单卡计算耗时（(a)）**：
+   $$T_{\text{comp}} = \frac{6 B D D_{\text{FF}}}{N_{\text{TP}}\, N_{\text{FSDP}}\, C}$$
+2. **两轴各自通信耗时（(b)）**：
+   - **FSDP 轴**（对已按 TP 切分后的三张权重做 `All-Gather`，体积 $S_{\text{FSDP}} = \frac{6 D D_{\text{FF}}}{N_{\text{TP}}}$）：
+     $$T_{\text{FSDP}} = \frac{N_{\text{FSDP}} - 1}{N_{\text{FSDP}}}\,\frac{6 D D_{\text{FF}}}{N_{\text{TP}}\, W}$$
+   - **TP 轴**（对批切分后的激活 $y^{(i,j)} \in \mathbb{R}^{(B/N_{\text{FSDP}}) \times D}$ 做 `All-Reduce`，体积 $S_{\text{TP}} = \frac{2 B D}{N_{\text{FSDP}}}$）：
+     $$T_{\text{TP}} = 2\,\frac{N_{\text{TP}} - 1}{N_{\text{TP}}}\,\frac{2 B D}{N_{\text{FSDP}}\, W} = \frac{N_{\text{TP}} - 1}{N_{\text{TP}}}\,\frac{4 B D}{N_{\text{FSDP}}\, W}$$
+   当两轴使用独立链路可完全重叠时，总通信时间为：
+   $$T_{\text{comm}}^{\text{overlap}} = \max\!\left(\frac{N_{\text{FSDP}} - 1}{N_{\text{FSDP}}}\,\frac{6 D D_{\text{FF}}}{N_{\text{TP}}\, W},\;\; \frac{N_{\text{TP}} - 1}{N_{\text{TP}}}\,\frac{4 B D}{N_{\text{FSDP}}\, W}\right)$$
+
+<div class="formula-card">
+
+**2D 并行最大可扩展卡数 $N = N_{\text{TP}} N_{\text{FSDP}}$ 严格求解（(c) & (d)）**
+
+**情形一：独立网络资源（FSDP 与 TP 通信可重叠，对应 (c)）**
+
+要求 $\max(T_{\text{FSDP}}, T_{\text{TP}}) \le T_{\text{comp}}$，即同时满足两条相互解耦的不等式：
+
+$$\begin{cases}
+\dfrac{N_{\text{FSDP}} - 1}{N_{\text{FSDP}}}\dfrac{6 D D_{\text{FF}}}{N_{\text{TP}} W} \le \dfrac{6 B D D_{\text{FF}}}{N_{\text{TP}} N_{\text{FSDP}} C} \implies N_{\text{FSDP}} \le 1 + \dfrac{B W}{C} \\[10pt]
+\dfrac{N_{\text{TP}} - 1}{N_{\text{TP}}}\dfrac{4 B D}{N_{\text{FSDP}} W} \le \dfrac{6 B D D_{\text{FF}}}{N_{\text{TP}} N_{\text{FSDP}} C} \implies N_{\text{TP}} \le 1 + \dfrac{3 D_{\text{FF}} W}{2 C}
+\end{cases}$$
+
+两上限相乘即得最大总设备数（二次方随 $W/C$ 扩展！）：
+
+$$N \le \left(1 + \frac{B W}{C}\right)\left(1 + \frac{3 D_{\text{FF}} W}{2 C}\right) \approx \frac{3 B D_{\text{FF}} W^2}{2 C^2}$$
+
+---
+
+**情形二：共享同一网络资源（两轴通信不可重叠，耗时相加，对应 (d)）**
+
+要求 $T_{\text{FSDP}} + T_{\text{TP}} \le T_{\text{comp}}$：
+
+$$\frac{N_{\text{FSDP}} - 1}{N_{\text{FSDP}}}\,\frac{6 D D_{\text{FF}}}{N_{\text{TP}} W} + \frac{N_{\text{TP}} - 1}{N_{\text{TP}}}\,\frac{4 B D}{N_{\text{FSDP}} W} \le \frac{6 B D D_{\text{FF}}}{N_{\text{TP}} N_{\text{FSDP}} C}$$
+
+两边同乘 $\dfrac{N_{\text{TP}} N_{\text{FSDP}} W}{2 D}$ 化简为关于 $(N_{\text{FSDP}}, N_{\text{TP}})$ 的线性约束：
+
+$$3 D_{\text{FF}} (N_{\text{FSDP}} - 1) + 2 B (N_{\text{TP}} - 1) \le \frac{3 B D_{\text{FF}} W}{C}$$
+
+移项并记右端常数为 $K \triangleq \dfrac{3 B D_{\text{FF}} W}{C} + 3 D_{\text{FF}} + 2 B$，则 $3 D_{\text{FF}} N_{\text{FSDP}} + 2 B N_{\text{TP}} \le K$。由均值不等式（AM-GM）：
+
+$$2 \sqrt{\big(3 D_{\text{FF}} N_{\text{FSDP}}\big)\big(2 B N_{\text{TP}}\big)} \le 3 D_{\text{FF}} N_{\text{FSDP}} + 2 B N_{\text{TP}} \le K$$
+
+两边平方整理即得精确上界（当且仅当 $3 D_{\text{FF}} N_{\text{FSDP}} = 2 B N_{\text{TP}}$，即 $\dfrac{N_{\text{TP}}^*}{N_{\text{FSDP}}^*} = \dfrac{3 D_{\text{FF}}}{2 B}$ 时取等号）：
+
+$$N = N_{\text{TP}} N_{\text{FSDP}} \le \frac{\left(\dfrac{3 B D_{\text{FF}} W}{C} + 3 D_{\text{FF}} + 2 B\right)^2}{24 B D_{\text{FF}}}$$
+
+在大规模极限（忽略低阶项，等价于 $\frac{N-1}{N} \approx 1$）下：
+
+$$N_{\max}^{\text{shared}} \approx \frac{\left(\frac{3 B D_{\text{FF}} W}{C}\right)^2}{24 B D_{\text{FF}}} = \frac{3 B D_{\text{FF}} W^2}{8 C^2} = \mathbf{\frac{1}{4}\, N_{\max}^{\text{overlap}}}$$
+
+</div>
+
+### 7.5 一维与二维并行缩放结论速查表
+
+| 并行策略 | 阶段 | 单卡计算时间 $T_{\text{comp}}$ | 通信时间 $T_{\text{comm}}$ | 计算受限卡数上限（精确 / 渐近） |
 | :--- | :---: | :---: | :---: | :--- |
-| **DP** ($N_{\text{DP}}$) | 反向 | $\frac{12 B D D_{\text{FF}}}{N_{\text{DP}} C}$ | $2 \frac{N_{\text{DP}}-1}{N_{\text{DP}}} \frac{6 D D_{\text{FF}}}{W}$ | $N_{\text{DP}} \le 1 + \frac{BW}{C} \;\left(\approx \frac{BW}{C}\right)$ |
-| **FSDP** ($N_{\text{FSDP}}$) | 前向 | $\frac{6 B D D_{\text{FF}}}{N_{\text{FSDP}} C}$ | $\frac{N_{\text{FSDP}}-1}{N_{\text{FSDP}}} \frac{6 D D_{\text{FF}}}{W}$ | $N_{\text{FSDP}} \le 1 + \frac{BW}{C} \;\left(\approx \frac{BW}{C}\right)$ |
-| **FSDP** ($N_{\text{FSDP}}$) | 反向 | $\frac{12 B D D_{\text{FF}}}{N_{\text{FSDP}} C}$ | $2 \frac{N_{\text{FSDP}}-1}{N_{\text{FSDP}}} \frac{6 D D_{\text{FF}}}{W}$ | $N_{\text{FSDP}} \le 1 + \frac{BW}{C} \;\left(\approx \frac{BW}{C}\right)$ |
-| **TP** ($N_{\text{TP}}$) | 前向 | $\frac{6 B D D_{\text{FF}}}{N_{\text{TP}} C}$ | $\frac{N_{\text{TP}}-1}{N_{\text{TP}}} \frac{4 B D}{W}$ | $N_{\text{TP}} \le 1 + \frac{3 D_{\text{FF}} W}{2 C} \;\left(\approx \frac{3 D_{\text{FF}} W}{2 C}\right)$ |
-| **TP** ($N_{\text{TP}}$) | 反向 | $\frac{12 B D D_{\text{FF}}}{N_{\text{TP}} C}$ | $\frac{N_{\text{TP}}-1}{N_{\text{TP}}} \frac{4 B D}{W}$ | $N_{\text{TP}} \le 1 + \frac{3 D_{\text{FF}} W}{C} \;\left(\approx \frac{3 D_{\text{FF}} W}{C}\right)$ |
-
-### 6.2 8B Leaderboard（双卡 B200, `ctx_len=32768`）显存与优化解剖
-
-观察第 9 节 Leaderboard 提供的 8B 模型配置：`vocab_size=151936, d_model=4096, d_ff=11008, num_layers=34, num_heads=32, batch_size=2, ctx_len=32768`（BF16）：
-- **模型静态参数量**：Embedding $151936 \times 4096 \approx 0.62\text{B}$；34 层（Attention $4 d^2 +$ SwiGLU $3 d \cdot d_{\text{ff}}$）$\approx 34 \times 202\text{M} \approx 6.88\text{B}$；LM Head $0.62\text{B}$，总计约 **$8.12\text{B}$ 参数**。
-- **为什么朴素前向直接爆显存？**
-  - 仅看最终 Logits 张量 `[batch=2, seq=32768, vocab=151936]`（BF16）：元素总数 $9.96 \times 10^9$，单张张量即占用 **$19.9\text{ GB}$**！反向若再保存 FP32 Logits 或交叉熵中间概率张量，瞬间再吞噬 **40 GB** 显存；
-  - 若使用未分块原生注意力，单层 32 头 $S, P$ 矩阵尺寸为 $2 \times 32 \times 32768^2 \times 2\text{ B} = \mathbf{137.4\text{ GB}}$，直接超越单卡 HBM 容量！
-- **通关三大必杀技**：
-  1. **Triton FlashAttention-2（前向 + 双遍历 Triton 反向 + 因果块跳过）**：将注意力中间激活从 137.4 GB/层 压至仅 $O(N)$ 的 $L, D$ 向量（几 MB）；
-  2. **分块融合 LM Head + Cross-Entropy**：按序列维块（如每次 1024 或 2048 个 Token）切分隐藏状态 `H_chunk @ W_lm_head^T`，片上/分块直接计算 `logsumexp` 与标量 Loss 并当场算出 `dH_chunk` 与累加 `dW_lm_head`，彻底消除 19.9 GB Logits 物化；
-  3. **多卡 FSDP / TP + 选择性 Activation Checkpointing + Fused AdamW**：将 $8.12\text{B}$ 权重与 AdamW 状态均摊至 2 张 B200，并对长上下文 MLP/TransformerBlock 按需加装检查点，即可稳健跑进显存红线并大幅击败 10 秒基线。
+| **DP** ($N_{\text{DP}}$) | 反向 | $\frac{12 B D D_{\text{FF}}}{N_{\text{DP}} C}$ | $\frac{N_{\text{DP}}-1}{N_{\text{DP}}} \frac{12 D D_{\text{FF}}}{W}$ | $N_{\text{DP}} \le 1 + \frac{B W}{C}$ |
+| **FSDP** ($N_{\text{FSDP}}$) | 前向 | $\frac{6 B D D_{\text{FF}}}{N_{\text{FSDP}} C}$ | $\frac{N_{\text{FSDP}}-1}{N_{\text{FSDP}}} \frac{6 D D_{\text{FF}}}{W}$ | $N_{\text{FSDP}} \le 1 + \frac{B W}{C}$ |
+| **FSDP** ($N_{\text{FSDP}}$) | 反向 | $\frac{12 B D D_{\text{FF}}}{N_{\text{FSDP}} C}$ | $\frac{N_{\text{FSDP}}-1}{N_{\text{FSDP}}} \frac{12 D D_{\text{FF}}}{W}$ | $N_{\text{FSDP}} \le 1 + \frac{B W}{C}$ |
+| **TP** ($N_{\text{TP}}$) | 前向 | $\frac{6 B D D_{\text{FF}}}{N_{\text{TP}} C}$ | $\frac{N_{\text{TP}}-1}{N_{\text{TP}}} \frac{4 B D}{W}$ | $N_{\text{TP}} \le 1 + \frac{3 D_{\text{FF}} W}{2 C}$ |
+| **TP** ($N_{\text{TP}}$) | 反向 | $\frac{12 B D D_{\text{FF}}}{N_{\text{TP}} C}$ | $\frac{N_{\text{TP}}-1}{N_{\text{TP}}} \frac{4 B D}{W}$ | $N_{\text{TP}} \le 1 + \frac{3 D_{\text{FF}} W}{C}$ |
+| **2D (独立链路)** | 前向 | $\frac{6 B D D_{\text{FF}}}{N C}$ | $\max(T_{\text{FSDP}}, T_{\text{TP}})$ | $N \le \left(1 + \frac{BW}{C}\right)\left(1 + \frac{3 D_{\text{FF}} W}{2 C}\right) \approx \frac{3 B D_{\text{FF}} W^2}{2 C^2}$ |
+| **2D (共享链路)** | 前向 | $\frac{6 B D D_{\text{FF}}}{N C}$ | $T_{\text{FSDP}} + T_{\text{TP}}$ | $N \le \frac{(\frac{3 B D_{\text{FF}} W}{C} + 3 D_{\text{FF}} + 2 B)^2}{24 B D_{\text{FF}}} \approx \frac{3 B D_{\text{FF}} W^2}{8 C^2}$ |
 
 ---
 
-## 7. 深度推导与自测思考题
+## 8. 8B 模型双卡 B200 排行榜（Leaderboard）系统优化全景
 
-{% details 自测题 1：FlashAttention-2 反向传播中 D_i 恒等式的严格证明与 SRAM 字节预算核算 %}
+第 9 节 Leaderboard 要求在 **2 张 B200 GPU** 上，对一个 **8B 参数、32K 上下文长度**的因果语言模型执行完整单步训练（前向 + 交叉熵损失 + 反向 + `AdamW.step()`），保证数值行为与 `cs336_basics` 等价、使用纯自研实现、在空 PyTorch/Triton 缓存下 **10 分钟内**完成编译与评测（`triton.testing.do_bench(train_step, rep=30_000, warmup=10_000)`），并大幅击败 **10 秒** 朴素基线（提交至 `github.com/stanford-cs336/assignment2-systems-leaderboard`）。
 
-**题目**：
-1. 请不依赖矩阵迹技巧，直接从分量级链式法则证明 $dS_{ij} = P_{ij}(dP_{ij} - D_i)$，其中 $D_i = \sum_{r=1}^{d} O_{ir} dO_{ir}$。
-2. 设某 GPU 单 SM 可用 Shared Memory 为 164 KB，FP16/BF16 注意力设定 $d = 128$，$B_q = 64, B_k = 64$，前向核函数设置 `num_stages = 2`（双缓冲加载 $K, V$）。请估算该核函数单个 Thread Block 所需的 SRAM 最小容量，判断是否会超出 SMEM 上限？
+### 8.1 8B 榜单配置与显存爆炸解剖
 
-**完整解答**：
-1. **分量级证明**：
-   对第 $i$ 行有 $O_{ir} = \sum_{m=1}^{N_k} P_{im} V_{mr}$ 与 $P_{im} = \frac{e^{S_{im}}}{\sum_t e^{S_{it}}}$。
-   根据链式法则，$S_{ij}$ 通过全部 $P_{im}$ 影响输出 $O_{ir}$：
-   $$dS_{ij} = \sum_{m=1}^{N_k} \frac{\partial P_{im}}{\partial S_{ij}} \frac{\partial \mathcal{L}}{\partial P_{im}} = \sum_{m=1}^{N_k} P_{im} (\delta_{mj} - P_{ij}) dP_{im} = P_{ij} dP_{ij} - P_{ij} \sum_{m=1}^{N_k} P_{im} dP_{im}$$
-   将 $dP_{im} = \sum_{r=1}^{d} dO_{ir} V_{mr}$ 代入后项求和：
-   $$\sum_{m=1}^{N_k} P_{im} dP_{im} = \sum_{m=1}^{N_k} P_{im} \left(\sum_{r=1}^{d} dO_{ir} V_{mr}\right) = \sum_{r=1}^{d} dO_{ir} \left(\sum_{m=1}^{N_k} P_{im} V_{mr}\right) = \sum_{r=1}^{d} dO_{ir} O_{ir} = D_i$$
-   因此 $dS_{ij} = P_{ij}(dP_{ij} - D_i)$ 严格成立。
+```python
+class Config:
+    ctx_len = 32768
+    vocab_size = 151936
+    d_model = 4096
+    d_ff = 11008
+    num_layers = 34
+    num_heads = 32
+    torch_dtype = torch.bfloat16
+    is_causal = True
+    batch_size = 2
+```
 
-2. **SRAM 字节预算核算**：
-   - $Q_i$ 块（BF16，2B）：$64 \times 128 \times 2 = 16,384\text{ B} = 16\text{ KB}$；
-   - $K^{(j)}, V^{(j)}$ 块（BF16，2B，`num_stages=2` 双缓冲）：$2 \times 2 \times (64 \times 128 \times 2) = 65,536\text{ B} = 64\text{ KB}$；
-   - $S_i^{(j)}$ / $\tilde{P}_i^{(j)}$（FP32 中间块，4B，可复用）：$64 \times 64 \times 4 = 16,384\text{ B} = 16\text{ KB}$；
-   - 累加输出 $O_i$（FP32，4B）：$64 \times 128 \times 4 = 32,768\text{ B} = 32\text{ KB}$（通常部分驻留寄存器，若溢出或暂存计入约 32 KB）；
-   - 合计约 $16 + 64 + 16 + 32 = 128\text{ KB} < 164\text{ KB}$，安全适配；但若将分块升至 $B_q=128, B_k=64$ 且 `num_stages=3`，仅双输入缓冲与 $Q_i, S_i$ 即达 $32 + 96 + 32 = 160\text{ KB}$ 再加 $O_i$（64 KB）就会迅速突破 164 KB 限制导致编译失败或严重寄存器溢出。
+做一次精确的显存解剖即可看清为何朴素实现瞬间 OOM：
+
+1. **静态参数规模**：Embedding $151936 \times 4096 \approx 0.622\text{B}$，34 层 Transformer（每层 $4 d^2 + 3 d \cdot d_{\text{ff}} \approx 202.38\text{M}$）共 $6.881\text{B}$，LM Head $0.622\text{B}$，总计 **$\Psi \approx 8.13\text{B}$ 参数**。混合精度下完整静态状态 $16\Psi \approx \mathbf{130\;\text{GB}}$，单卡几乎吃满，经双卡 FSDP/TP 切分后静态显存压至 **~65 GB/卡**。
+2. **原生注意力爆炸（137.4 GB / 层）**：单层 32 个头的注意力分数矩阵 `[2, 32, 32768, 32768]`（BF16）仅存 1 张即占用 $2 \times 32 \times 32768^2 \times 2\text{ B} = \mathbf{137.4\;\text{GB}}$，彻底超过单卡容量。
+3. **全量 Logits 爆炸（19.9 GB 起步）**：输出层 `logits` 形状 `[2, 32768, 151936]`，元素总数 $9.96 \times 10^9$，单张 BF16 张量即占 **$19.9\;\text{GB}$**；若交叉熵将其转 FP32 并保存 Softmax 概率与梯度，单输出头瞬间再吃掉 **60–80 GB** 显存！
+
+### 8.2 榜单通关核心优化杠杆
+
+按收益与优先级组合以下六个系统级优化，既能稳健压入显存红线，又能逼近 B200 Tensor Core 吞吐极限：
+
+1. **完整 Triton FlashAttention-2（前向 + 双遍历 Triton 反向 + 因果块剪枝）**：
+   - 彻底消灭 137.4 GB/层的注意力物化，显存降至 $O(N)$；
+   - 在前向与反向核中利用 `is_causal=True` **提前截断全屏蔽上三角循环**（算力直接省一半），并将**完全位于下三角的块**与**主对角块**拆分，仅在对角块执行索引比较掩码；
+   - 利用 Hopper/Blackwell 架构硬件 **TMA（Tensor Memory Accelerator）**（基于 `tl.make_block_ptr` 与恰当的 `order` / `num_stages`）加速异步 HBM-SMEM 搬运。
+2. **分块融合 LM Head + Cross-Entropy（Fused Linear Cross-Entropy）**：
+   - 将隐状态 `H`（形状 `[B * S, d_model]`）沿序列维切分为小块（如每次 `chunk_size = 1024` 或 `2048` 个 Token），在自定义 `autograd.Function` 或 Triton 核中逐块计算 `H_chunk @ W_lm^T`、在线 `logsumexp` 与标量损失，并在同一次遍历中**当场算出并累加 `dH_chunk` 与 `dW_lm`**，彻底消除 19.9 GB 全量 Logits 与 40 GB FP32 概率张量的物化。
+3. **双卡并行与选择性激活检查点**：
+   - 采用双卡 FSDP（配合 BF16 `compute_dtype` 通信减半与 2 层预取）或节点内 NVLink TP 均摊 8.13B 静态权重与优化器状态；
+   - 仅在显存仍紧张时，对部分层或 FFN/TransformerBlock 开启**选择性激活检查点**，避免对全部 34 层盲目重算拖慢墙钟时间。
+4. **Fused AdamW 与融合归一化/SwiGLU**：
+   - 将 AdamW 的一/二阶矩更新、权重衰减与主权重步进融合为单核（或批量多张量融合核），大幅削减优化器阶段的 HBM 往返与核发射次数。
+5. **受控的 Triton Autotune 与 `torch.compile` 配置**：
+   - 针对 B200 SMEM 容量调优 `(Q_TILE_SIZE, K_TILE_SIZE, num_warps, num_stages)` 与编译参数；但务必牢记**空缓存总运行时限为 10 分钟**，切忌把 `@triton.autotune` 的搜索空间设得过于庞大导致编译超时。
+
+---
+
+## 9. 深度推导与工程自测题库
+
+{% details 自测题 1：FlashAttention-2 片上 SRAM 字节预算核算与编译失败诊断 %}
+
+**题目**：设某 GPU 单 SM 可用 Shared Memory 上限为 164 KB，在 BF16（2 Bytes）精度、$d = 128$ 下实现 FlashAttention-2 前向 Triton 核，设定 `num_stages = 2`（对 $K^{(j)}, V^{(j)}$ 启用软件流水双缓冲）。
+
+1. 当 $B_q = 64, B_k = 64$ 时，估算单个线程块所需的 SRAM 容量，是否满足上限？
+2. 若强行改为 $B_q = 128, B_k = 64, \text{num\_stages} = 3$，为何会触发 `OutOfResources: shared memory`？
+
+**解答**：
+1. **$B_q = 64, B_k = 64, \text{num\_stages} = 2$**：
+   - $Q_i$ 块（BF16）：$64 \times 128 \times 2 = 16\;\text{KB}$；
+   - $K^{(j)}, V^{(j)}$ 双缓冲（BF16，2 张 × 2 级）：$2 \times 2 \times (64 \times 128 \times 2) = 64\;\text{KB}$；
+   - $S_i^{(j)} / \tilde{P}_i^{(j)}$ 局部块（FP32，可复用）：$64 \times 64 \times 4 = 16\;\text{KB}$；
+   - $O_i$ 累加器（FP32，若溢出暂存计入）：$64 \times 128 \times 4 = 32\;\text{KB}$；
+   - 总计约 $16 + 64 + 16 + 32 = \mathbf{128\;\text{KB}} < 164\;\text{KB}$，可安全编译并维持良好占用率。
+2. **$B_q = 128, B_k = 64, \text{num\_stages} = 3$**：
+   - 仅 $Q_i$（32 KB）+ 三缓冲 $K, V$（$2 \times 3 \times 16 = 96\;\text{KB}$）+ $S_i^{(j)}$（$128 \times 64 \times 4 = 32\;\text{KB}$）就已达 $160\;\text{KB}$，加上 $O_i$（64 KB）及归约辅助缓冲直接突破 164 KB 硬件硬上限，导致编译期报错或严重寄存器溢出至本地慢速内存（Local Memory Spilling）。
 
 {% enddetails %}
 
-{% details 自测题 2：DDP 权重绑定下 Hook 触发次数与 Bucket Size 最优权衡计算 %}
+{% details 自测题 2：Bucketed DDP 桶尺寸（bucket_cap_mb）最优权衡定量分析 %}
 
-**题目**：
-1. 在 `tests/common.py` 的 `ToyModelWithTiedWeights` 中，`self.fc4.weight = self.fc2.weight`。假设我们在 `DDP.__init__` 中忘记对 `module.parameters()` 去重，或者错用 `module.named_modules()` 手动遍历子层权重注册 `post_accumulate_grad_hook`，会发生什么现象？
-2. 设模型总梯度体积 $G = 512\text{ MB}$，反向计算总耗时 $T_{\text{bwd}} = 40\text{ ms}$（假设梯度沿时间均匀产出），集群单次 AllReduce 固定核启动延迟 $\alpha = 0.08\text{ ms}$，有效 Ring AllReduce 带宽 $W_{\text{eff}} = 64\text{ GB/s}$（即 $64\text{ MB/ms}$）。若将梯度等分为大小相等的 $K$ 个 Bucket（每桶 $B = G/K$），估算暴露在反向之后的关键路径尾部等待时间与核启动总惩罚，并指出使整体耗时最小的最优桶大小量级。
+**题目**：设模型总梯度体积 $G = 512\;\text{MB}$，反向计算耗时 $T_{\text{bwd}} = 40\;\text{ms}$（假设梯度沿时间均匀产生），单次 `All-Reduce` 固定启动延迟 $\alpha = 0.08\;\text{ms}$，有效 Ring 带宽 $W_{\text{eff}} = 64\;\text{GB/s} = 64\;\text{MB/ms}$。将梯度均分为 $K$ 个桶（每桶 $B = G / K$），对比 $K = 1$（Flat DDP）、$K = 20$（25.6 MB/桶）与 $K = 512$（1 MB/桶）的通信暴露耗时。
 
-**完整解答**：
-1. **未去重 Hook 灾难**：
-   `fc4.weight` 与 `fc2.weight` 指向内存中**完全同一个 `nn.Parameter` 实例**。若遍历子模块重复注册了两次 Hook，反向传播中当该参数梯度累加完毕触发 `post_accumulate_grad_hook` 时，**两个相同的回调函数会连续各触发一次**！于是同一份 `param.grad` 会被发起**两次异步 `all_reduce`**，不仅多耗费一倍通信带宽，更致命的是两个进程间若调度的异步请求序或最终在 `finish_gradient_synchronization()` 中对同一份张量做两次 `all_reduce` 求和，将导致该共享层梯度放大 $2\times$（甚至若因各 Rank 仅部分分支执行触发不对称而直接死锁）。用 `seen_params = set()` 按 `id(p)` 去重注册，则一个绑定权重全局仅注册一个 Hook，并在 `fc2` 与 `fc4` 局部梯度都累加完成时触发恰好一次同步。
-2. **Bucket Size 最优权衡**：
-   - 单桶传输耗时：$T_{\text{bucket}} = \alpha + \frac{B}{W_{\text{eff}}} = 0.08 + \frac{512 / K}{64} = 0.08 + \frac{8}{K}\text{ ms}$。
-   - 全部 $K$ 个桶的串行通信总时间：$K \cdot 0.08 + 8\text{ ms}$。由于总计算耗时 $T_{\text{bwd}} = 40\text{ ms}$ 远大于总通信耗时，第一个至第 $K-1$ 个桶都能被计算流水线完全掩盖（只要前 $(K-1)$ 桶的累计计算产出间隔能吃掉通信，最后时刻暴露的仅仅是**最后一个桶**等待攒满后发起的通信时间 $T_{\text{bucket}} = 0.08 + \frac{8}{K}\text{ ms}$，外加每次发射给 CPU/Stream 的微弱启动累加 $K \cdot \alpha_{\text{cpu}}$）。
-   - 具体而言：若 $K = 1$（整块 Flat DDP，512 MB/桶），全部 $8.08\text{ ms}$ 通信暴露在反向尾部；若 $K = 20$（约 25.6 MB/桶，接近 PyTorch 默认 `25 MB`），最后一个桶暴露仅 $0.08 + 0.4 = 0.48\text{ ms}$，且核启动总开销仅 $20 \times 0.08 = 1.6\text{ ms}$（已被 40 ms 计算完全覆盖）；若进一步将桶缩至 $K = 512$（1 MB/桶），核启动总时间飙升至 $512 \times 0.08 = 40.96\text{ ms} > T_{\text{bwd}}$，通信流自身堵塞反而拖慢整体训练步！这从第一性原理上解释了为何 PyTorch DDP 默认 `bucket_cap_mb = 25`。
+**解答**：
+单桶传输耗时为 $T_{\text{bucket}}(K) = \alpha + \dfrac{G / K}{W_{\text{eff}}} = 0.08 + \dfrac{8}{K}\;\text{ms}$，全量 $K$ 桶串行总通信时间为 $T_{\text{total}}(K) = 0.08 K + 8\;\text{ms}$：
+- **$K = 1$（Flat DDP，512 MB/桶）**：所有梯度凑齐才发，$T_{\text{bucket}} = \mathbf{8.08\;\text{ms}}$ 完整暴露在反向结束后的关键路径上。
+- **$K = 20$（25.6 MB/桶，接近 PyTorch 默认 25 MB）**：总通信时间 $0.08 \times 20 + 8 = 9.6\;\text{ms} \ll 40\;\text{ms}$，前 19 桶被计算流水完全掩盖，仅最后 1 桶暴露 $0.08 + 0.40 = \mathbf{0.48\;\text{ms}}$，实现近乎完美重叠。
+- **$K = 512$（1 MB/桶）**：固定核启动总开销飙升至 $512 \times 0.08 = 40.96\;\text{ms}$，总通信时间 $48.96\;\text{ms} > T_{\text{bwd}} = 40\;\text{ms}$，通信流自身堵塞反而拖慢整体步长至少 $8.96\;\text{ms}$。
 
 {% enddetails %}
 
-{% details 自测题 3：2D 并行（FSDP + TP）可重叠与共享网络下最大可扩展卡数推导（Problem fsdp_tp_calcs） %}
+{% details 自测题 3：在具体硬件参数下选择 1D 与 2D 并行配比 %}
 
-**题目**：给定单层 SwiGLU FFN，$x \in \mathbb{R}^{B \times D}$，权重 $W_1, W_2 \in \mathbb{R}^{D \times D_{\text{FF}}}$，$W_3 \in \mathbb{R}^{D_{\text{FF}} \times D}$（全为 FP16，2 字节/元素），算力 $C$，带宽 $W$。构建 $N = N_{\text{TP}} N_{\text{FSDP}}$ 二维网格考察**前向传播**，分别求解：
-1. 当 FSDP 轴与 TP 轴使用独立网络资源（可完全重叠）时，系统不成为通信瓶颈的最大总设备数 $N_{\max}^{\text{overlap}}$；
-2. 当两轴共享同一网络资源（不可重叠，耗时相加）时，系统不成为通信瓶颈的最大总设备数 $N_{\max}^{\text{shared}}$（连续松弛分析）。
+**题目**：假设单卡 FP16 算力 $C = 1000\;\text{TFLOPS} = 10^{15}\;\text{FLOP/s}$，单向有效带宽 $W = 100\;\text{GB/s} = 10^{11}\;\text{B/s}$（故 $W/C = 10^{-4}\;\text{B/FLOP}$），训练模型的 SwiGLU 宽度 $D_{\text{FF}} = 16384$，全局批大小（以 Token 计）$B = 65536$。
 
-**完整解答**：
-- **单卡前向计算时间**：三个矩阵乘总 FLOPs $= 6 B D D_{\text{FF}}$，切分至 $N$ 卡后，每卡耗时：
-  $$T_{\text{comp}} = \frac{6 B D D_{\text{FF}}}{N_{\text{TP}} N_{\text{FSDP}} C}$$
-- **两轴通信耗时**：
-  - FSDP 轴（对 $W_1^{(i)}, W_2^{(i)}, W_3^{(i)}$ 做 All-Gather，总字节量 $S_{\text{FSDP}} = 3 \times 2 \frac{D D_{\text{FF}}}{N_{\text{TP}}} = \frac{6 D D_{\text{FF}}}{N_{\text{TP}}}$）：
-    $$T_{\text{FSDP}} = \frac{N_{\text{FSDP}} - 1}{N_{\text{FSDP}}} \frac{6 D D_{\text{FF}}}{N_{\text{TP}} W}$$
-  - TP 轴（对 $y^{(j)} \in \mathbb{R}^{(B/N_{\text{FSDP}}) \times D}$ 做 All-Reduce，字节量 $S_{\text{TP}} = \frac{2 B D}{N_{\text{FSDP}}}$）：
-    $$T_{\text{TP}} = 2 \frac{N_{\text{TP}} - 1}{N_{\text{TP}}} \frac{2 B D}{N_{\text{FSDP}} W} = \frac{N_{\text{TP}} - 1}{N_{\text{TP}}} \frac{4 B D}{N_{\text{FSDP}} W}$$
+1. 分别计算纯 FSDP 与纯 TP 在前向不成为通信瓶颈的最大卡数上限；
+2. 若采用 2D（FSDP + TP）混合并行，分别估算独立网络与共享网络下的最大可扩展总卡数，以及共享网络下的最优 $(N_{\text{TP}}^*, N_{\text{FSDP}}^*)$ 配比。
 
-1. **情况一：独立网络资源（两轴可完全重叠）**
-   要求 $T_{\text{comm}} = \max(T_{\text{FSDP}}, T_{\text{TP}}) \le T_{\text{comp}}$，即同时满足：
-   - $T_{\text{FSDP}} \le T_{\text{comp}} \implies \frac{N_{\text{FSDP}}-1}{N_{\text{FSDP}}} \frac{6 D D_{\text{FF}}}{N_{\text{TP}} W} \le \frac{6 B D D_{\text{FF}}}{N_{\text{TP}} N_{\text{FSDP}} C} \implies N_{\text{FSDP}} \le 1 + \frac{B W}{C}$；
-   - $T_{\text{TP}} \le T_{\text{comp}} \implies \frac{N_{\text{TP}}-1}{N_{\text{TP}}} \frac{4 B D}{N_{\text{FSDP}} W} \le \frac{6 B D D_{\text{FF}}}{N_{\text{TP}} N_{\text{FSDP}} C} \implies N_{\text{TP}} \le 1 + \frac{3 D_{\text{FF}} W}{2 C}$。
-   两上限相互独立，故最大总卡数为两者乘积：
-   $$N_{\max}^{\text{overlap}} = \left(1 + \frac{B W}{C}\right)\left(1 + \frac{3 D_{\text{FF}} W}{2 C}\right) \approx \frac{3 B D_{\text{FF}} W^2}{2 C^2}$$
-
-2. **情况二：共享同一网络资源（两轴不可重叠）**
-   要求 $T_{\text{FSDP}} + T_{\text{TP}} \le T_{\text{comp}}$，代入并同乘 $N_{\text{TP}} N_{\text{FSDP}} W$ 再同除以 $2D$：
-   $$3 D_{\text{FF}} (N_{\text{FSDP}} - 1) + 2 B (N_{\text{TP}} - 1) \le \frac{3 B D_{\text{FF}} W}{C}$$
-   记右端常数加移项为 $K \triangleq \frac{3 B D_{\text{FF}} W}{C} + 3 D_{\text{FF}} + 2 B$，约束化为 $3 D_{\text{FF}} N_{\text{FSDP}} + 2 B N_{\text{TP}} \le K$。由均值不等式（AM-GM）：
-   $$2 \sqrt{(3 D_{\text{FF}} N_{\text{FSDP}})(2 B N_{\text{TP}})} \le 3 D_{\text{FF}} N_{\text{FSDP}} + 2 B N_{\text{TP}} \le K$$
-   两边平方整理得总卡数 $N = N_{\text{FSDP}} N_{\text{TP}}$ 的精确上界：
-   $$N \le \frac{K^2}{24 B D_{\text{FF}}} = \frac{\left(\frac{3 B D_{\text{FF}} W}{C} + 3 D_{\text{FF}} + 2 B\right)^2}{24 B D_{\text{FF}}}$$
-   在大规模高带宽极限（忽略低阶常数项 $3D_{\text{FF}} + 2B$，等价于近似 $\frac{N-1}{N}\approx 1$）下：
-   $$N_{\max}^{\text{shared}} \approx \frac{\left(\frac{3 B D_{\text{FF}} W}{C}\right)^2}{24 B D_{\text{FF}}} = \frac{3 B D_{\text{FF}} W^2}{8 C^2} = \frac{1}{4} N_{\max}^{\text{overlap}}$$
-   当共享同一网络瓶颈时，最均衡的配比发生在两条通信轴耗费完全相同的带宽配额处（$N_{\text{FSDP}} = \frac{B W}{2C},\; N_{\text{TP}} = \frac{3 D_{\text{FF}} W}{4C}$），总可扩展设备上限刚好缩水为独立网络拓扑的 **$1/4$**！
+**解答**：
+1. **一维上限**：
+   - 纯 FSDP：$N_{\text{FSDP}}^{\max} = 1 + \frac{B W}{C} = 1 + 65536 \times 10^{-4} \approx \mathbf{7.55}$（最多 7 卡不阻塞）；
+   - 纯 TP（前向）：$N_{\text{TP}}^{\max} = 1 + \frac{3 D_{\text{FF}} W}{2 C} = 1 + 1.5 \times 16384 \times 10^{-4} \approx \mathbf{3.46}$（最多 3 卡不阻塞）。
+2. **二维上限与最优配比**：
+   - 独立链路（可重叠）：$N_{\max}^{\text{overlap}} = 7.55 \times 3.46 \approx \mathbf{26.1}$ 卡（近似 $\frac{3}{2} \times 65536 \times 16384 \times 10^{-8} \approx 16.1$，小规模下 $+1$ 环因子贡献显著）；
+   - 共享链路（不可重叠）：代入精确公式 $K = \frac{3 B D_{\text{FF}} W}{C} + 3 D_{\text{FF}} + 2 B = 322{,}122.5 + 49{,}152 + 131{,}072 = 502{,}346.5$，得 $N_{\max}^{\text{shared}} = \frac{K^2}{24 B D_{\text{FF}}} \approx \mathbf{9.79}$ 卡；
+   - 共享链路最优分配满足 $3 D_{\text{FF}} N_{\text{FSDP}}^* = 2 B N_{\text{TP}}^* = \frac{K}{2}$：解得 $N_{\text{FSDP}}^* \approx 5.11$、$N_{\text{TP}}^* \approx 1.92$（工程落地取 $N_{\text{FSDP}} = 4, N_{\text{TP}} = 2$ 共 8 卡，严格落在计算受限区内）。
 
 {% enddetails %}

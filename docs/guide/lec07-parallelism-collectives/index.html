@@ -75,281 +75,667 @@
           <a href="../../lec07-parallelism-collectives/">切换至完整讲义版 →</a>
         </div>
       </header>
-      <article class="prose"><p>Lecture 7 是整个 CS336 系统模块（Unit 2）从<strong>单卡微架构（L05–L06）跃迁至大规模多机集群训练（L07–L08）</strong>的关键枢纽。本精学指南从硬件存储/互联带宽金字塔出发，严格推导 $\alpha\text{–}\beta$ 通信模型下的 Ring AllReduce 带宽利用率公式 $2\frac{P-1}{P}$，证明 DDP <strong>梯度分桶（Gradient Bucketing）</strong> 如何同时消除 $O(L \cdot \alpha)$ 延迟与暴露通信时间，并以 $16\Psi$ 静态显存账本为核心，逐项推演 <strong>ZeRO-1 / ZeRO-2 / ZeRO-3（FSDP）</strong> 的显存压缩比、$2\Psi$ 与 $3\Psi$ 通信代价、Prefetch 流水线调度以及 <code>cpu_offload</code> 的 PCIe 带宽陷阱。</p>
+      <article class="prose"><p>承接 <a href="../lec05-gpus-tpus/">Lecture 5 GPU 与 TPU 微架构</a> 与 <a href="../lec06-kernels-triton/">Lecture 6 核函数剖析与 Triton 实战</a> 对单卡存储层次的剖析，本讲（完整对应官方讲义 <a href="https://github.com/stanford-cs336/lectures/blob/main/lecture_07.py"><code>lecture_07.py</code></a> 与 Modal CUDA 13.2 实测日志 <code>lecture_07_stdout.txt</code>）将系统边界从<strong>单卡片上存储</strong>扩展至<strong>多卡与多节点集群互联</strong>。无论是在单卡内还是跨数百台机器，底层物理瓶颈始终一致：<strong>算术逻辑单元（ALU / Tensor Core）远离数据（Data）</strong>。单卡内靠 <strong>算子融合与分块</strong>（Fusion / Tiling）压缩 HBM 访存；多卡间靠 <strong>副本复制与分片</strong>（Replication / Sharding）压缩跨卡通信。</p>
+<div class="intuition-box">
+<div class="box-label">本讲两条核心主线与多卡训练的两大动因（lecture_07.py）</div>
+<p><strong>为什么必须走向多卡训练？</strong></p>
+<ol>
+<li><strong>突破单卡显存容量上限</strong>：模型权重、梯度、优化器状态与前向激活值之和超出单张 GPU 的 HBM 容量；</li>
+<li><strong>获取更高聚合算力（FLOPs）</strong>：即便模型装得下单卡，仍需汇集更多 GPU 并行加速训练收敛。</li>
+</ol>
+<p><strong>全文知识架构</strong>：</p>
+<ul>
+<li><strong>Part 1（分布式通信基石）</strong>：硬件互联带宽金字塔与 RDMA / NCCL 机制 $\to$ 八大集合通信原语与 <code>All-Reduce = Reduce-Scatter + All-Gather</code> 分解 $\to$ <code>torch.distributed</code> 实战与 Hockney $\alpha\text{–}\beta$ 带宽基准推导；</li>
+<li><strong>Part 2（分布式训练范式）</strong>：以 Transformer 计算主力<strong>深度 MLP</strong> 为载体，逐行解剖 <strong>数据并行（DDP）与梯度分桶</strong>、<strong>ZeRO-1 / ZeRO-2 / ZeRO-3（FSDP）</strong> 静态显存与通信账本，以及 <strong>张量并行（TP）</strong> 与 <strong>流水线并行（PP）</strong> 的核心实现与数学边界。</li>
+</ul>
+</div>
 <hr>
-<h2 id="知识定位与硬件互联金字塔">知识定位与硬件互联金字塔</h2>
-<p>无论是单卡内的 Triton 算子融合，还是跨越数百个机柜的集合通信，大模型系统性能分析始终围绕同一组物理约束展开：<strong>算力核心（Tensor Core）与数据存储位置之间的带宽与延迟落差</strong>。</p>
-<figure class="book-figure"><img src="../../assets/images/gpu-node-overview.png" alt="现代数据中心 GPU 节点与集群互联架构" loading="lazy" /><figcaption>现代数据中心 GPU 节点与集群互联架构</figcaption></figure>
-<p>将单卡片上存储与多机集群网络并置对比，可以量化出跨越不同拓扑边界时的<strong>带宽悬崖（Bandwidth Cliff）</strong>：</p>
+<h2 id="1-统一视角与多机硬件互联金字塔">1. 统一视角与多机硬件互联金字塔</h2>
+<h3 id="11-从单卡存储墙到集群带宽悬崖">1.1 从单卡存储墙到集群带宽悬崖</h3>
+<p>将单卡内部的片上存储与现代数据中心的多机网络放在同一坐标系下，可以看到清晰的<strong>广义存储与通信层级（Generalized Hierarchy）</strong>：从最快的单卡 L1 / 共享内存，到 HBM，再到单机多卡 NVLink / NVSwitch，最后到跨节点 InfiniBand 与跨 Pod 以太网。</p>
+<figure class="book-figure"><img src="../../assets/images/gpu-node-overview.png" alt="现代数据中心 GPU 节点与集群互联架构示意：单节点内 8 卡经 NVLink 接入 NVSwitch，跨节点经 PCIe 与 HCA 网卡接入 InfiniBand，跨 Pod 经 CPU 与以太网互联" loading="lazy" /><figcaption>现代数据中心 GPU 节点与集群互联架构示意：单节点内 8 卡经 NVLink 接入 NVSwitch，跨节点经 PCIe 与 HCA 网卡接入 InfiniBand，跨 Pod 经 CPU 与以太网互联</figcaption></figure>
+<p>下表完整汇总 <code>lecture_07.py</code> 给出的家庭/经典环境与现代数据中心硬件互联规格，量化跨越每一级拓扑边界时的<strong>带宽悬崖（Bandwidth Cliff）</strong>：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">硬件层级</th>
-<th style="text-align:left">通信域</th>
+<th style="text-align:left">通信域规模</th>
 <th style="text-align:left">代表介质 / 协议</th>
-<th style="text-align:left">典型单卡有效带宽</th>
-<th style="text-align:left">典型延迟 ($\alpha$)</th>
-<th style="text-align:left">适用的主要并行策略</th>
+<th style="text-align:left">典型有效带宽</th>
+<th style="text-align:left">典型延迟（$\alpha$）</th>
+<th style="text-align:left">主导并行与优化手段</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>L1 / SMEM</strong></td>
-<td style="text-align:left">SM 内部</td>
+<td style="text-align:left"><strong>L1 / Shared Memory</strong></td>
+<td style="text-align:left">单卡 SM 内部</td>
 <td style="text-align:left">片上 SRAM</td>
 <td style="text-align:left">$\sim 30\text{–}60\text{ TB/s}$</td>
 <td style="text-align:left">$\sim 20\text{–}30\text{ ns}$</td>
-<td style="text-align:left">Triton Tiling / FlashAttention</td>
+<td style="text-align:left">Triton Tiling、FlashAttention</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>HBM</strong></td>
+<td style="text-align:left"><strong>HBM 显存</strong></td>
 <td style="text-align:left">单卡内部</td>
 <td style="text-align:left">HBM3e（B200 / H100）</td>
-<td style="text-align:left">$8\text{ TB/s}$（B200） / $3.35\text{ TB/s}$（H100）</td>
+<td style="text-align:left"><strong>$8\text{ TB/s}$</strong>（B200） / $3.35\text{ TB/s}$（H100）</td>
 <td style="text-align:left">$\sim 100\text{–}200\text{ ns}$</td>
-<td style="text-align:left">算子融合、Activation Checkpoint</td>
+<td style="text-align:left">算子融合、Activation Checkpointing</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>节点内互联</strong></td>
-<td style="text-align:left">8 卡/节点（NVL72 为 72 卡）</td>
+<td style="text-align:left"><strong>单节点多卡互联</strong></td>
+<td style="text-align:left">8 卡/节点（<strong>GB200/GB300 NVL72</strong> 扩至 <strong>72 卡</strong>）</td>
 <td style="text-align:left"><strong>NVLink 5.0 + NVSwitch</strong></td>
-<td style="text-align:left"><strong>$1.8\text{ TB/s}$ 双向</strong>（$900\text{ GB/s}$ 单向）</td>
+<td style="text-align:left"><strong>$1.8\text{ TB/s}$</strong> 双向（B200；$900\text{ GB/s}$ 单向）</td>
 <td style="text-align:left">$\sim 1\text{–}3\;\mu\text{s}$</td>
 <td style="text-align:left"><strong>张量并行（TP）</strong>、节点内 FSDP</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>PCIe 总线</strong></td>
-<td style="text-align:left">GPU ↔ CPU / NIC</td>
-<td style="text-align:left">PCIe 5.0 / 7.0 x16</td>
-<td style="text-align:left">$64\text{ GB/s}$（Gen5） / $242\text{ GB/s}$（Gen7）</td>
+<td style="text-align:left"><strong>经典单机总线</strong></td>
+<td style="text-align:left">单节点 GPU ↔ CPU / NIC</td>
+<td style="text-align:left"><strong>PCIe x16</strong>（Gen5 / Gen7）</td>
+<td style="text-align:left">$64\text{ GB/s}$（Gen5） / <strong>$242\text{ GB/s}$</strong>（Gen7）</td>
 <td style="text-align:left">$\sim 1\text{–}5\;\mu\text{s}$</td>
-<td style="text-align:left">CPU Offload（极易成为瓶颈）</td>
+<td style="text-align:left">主机数据加载、CPU Offload（带宽墙）</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>Pod 内跨节点</strong></td>
-<td style="text-align:left">256 节点/Pod</td>
-<td style="text-align:left"><strong>InfiniBand NDR / RoCEv2 (RDMA)</strong></td>
-<td style="text-align:left">$\sim 50\text{ GB/s}$（400 Gbps）</td>
+<td style="text-align:left">典型 <strong>256 节点 / Pod</strong></td>
+<td style="text-align:left"><strong>InfiniBand</strong>（PCIe $\to$ HCA $\to$ IB） / <strong>RoCE</strong></td>
+<td style="text-align:left"><strong>$\sim 0.05\text{ TB/s}$</strong>（$50\text{ GB/s}$，400 Gbps）</td>
 <td style="text-align:left">$\sim 2\text{–}10\;\mu\text{s}$</td>
-<td style="text-align:left"><strong>数据并行（DDP / ZeRO）</strong>、流水线并行（PP）</td>
+<td style="text-align:left"><strong>数据并行（DDP / ZeRO）</strong>、<strong>流水线并行（PP）</strong></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>跨 Pod 以太网</strong></td>
-<td style="text-align:left">跨集群/数据中心</td>
-<td style="text-align:left">标准 TCP/IP Ethernet</td>
-<td style="text-align:left">$\sim 0.2\text{–}12.5\text{ GB/s}$</td>
+<td style="text-align:left"><strong>跨 Pod / 经典多机</strong></td>
+<td style="text-align:left">$N$ 个 Pod / 家庭多机</td>
+<td style="text-align:left">标准 TCP/IP <strong>Ethernet</strong>（经 PCIe $\to$ CPU）</td>
+<td style="text-align:left">$\sim 200\text{ MB/s}$（经典/家庭）至 $12.5\text{ GB/s}$</td>
 <td style="text-align:left">$> 50\text{–}200\;\mu\text{s}$</td>
-<td style="text-align:left">慢速跨地域同步（经由 CPU 内核协议栈）</td>
+<td style="text-align:left">跨集群低频同步、离线数据拉取</td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="为什么-rdmainfiniband-roce是跨节点训练的硬性前提">为什么 RDMA（InfiniBand / RoCE）是跨节点训练的硬性前提？</h3>
-<pre><code class="hljs language-text">传统以太网 TCP/IP 路径（每次传输均需经过双端 CPU 内核）：
-  GPU_0 HBM ──PCIe──▶ CPU_0 Kernel Socket Buffer ──CPU组TCP包──▶ NIC_0 Ring Buffer
-                                                                       │ (Ethernet)
-  GPU_1 HBM ◀─PCIe── CPU_1 Kernel Socket Buffer ◀──CPU解TCP包── NIC_1 Ring Buffer
+<blockquote>
+<p><strong>前沿机柜演进（Scale-Up 域扩张）</strong>：传统单机 NVLink 域上限为 8 张 GPU；NVIDIA <strong>GB200 / GB300 NVL72</strong> 通过每托盘 8 卡、每机柜 9 托盘的铜缆背板互联，将 <strong>72 张 GPU</strong> 纳入同一个全互联 NVLink 域内，把原本必须跨 InfiniBand 的张量并行与专家并行（EP）重新拉回 TB/s 级高速域。</p>
+</blockquote>
+<h3 id="12-旁路-cpu为什么-rdma-是跨节点训练的硬性前提">1.2 旁路 CPU：为什么 RDMA 是跨节点训练的硬性前提</h3>
+<p>标准以太网（Ethernet）与 InfiniBand / RoCE 的核心分水岭不在于线缆本身，而在于<strong>数据传输路径是否需要经过操作系统内核与 CPU</strong>：</p>
+<pre><code class="hljs language-text">标准以太网 TCP/IP 路径（双端 CPU 深度介入，多次内存拷贝）：
+  GPU_0 HBM ──PCIe──▶ CPU_0 Kernel Socket Buffer ──CPU构建TCP包──▶ NIC_0 Ring Buffer
+                                                                          │ (Ethernet)
+  GPU_1 HBM ◀─PCIe── CPU_1 Kernel Socket Buffer ◀──CPU解析TCP包── NIC_1 Ring Buffer
 
-GPUDirect RDMA 路径（InfiniBand / RoCEv2，完全旁路 CPU 与 OS 内核）：
+GPUDirect RDMA 路径（InfiniBand / RoCE，完全旁路 CPU 与内核协议栈）：
   GPU_0 HBM ◀════PCIe════▶ HCA / RDMA NIC_0 ◀═══IB / RoCE═══▶ HCA / RDMA NIC_1 ◀════PCIe════▶ GPU_1 HBM
 </code></pre>
-<div class="callout"><p><strong>核心系统定律（计算-显存-通信三元权衡）：</strong>
-从 HBM（$8\text{ TB/s}$）到 NVLink（$1.8\text{ TB/s}$）再到跨节点 InfiniBand（$0.05\text{ TB/s}$），每跨出一级拓扑边界，可用带宽便骤降 $4\times$ 到 $36\times$。因此分布式并行设计的第一铁律是<strong>拓扑感知映射（Topology-Aware Mapping）</strong>：通信最频繁、张量粒度最细、且处于关键路径上的并行维度（如张量并行 TP）必须锁死在 NVLink 域内；通信仅发生在步末或微批次边界的维度（如 DDP / ZeRO / PP）才可外溢至 InfiniBand。</p>
+<ul>
+<li><strong>传统以太网开销</strong>：数据必须从 GPU 拷贝至主机内核态 Socket 缓冲区，由 CPU 封装 TCP/IP 报文，再写入网卡环形缓冲区（Ring Buffer），对端反向解包，带来极高的软件延迟与 CPU 算力消耗。</li>
+<li><strong>RDMA（Remote Direct Memory Access）</strong>：允许一台机器上的 GPU 直接读写远端机器 GPU 的显存，全程零 CPU 介入、零内核拷贝。</li>
+<li><strong>InfiniBand vs RoCE</strong>：InfiniBand 原生支持 RDMA 且拥塞控制极佳，是超算与前沿大模型集群的主力；<strong>RoCE（RDMA over Converged Ethernet）</strong> 在以太网链路层实现旁路 CPU 的 RDMA，成本更低但无损流控与尾延迟通常略弱于 InfiniBand（例如 Meta 在大规模 Llama 训练集群中广泛采用 RoCE）。</li>
+</ul>
+<h3 id="13-nccl-的底层职责">1.3 NCCL 的底层职责</h3>
+<p>硬件互联之上，<strong>NCCL（NVIDIA Collective Communication Library）</strong>（参见 <a href="https://www.nvidia.com/en-us/on-demand/session/gtcspring21-s31880/">NVIDIA GTC Spring 21 NCCL 架构解析</a>）负责将高层集合通信语义编译为底层硬件数据包传输：</p>
+<ol>
+<li><strong>硬件拓扑自动探测</strong>：启动时探测节点数、GPU 编号、PCIe 交换树、NVLink / NVSwitch 与 InfiniBand HCA 亲和性；</li>
+<li><strong>通信路径优化</strong>：根据张量大小与集群拓扑自动选择最优逻辑路由（例如小张量走 <strong>Double Binary Tree</strong>，大张量走 <strong>Ring</strong>）；</li>
+<li><strong>启动 GPU 收发内核</strong>：在 CUDA Stream 上直接发射 GPU 内核完成显存读写、规约算术与跨卡数据收发，尽量避免主机 CPU 串行干预。</li>
+</ol>
+<hr>
+<h2 id="2-集合通信原语全景collectiveoperations">2. 集合通信原语全景（<code>collective_operations</code>）</h2>
+<h3 id="21-rankworld-size-与集合通信抽象">2.1 Rank、World Size 与集合通信抽象</h3>
+<p><strong>集合通信（Collective Operations）</strong> 源自 1980 年代的经典并行计算体系（参见 <a href="https://en.wikipedia.org/wiki/Collective_operation">Wikipedia: Collective operation</a>）。相比手动编写零散的点对点（Point-to-Point）收发逻辑，集合通信声明的是<strong>跨越全部参与设备的全局通信模式</strong>，从而允许底层通信库（如 NCCL / MPI）针对硬件拓扑进行流水线与路由全局优化。</p>
+<figure class="book-figure"><img src="../../assets/images/ranks.png" alt="分布式集群中的 Rank 与 World Size 概念示意：4 张 GPU 组成 World Size = 4 的通信域，每张卡拥有唯一编号 Rank 0 至 Rank 3" loading="lazy" /><figcaption>分布式集群中的 Rank 与 World Size 概念示意：4 张 GPU 组成 World Size = 4 的通信域，每张卡拥有唯一编号 Rank 0 至 Rank 3</figcaption></figure>
+<ul>
+<li><strong>Rank</strong>：通信组内单个设备/进程的唯一整型编号，范围为 $0, 1, \dots, P - 1$（例如 <code>0, 1, 2, 3</code>）；</li>
+<li><strong>World Size（记作 $P$）</strong>：参与当前通信域的设备总数（例如 <code>4</code>）。</li>
+</ul>
+<h3 id="22-八大集合原语输入输出矩阵与工程用途">2.2 八大集合原语输入输出矩阵与工程用途</h3>
+<p>下表完整还原 <code>lecture_07.py</code> 中 4 卡（<code>world_size = 4</code>）示例的全部 8 种原语（分为<strong>四大基础原语</strong>、<strong>三大主力原语</strong>与 <strong>MoE 通用原语</strong>），展示精确的张量输入输出变换与训练场景：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">分类</th>
+<th style="text-align:left">原语名称</th>
+<th style="text-align:left">4 卡输入（<code>Rank 0</code> ~ <code>Rank 3</code>）</th>
+<th style="text-align:left">4 卡输出（<code>Rank 0</code> ~ <code>Rank 3</code>）</th>
+<th style="text-align:left">核心语义与大模型训练用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>基础</strong></td>
+<td style="text-align:left"><strong>Broadcast</strong></td>
+<td style="text-align:left"><code>R0: [0,1,2,3]</code></td>
+<td style="text-align:left"><code>R0..R3: [0,1,2,3]</code></td>
+<td style="text-align:left">将 <code>Rank 0</code> 张量完整复制给所有 Rank。<strong>场景</strong>：<code>Rank 0</code> 加载初始 Checkpoint 后同步给全集群</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>基础</strong></td>
+<td style="text-align:left"><strong>Scatter</strong></td>
+<td style="text-align:left"><code>R0: [0,1,2,3]</code></td>
+<td style="text-align:left"><code>R0:[0]</code>, <code>R1:[1]</code>, <code>R2:[2]</code>, <code>R3:[3]</code></td>
+<td style="text-align:left">将 <code>Rank 0</code> 张量切分并分发至各 Rank。<strong>定位</strong>：理解 <code>Reduce-Scatter</code> 的垫脚石</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>基础</strong></td>
+<td style="text-align:left"><strong>Gather</strong></td>
+<td style="text-align:left"><code>R0:[0]</code>, <code>R1:[1]</code>, <code>R2:[2]</code>, <code>R3:[3]</code></td>
+<td style="text-align:left"><code>R0: [0,1,2,3]</code></td>
+<td style="text-align:left"><code>Scatter</code> 的逆操作，将各卡分片汇聚到 <code>Rank 0</code>。<strong>定位</strong>：理解 <code>All-Gather</code> 的垫脚石</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>基础</strong></td>
+<td style="text-align:left"><strong>Reduce</strong></td>
+<td style="text-align:left"><code>R0:[0]</code>, <code>R1:[1]</code>, <code>R2:[2]</code>, <code>R3:[3]</code></td>
+<td style="text-align:left"><code>R0: [6]</code>（<code>0+1+2+3</code>）</td>
+<td style="text-align:left">对各卡张量执行结合律/交换律规约（<code>sum</code>/<code>min</code>/<code>max</code>）并汇至 <code>Rank 0</code>。<strong>定位</strong>：理解 <code>All-Reduce</code> 的垫脚石</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>主力</strong></td>
+<td style="text-align:left"><strong>All-Gather</strong></td>
+<td style="text-align:left"><code>R0:[0]</code>, <code>R1:[1]</code>, <code>R2:[2]</code>, <code>R3:[3]</code></td>
+<td style="text-align:left"><code>R0..R3: [0,1,2,3]</code></td>
+<td style="text-align:left">向<strong>所有 Rank</strong> 执行 Gather。<strong>场景</strong>：每卡仅存参数分片（FSDP），前向计算前拼接出完整权重</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>主力</strong></td>
+<td style="text-align:left"><strong>Reduce-Scatter</strong></td>
+<td style="text-align:left"><code>R0:[0,1,2,3]</code><br><code>R1:[1,2,3,4]</code><br><code>R2:[2,3,4,5]</code><br><code>R3:[3,4,5,6]</code></td>
+<td style="text-align:left"><code>R0:[6]</code>（dim 0 和）<br><code>R1:[10]</code>（dim 1 和）<br><code>R2:[14]</code>（dim 2 和）<br><code>R3:[18]</code>（dim 3 和）</td>
+<td style="text-align:left">按切片维度分别规约后，将第 $r$ 份结果仅存放在 <code>Rank r</code>。<strong>场景</strong>：反向传播后求和梯度并<strong>分片存储</strong>（ZeRO / FSDP）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>主力</strong></td>
+<td style="text-align:left"><strong>All-Reduce</strong></td>
+<td style="text-align:left"><code>R0:[0,1,2,3]</code><br><code>R1:[1,2,3,4]</code><br><code>R2:[2,3,4,5]</code><br><code>R3:[3,4,5,6]</code></td>
+<td style="text-align:left"><code>R0..R3: [6,10,14,18]</code></td>
+<td style="text-align:left">对所有 Rank 对应位置执行规约，并将完整结果分发给所有 Rank。<strong>场景</strong>：DDP 反向同步梯度并保持完整副本</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>MoE</strong></td>
+<td style="text-align:left"><strong>All-to-All</strong></td>
+<td style="text-align:left"><code>R0:[0,1,2,3]</code><br><code>R1:[4,5,6,7]</code><br><code>R2:[8,9,10,11]</code><br><code>R3:[12,13,14,15]</code></td>
+<td style="text-align:left"><code>R0:[0,4,8,12]</code><br><code>R1:[1,5,9,13]</code><br><code>R2:[2,6,10,14]</code><br><code>R3:[3,7,11,15]</code></td>
+<td style="text-align:left">最通用的通信模式：每个 Rank 向每个其他 Rank 发送各自专属张量。<strong>场景</strong>：MoE 专家并行中将 Token 路由至对应 Expert 所在卡</td>
+</tr>
+</tbody>
+</table></div>
+<p>关于 <strong>All-to-All</strong> 的两个关键性质：</p>
+<ol>
+<li>当各卡向目标卡发送的数据切分<strong>均衡（Balanced Splits）</strong> 时，把 4 个 Rank 的输入按行排成 $4 \times 4$ 矩阵，All-to-All 的输出精确等价于<strong>矩阵转置（Matrix Transpose）</strong>；</li>
+<li>All-to-All 同样支持<strong>非均衡切分（Unbalanced Splits）</strong>（对应 MoE 中路由器对不同专家分配的 Token 数不等），但为避免长尾木桶效应与显存溢出，MoE 训练必须通过负载均衡损失尽量维持切分均衡。</li>
+</ol>
+<p><strong>快速记忆法则（Terminology Mnemonic）</strong>：</p>
+<ul>
+<li><strong>Reduce</strong>：执行满足结合律与交换律的规约运算（如 <code>sum</code>、<code>min</code>、<code>max</code>）；</li>
+<li><strong>Scatter / Gather</strong>：互为逆操作（一拆多 vs 多拼一）；</li>
+<li><strong>All-</strong>：前缀 <code>All</code> 表示<strong>目标接收方是全部设备</strong>（而不只是 <code>Rank 0</code>）。</li>
+</ul>
+<h3 id="23-核心代数等价all-reduce-reduce-scatter-all-gather">2.3 核心代数等价：<code>All-Reduce = Reduce-Scatter + All-Gather</code></h3>
+<div class="formula-card">
+<div class="box-label">分布式训练第一代数恒等式</div>
+<p>\[\operatorname{AllReduce}(X^{(0)}, \dots, X^{(P-1)}) \;\equiv\; \operatorname{AllGather}\!\Big(\operatorname{ReduceScatter}(X^{(0)}, \dots, X^{(P-1)})\Big)\]</p>
+<ul>
+<li><strong>为什么这一分解至关重要？</strong>
+<ol>
+<li><strong>通信算法层面</strong>：Ring All-Reduce 在物理上就是先做一轮 Ring Reduce-Scatter、再做一轮 Ring All-Gather，两阶段耗时完全对称；</li>
+<li><strong>系统架构层面</strong>：把 <code>All-Reduce</code> 拆成两半后，就可以在 <code>Reduce-Scatter</code>（得到分片梯度）与 <code>All-Gather</code>（广播更新后的权重）之间<strong>插入优化器更新步骤</strong>——这正是 <strong>ZeRO-1 / ZeRO-2 / ZeRO-3（FSDP）</strong> 在几乎不增加或仅增加少量通信代价下大幅削减显存的数学根源。</li>
+</ol>
+</li>
+</ul>
 </div>
 <hr>
-<h2 id="集合通信原语与-αβ-性能模型推导">集合通信原语与 α–β 性能模型推导</h2>
-<figure class="book-figure"><img src="../../assets/images/ranks.png" alt="分布式进程 Rank 与 World Size 拓扑示意" loading="lazy" /><figcaption>分布式进程 Rank 与 World Size 拓扑示意</figcaption></figure>
-<p>在软件层，<code>torch.distributed</code> 通过 <code>Rank</code>（设备索引 $0, \dots, P-1$）与 <code>World Size</code>（设备总数 $P$）组织集合通信。理解性能上限的标准数学工具是 <strong>Hockney $\alpha\text{–}\beta$ 通信模型</strong>：单次发送 $m$ 字节消息的耗时为：</p>
-<p>\[
-T_{\text{msg}}(m) = \alpha + \frac{m}{\beta}
-\]</p>
-<p>其中 $\alpha$ 为端到端启动与传输延迟（Latency，单位 $\text{s}$），$\beta$ 为单向链路带宽（Bandwidth，单位 $\text{Bytes/s}$）。</p>
-<h3 id="ring-allreduce-数学推导与-2fracp-1p-带宽效率证明">Ring AllReduce 数学推导与 $2\frac{P-1}{P}$ 带宽效率证明</h3>
-<p>设集群有 $P$ 张 GPU 组成逻辑环（Rank $r$ 向 Rank $(r+1) \bmod P$ 发送数据，同时从 Rank $(r-1) \bmod P$ 接收数据），每张 GPU 持有待归约张量 $X^{(r)}$，总大小为 $M$ 字节。将其均分为 $P$ 个连续切片（Chunk），每个切片大小为 $M / P$ 字节。</p>
-<p><strong>第一阶段：Ring Reduce-Scatter（共 $P-1$ 步）</strong></p>
-<ul>
-<li>在第 $k \in \{0, \dots, P-2\}$ 步中，Rank $r$ 将自己当前正在累加的第 $(r - k) \bmod P$ 号切片发送给下游邻居 $(r+1) \bmod P$，同时接收上游邻居 $(r-1) \bmod P$ 发来的第 $(r - k - 1) \bmod P$ 号切片，并在本地执行规约累加（<code>+=</code>）。</li>
-<li>经过 $P - 1$ 步后，每张 GPU 都<strong>精确拥有某一个切片的完整全局求和结果</strong>（例如 Rank $r$ 拥有切片 $(r + 1) \bmod P$ 的最终和），且该切片大小为 $M / P$ 字节。</li>
-<li><strong>阶段耗时</strong>：
-\[
-  T_{\text{RS}}(M, P) = (P - 1)\left(\alpha + \frac{M}{P\beta}\right) = (P - 1)\alpha + \frac{P - 1}{P} \cdot \frac{M}{\beta}
-  \]</li>
-</ul>
-<p><strong>第二阶段：Ring All-Gather（共 $P-1$ 步）</strong></p>
-<ul>
-<li>每张 GPU 将自己持有的那份已完成归约的切片（$M / P$ 字节）沿环传递 $P - 1$ 跳，直接覆盖写入下游邻居的对应切片槽位（无需加法运算）。</li>
-<li>经过 $P - 1$ 步后，所有 $P$ 张 GPU 均获得全部 $P$ 个完整归约切片，即完成全量 <code>AllReduce</code>。</li>
-<li><strong>阶段耗时</strong>：
-\[
-  T_{\text{AG}}(M, P) = (P - 1)\left(\alpha + \frac{M}{P\beta}\right) = (P - 1)\alpha + \frac{P - 1}{P} \cdot \frac{M}{\beta}
-  \]</li>
-</ul>
-<p><strong>合并总耗时与关键恒等式</strong>：</p>
-<p>\[
-T_{\text{AllReduce}}(M, P) = T_{\text{RS}} + T_{\text{AG}} = 2(P - 1)\alpha + \mathbf{2 \cdot \frac{P - 1}{P}} \cdot \frac{M}{\beta}
-\]</p>
-<p>由此可严密推导出 <code>lecture_07.py</code> 中 <code>all_reduce()</code> 基准测试脚本（第 324–328 行）的带宽计算公式：</p>
+<h2 id="3-torchdistributed-实战与-nccl-带宽基准推导">3. <code>torch.distributed</code> 实战与 NCCL 带宽基准推导</h2>
+<h3 id="31-进程组初始化与多进程骨架">3.1 进程组初始化与多进程骨架</h3>
+<p>PyTorch 通过 <a href="https://pytorch.org/docs/stable/distributed.html"><code>torch.distributed</code></a> 提供统一的集合通信接口（如 <code>dist.all_reduce</code>、<code>dist.reduce_scatter_tensor</code>、<code>dist.all_gather_into_tensor</code>），并支持不同硬件后端：CPU 上使用 <strong><code>gloo</code></strong>，NVIDIA GPU 上使用 <strong><code>nccl</code></strong>。虽然 PyTorch 也封装了 <code>FullyShardedDataParallel</code> 等高层算法，但本讲直接从底层原语写起以看清每一个字节的流向。</p>
+<p>以下是 <code>lecture_07.py</code> 中用于拉起多进程分布式环境的完整基础设施代码：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">setup</span>(<span class="hljs-params">rank: <span class="hljs-built_in">int</span>, world_size: <span class="hljs-built_in">int</span></span>):
+    <span class="hljs-string">&quot;&quot;&quot;在每个工作进程启动时初始化分布式通信组。&quot;&quot;&quot;</span>
+    <span class="hljs-comment"># 指定主协调节点（Rank 0）的地址与端口，仅用于握手协调；</span>
+    <span class="hljs-comment"># 真正的张量通信流量全部经由 NCCL（NVLink / InfiniBand）直接传输。</span>
+    os.environ[<span class="hljs-string">&quot;MASTER_ADDR&quot;</span>] = <span class="hljs-string">&quot;localhost&quot;</span>
+    os.environ[<span class="hljs-string">&quot;MASTER_PORT&quot;</span>] = <span class="hljs-string">&quot;15623&quot;</span>
+
+    <span class="hljs-keyword">if</span> torch.cuda.is_available():
+        dist.init_process_group(<span class="hljs-string">&quot;nccl&quot;</span>, rank=rank, world_size=world_size)
+    <span class="hljs-keyword">else</span>:
+        dist.init_process_group(<span class="hljs-string">&quot;gloo&quot;</span>, rank=rank, world_size=world_size)
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">cleanup</span>():
+    <span class="hljs-string">&quot;&quot;&quot;退出前销毁进程组，释放 NCCL 通信上下文与显存缓冲区。&quot;&quot;&quot;</span>
+    torch.distributed.destroy_process_group()
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">spawn</span>(<span class="hljs-params">func: <span class="hljs-type">Callable</span>, world_size: <span class="hljs-built_in">int</span>, *args, **kwargs</span>):
+    <span class="hljs-string">&quot;&quot;&quot;启动 world_size 个异步进程分别执行 func(rank, world_size, ...)。&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> sys.gettrace():
+        args = (world_size,) + args + <span class="hljs-built_in">tuple</span>(kwargs.values())
+        mp.spawn(func, args=args, nprocs=world_size, join=<span class="hljs-literal">True</span>)
+    <span class="hljs-keyword">else</span>:
+        <span class="hljs-comment"># 教学 edtrace 单进程跟踪模式下禁用分布式通信（替换为 no-op）</span>
+        <span class="hljs-keyword">with</span> DisableDistributed():
+            args = (<span class="hljs-number">0</span>, world_size,) + args + <span class="hljs-built_in">tuple</span>(kwargs.values())
+            func(*args)
+</code></pre>
+<blockquote>
+<p><strong>工程细节</strong>：<code>MASTER_ADDR</code> / <code>MASTER_PORT</code> 仅构成 TCP Rendezvous（集合点），供各进程在 <code>init_process_group</code> 时交换 NCCL Unique ID 并建链；建立通信器后，所有梯度和激活数据走 GPU 间高速互联，不经过该 TCP 端口。</p>
+</blockquote>
+<h3 id="32-集合原语代码与-modal-cuda-132-实测日志核验">3.2 集合原语代码与 Modal CUDA 13.2 实测日志核验</h3>
+<p><code>collective_operations_main</code> 在 4 张 GPU 上顺序验证 <code>all_reduce</code>、<code>reduce_scatter_tensor</code> 与 <code>all_gather_into_tensor</code>：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">collective_operations_main</span>(<span class="hljs-params">rank: <span class="hljs-built_in">int</span>, world_size: <span class="hljs-built_in">int</span></span>):
+    <span class="hljs-string">&quot;&quot;&quot;每个进程 (rank = 0, ..., world_size - 1) 异步并发执行本函数。&quot;&quot;&quot;</span>
+    setup(rank, world_size)
+
+    <span class="hljs-comment">### 1. All-reduce（原地修改张量）</span>
+    dist.barrier()  <span class="hljs-comment"># 同步所有进程，保证打印输出按阶段对齐</span>
+    data = tensor([<span class="hljs-number">0.</span>, <span class="hljs-number">1</span>, <span class="hljs-number">2</span>, <span class="hljs-number">3</span>], device=cuda_if_available(rank)) + rank
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;Rank <span class="hljs-subst">{rank}</span> [before all-reduce]: <span class="hljs-subst">{data}</span>&quot;</span>, flush=<span class="hljs-literal">True</span>)
+    dist.all_reduce(tensor=data, op=dist.ReduceOp.SUM, async_op=<span class="hljs-literal">False</span>)
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;Rank <span class="hljs-subst">{rank}</span> [after all-reduce]: <span class="hljs-subst">{data}</span>&quot;</span>, flush=<span class="hljs-literal">True</span>)
+
+    <span class="hljs-comment">### 2. Reduce-scatter（输入长度 world_size，输出长度 1）</span>
+    dist.barrier()
+    <span class="hljs-built_in">input</span> = torch.arange(world_size, dtype=torch.float32, device=cuda_if_available(rank)) + rank
+    output = torch.empty(<span class="hljs-number">1</span>, device=cuda_if_available(rank))
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;Rank <span class="hljs-subst">{rank}</span> [before reduce-scatter]: input = <span class="hljs-subst">{<span class="hljs-built_in">input</span>}</span>, output = <span class="hljs-subst">{output}</span>&quot;</span>, flush=<span class="hljs-literal">True</span>)
+    dist.reduce_scatter_tensor(output=output, <span class="hljs-built_in">input</span>=<span class="hljs-built_in">input</span>, op=dist.ReduceOp.SUM, async_op=<span class="hljs-literal">False</span>)
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;Rank <span class="hljs-subst">{rank}</span> [after reduce-scatter]: input = <span class="hljs-subst">{<span class="hljs-built_in">input</span>}</span>, output = <span class="hljs-subst">{output}</span>&quot;</span>, flush=<span class="hljs-literal">True</span>)
+
+    <span class="hljs-comment">### 3. All-gather（将 reduce-scatter 的输出拼回完整张量）</span>
+    dist.barrier()
+    <span class="hljs-built_in">input</span> = output
+    output = torch.empty(world_size, device=cuda_if_available(rank))
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;Rank <span class="hljs-subst">{rank}</span> [before all-gather]: input = <span class="hljs-subst">{<span class="hljs-built_in">input</span>}</span>, output = <span class="hljs-subst">{output}</span>&quot;</span>, flush=<span class="hljs-literal">True</span>)
+    dist.all_gather_into_tensor(output_tensor=output, input_tensor=<span class="hljs-built_in">input</span>, async_op=<span class="hljs-literal">False</span>)
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;Rank <span class="hljs-subst">{rank}</span> [after all-gather]: input = <span class="hljs-subst">{<span class="hljs-built_in">input</span>}</span>, output = <span class="hljs-subst">{output}</span>&quot;</span>, flush=<span class="hljs-literal">True</span>)
+
+    cleanup()
+</code></pre>
+<p>对照官方实测日志 <code>lecture_07_stdout.txt</code>（CUDA 13.2，4 卡）：</p>
+<pre><code class="hljs language-text">Rank 3 [before all-reduce]: tensor([3., 4., 5., 6.], device=&#x27;cuda:3&#x27;)
+Rank 1 [before all-reduce]: tensor([1., 2., 3., 4.], device=&#x27;cuda:1&#x27;)
+Rank 2 [before all-reduce]: tensor([2., 3., 4., 5.], device=&#x27;cuda:2&#x27;)
+Rank 0 [before all-reduce]: tensor([0., 1., 2., 3.], device=&#x27;cuda:0&#x27;)
+Rank 0 [after all-reduce]:  tensor([ 6., 10., 14., 18.], device=&#x27;cuda:0&#x27;)
+... (Rank 1, 2, 3 均得到 tensor([ 6., 10., 14., 18.]))
+
+Rank 0 [after reduce-scatter]: input = tensor([0., 1., 2., 3.]), output = tensor([6.])
+Rank 1 [after reduce-scatter]: input = tensor([1., 2., 3., 4.]), output = tensor([10.])
+Rank 3 [after reduce-scatter]: input = tensor([3., 4., 5., 6.]), output = tensor([18.])
+Rank 2 [after reduce-scatter]: input = tensor([2., 3., 4., 5.]), output = tensor([14.])
+
+Rank 0 [before all-gather]: input = tensor([6.]),  output = tensor([ 0., 10., 14., 18.])  # torch.empty 复用未清零显存
+Rank 0 [after all-gather]:  input = tensor([6.]),  output = tensor([ 6., 10., 14., 18.])
+... (Rank 1, 2, 3 均得到 tensor([ 6., 10., 14., 18.]))
+</code></pre>
+<p>日志中两个值得留意的底层现象：</p>
 <ol>
-<li><strong>单卡发送量（也是单卡接收量）</strong>：$2 \cdot \frac{P - 1}{P} M$ 字节；</li>
-<li><strong>全集群 $P$ 条链路累计搬运字节数</strong>：$P \times 2 \cdot \frac{P - 1}{P} M = 2(P - 1)M$ 字节，对应源码 <code>sent_bytes = size_bytes * 2 * (world_size - 1)</code>；</li>
-<li><strong>除以全集群总链路时间</strong> <code>total_duration = world_size * duration</code>，即得到单卡物理链路的<strong>有效总线带宽（Bus Bandwidth, <code>busbw</code>）</strong>：
-\[
-   \text{BW}_{\text{bus}} = \frac{2(P - 1)M}{P \cdot \Delta t} = 2\frac{P - 1}{P} \cdot \underbrace{\frac{M}{\Delta t}}_{\text{algbw}}
-   \]</li>
+<li><strong>多进程异步交错输出</strong>：即使前有 <code>dist.barrier()</code>，各进程打印顺序仍是非确定性的（如 <code>Rank 3, 1, 2, 0</code>）；</li>
+<li><strong>显存分配器复用未清零内存</strong>：<code>before all-gather</code> 打印的 <code>torch.empty(world_size)</code> 出现了前一步残留的数值（<code>[0., 10., 14., 18.]</code>），因为 PyTorch CUDA Caching Allocator 会直接复归刚释放的显存块而不做清零；经过 <code>all_gather_into_tensor</code> 覆盖写入后，4 张卡精确复现 <code>[6., 10., 14., 18.]</code>，实验验证了 <code>All-Reduce = Reduce-Scatter + All-Gather</code>。</li>
 </ol>
-<h3 id="为什么大张量看-ring中小张量看-tree">为什么大张量看 Ring，中小张量看 Tree？</h3>
+<h3 id="33-hockney-alphatextbeta-模型与-ring-all-reduce-完整数学推导">3.3 Hockney $\alpha\text{–}\beta$ 模型与 Ring All-Reduce 完整数学推导</h3>
+<p>要定量评估集合通信的实测效率，必须引入分布式系统最核心的 <strong>Hockney $\alpha\text{–}\beta$ 通信模型</strong>：单次点对点发送大小为 $m$ 字节的消息，耗时为</p>
+<p>\[T_{\text{msg}}(m) = \alpha + \frac{m}{\beta}\]</p>
+<p>其中 $\alpha$ 为单次消息启动与传输固定延迟（Latency，单位 $\text{s}$），$\beta$ 为单向链路有效带宽（Bandwidth，单位 $\text{Bytes/s}$）。</p>
+<div class="formula-card">
+<div class="box-label">Ring Reduce-Scatter / All-Gather / All-Reduce 耗时与总线带宽严格推导</div>
+<p>设 $P$ 张 GPU 组成逻辑单向环（Rank $r$ 向 $(r+1)\bmod P$ 发送，同时从 $(r-1)\bmod P$ 接收），每张卡持有总大小为 $M$ 字节的张量，均分为 $P$ 个连续切片（Chunk），每个切片大小为 $m = M / P$ 字节。</p>
+<p><strong>步骤 1：Ring Reduce-Scatter（共 $P - 1$ 跳）</strong></p>
 <ul>
-<li><strong>大张量区（Bandwidth-bound，$M \gg 2 P^2 \alpha \beta$）</strong>：延迟项 $2(P-1)\alpha$ 可忽略，Ring AllReduce 的链路带宽利用率为理想渐近值 $\frac{P-1}{P} \to 1$（例如 $P=8$ 时达 $87.5\%$）。此时不论 $P$ 如何增大，物理瓶颈完全由单卡出口链路带宽 $\beta$ 决定。</li>
-<li><strong>中小张量区（Latency-bound）</strong>：Ring 算法需要串行执行 $2(P-1)$ 跳，延迟项随 $P$ 线性膨胀（$O(P\alpha)$），在百卡/千卡规模下延迟灾难性恶化；而 <strong>Double Binary Tree（双二叉树）</strong> 算法将树高压缩为 $O(\log P)$，把延迟降至 $O(\alpha \log P)$，同时通过两棵互补二叉树实现全双工带宽利用。因此 NCCL 会在运行期根据张量大小与集群规模动态切换 Tree 与 Ring。</li>
+<li>在第 $k \in \{0, 1, \dots, P-2\}$ 跳中，Rank $r$ 发送切片 $(r - k)\bmod P$ 给下游邻居，同时接收上游邻居发来的切片 $(r - k - 1)\bmod P$ 并原地累加（<code>+=</code>）。</li>
+<li>经过 $P - 1$ 跳后，每张卡精确持有某 1 个切片的完整全局求和结果（共 $M / P$ 字节）。</li>
+<li><strong>单卡发送量</strong>与<strong>阶段耗时</strong>：
+\[V_{\text{RS}}^{\text{per-rank}} = (P - 1)\cdot \frac{M}{P} = \frac{P - 1}{P}\,M, \qquad T_{\text{RS}}(M, P) = (P - 1)\left(\alpha + \frac{M}{P\beta}\right) = (P - 1)\alpha + \frac{P - 1}{P}\cdot\frac{M}{\beta}\]</li>
 </ul>
+<p><strong>步骤 2：Ring All-Gather（共 $P - 1$ 跳）</strong></p>
+<ul>
+<li>每张卡将手中已归约完成的切片（$M / P$ 字节）沿环传递 $P - 1$ 跳，直接覆盖写入邻居对应槽位（无需加法）。</li>
+<li>经过 $P - 1$ 跳后，所有 $P$ 张卡均恢复完整的 $M$ 字节归约结果。</li>
+<li><strong>单卡发送量</strong>与<strong>阶段耗时</strong>与 Reduce-Scatter 完全对称：
+\[V_{\text{AG}}^{\text{per-rank}} = \frac{P - 1}{P}\,M, \qquad T_{\text{AG}}(M, P) = (P - 1)\alpha + \frac{P - 1}{P}\cdot\frac{M}{\beta}\]</li>
+</ul>
+<p><strong>步骤 3：合并 Ring All-Reduce 总耗时</strong>
+\[T_{\text{AR}}(M, P) = T_{\text{RS}} + T_{\text{AG}} = 2(P - 1)\alpha + \mathbf{2\frac{P - 1}{P}}\cdot\frac{M}{\beta}\]</p>
+<p><strong>步骤 4：算法带宽（<code>algbw</code>）与总线带宽（<code>busbw</code>）换算</strong></p>
+<ul>
+<li>实测墙钟耗时记为 $\Delta t$。定义<strong>算法带宽</strong>为有效数据规模与耗时之比：$\text{algbw} = \dfrac{M}{\Delta t}$；</li>
+<li>全集群 $P$ 条链路累计搬运字节数为 $P \times 2\frac{P-1}{P}M = 2(P-1)M$，除以总链路时间 $P\cdot \Delta t$，即得单卡物理链路的<strong>有效总线带宽（Bus Bandwidth）</strong>：
+\[\text{busbw}_{\text{AR}} = \frac{2(P - 1)M}{P \cdot \Delta t} = 2\frac{P - 1}{P}\cdot \text{algbw}, \qquad \text{busbw}_{\text{RS}} = \frac{(P - 1)M_{\text{in}}}{P \cdot \Delta t} = \frac{P - 1}{P}\cdot \text{algbw}\]</li>
+</ul>
+</div>
+<p>上述公式立即揭示了 <code>lecture_07.py</code> 注释中的三个关键系统结论：</p>
+<ol>
+<li><strong>大张量区带宽与卡数 $P$ 无关</strong>：当 $M \gg 2 P^2 \alpha \beta$ 时，延迟项可忽略，令 $T_{\text{AR}} \approx 2\frac{P-1}{P}\frac{M}{\beta}$，则 $\text{busbw}_{\text{AR}} \approx \beta$——只要单卡出口链路带宽 $\beta$ 固定，从 8 卡扩到 1024 卡，Ring All-Reduce 的单卡吞吐上限依然逼近 $2\frac{P-1}{P} \to 2\times$ 有效流量下的物理峰值 $\beta$；</li>
+<li><strong>与逻辑拓扑（Ring 或 Tree）无关</strong>：<code>busbw</code> 衡量的是硬件链路被驱动到多接近物理上限的标准标尺，因此 <code>nccl-tests</code> 统一以 <code>busbw</code> 跨规模对比集群健康度；</li>
+<li><strong>中小张量区为何切换 Double Binary Tree</strong>：Ring 的延迟项 $2(P-1)\alpha$ 随卡数 $P$ <strong>线性膨胀</strong>，在百卡/千卡规模下传输小张量（如 LayerNorm 梯度）会被延迟击穿；<strong>双二叉树（Double Binary Tree）</strong> 将通信树高压缩至 $O(\log P)$，延迟降至 $O(\alpha \log P)$ 且双树互补跑满全双工带宽。NCCL 会在运行期根据张量大小与 $P$ 自动在 Tree 与 Ring 间切换。</li>
+</ol>
+<h3 id="34-nccl-带宽基准测试代码与-modal-实测验算">3.4 NCCL 带宽基准测试代码与 Modal 实测验算</h3>
+<p><code>lecture_07.py</code> 通过 <code>all_reduce()</code> 与 <code>reduce_scatter()</code> 两个基准函数实测 NCCL 有效总线带宽（参考官方推荐阅读：<a href="https://github.com/NVIDIA/nccl-tests/blob/master/doc/PERFORMANCE.md#allreduce">NVIDIA nccl-tests PERFORMANCE.md#allreduce</a> 与 <a href="https://github.com/stas00/ml-engineering/blob/master/network/benchmarks/all_reduce_bench.py">stas00/ml-engineering <code>all_reduce_bench.py</code></a>）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">all_reduce</span>(<span class="hljs-params">rank: <span class="hljs-built_in">int</span>, world_size: <span class="hljs-built_in">int</span>, num_elements: <span class="hljs-built_in">int</span></span>):
+    setup(rank, world_size)
+    data = torch.randn(num_elements, device=cuda_if_available(rank))
+
+    <span class="hljs-comment"># Warmup（预热 NCCL 通信缓冲区与 CUDA 上下文）</span>
+    dist.all_reduce(tensor=data, op=dist.ReduceOp.SUM, async_op=<span class="hljs-literal">False</span>)
+    torch.cuda.synchronize()  <span class="hljs-comment"># 等待 GPU 核函数执行完毕</span>
+    dist.barrier()            <span class="hljs-comment"># 等待所有进程站在同一起跑线</span>
+
+    <span class="hljs-comment"># 正式计时</span>
+    start_time = time.time()
+    dist.all_reduce(tensor=data, op=dist.ReduceOp.SUM, async_op=<span class="hljs-literal">False</span>)
+    torch.cuda.synchronize()
+    dist.barrier()
+    end_time = time.time()
+
+    duration = end_time - start_time
+    dist.barrier()
+    size_bytes = data.element_size() * data.numel()
+    sent_bytes = size_bytes * <span class="hljs-number">2</span> * (world_size - <span class="hljs-number">1</span>)  <span class="hljs-comment"># 全集群总搬运量：2(P-1)M</span>
+    total_duration = world_size * duration          <span class="hljs-comment"># 全集群总链路时间：P * dt</span>
+    bandwidth = sent_bytes / total_duration         <span class="hljs-comment"># 等价于 2(P-1)/P * M / dt (busbw)</span>
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;[all_reduce] Rank <span class="hljs-subst">{rank}</span>: all_reduce measured bandwidth = <span class="hljs-subst">{<span class="hljs-built_in">round</span>(bandwidth / <span class="hljs-number">1024</span>**<span class="hljs-number">3</span>)}</span> GB/s&quot;</span>, flush=<span class="hljs-literal">True</span>)
+    cleanup()
+</code></pre>
+<p>对照 <code>reduce_scatter()</code> 的关键差异：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">reduce_scatter</span>(<span class="hljs-params">rank: <span class="hljs-built_in">int</span>, world_size: <span class="hljs-built_in">int</span>, num_elements: <span class="hljs-built_in">int</span></span>):
+    setup(rank, world_size)
+    <span class="hljs-comment"># 注意！每张卡的输入形状为 (world_size, num_elements)，总大小是 all_reduce 输入的 4 倍</span>
+    <span class="hljs-built_in">input</span> = torch.randn(world_size, num_elements, device=cuda_if_available(rank))
+    output = torch.empty(num_elements, device=cuda_if_available(rank))
+
+    <span class="hljs-comment"># Warmup + synchronize + barrier ...</span>
+    <span class="hljs-comment"># 正式计时 dist.reduce_scatter_tensor(output=output, input=input, op=dist.ReduceOp.SUM, async_op=False) ...</span>
+
+    data_bytes = <span class="hljs-built_in">input</span>.element_size() * <span class="hljs-built_in">input</span>.numel()
+    sent_bytes = data_bytes * (world_size - <span class="hljs-number">1</span>)  <span class="hljs-comment"># 无 2x 因子：仅有 Reduce-Scatter 一阶段</span>
+    total_duration = world_size * duration
+    bandwidth = sent_bytes / total_duration
+    cleanup()
+</code></pre>
+<p>以下汇总 <code>lecture_07_stdout.txt</code> 在 4 卡（<code>num_elements = 100 * 1024**2 = 104,857,600</code>，<code>float32</code>）下的完整实测数据：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">基准测试</th>
+<th style="text-align:center">每卡输入张量大小</th>
+<th style="text-align:center">单卡实际发送量（$P=4$）</th>
+<th style="text-align:center">Rank 0 耗时 / 带宽</th>
+<th style="text-align:center">Rank 1 耗时 / 带宽</th>
+<th style="text-align:center">Rank 2 耗时 / 带宽</th>
+<th style="text-align:center">Rank 3 耗时 / 带宽</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong><code>all_reduce</code></strong></td>
+<td style="text-align:center">$400\text{ MiB}$</td>
+<td style="text-align:center">$\frac{2\times 3}{4}\times 400 = \mathbf{600\text{ MiB}}$</td>
+<td style="text-align:center"><code>1.60 ms</code> / <code>366 GB/s</code></td>
+<td style="text-align:center"><code>1.50 ms</code> / <code>390 GB/s</code></td>
+<td style="text-align:center"><code>1.38 ms</code> / <code>426 GB/s</code></td>
+<td style="text-align:center"><code>1.38 ms</code> / <code>425 GB/s</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>reduce_scatter</code></strong></td>
+<td style="text-align:center">$1600\text{ MiB}$</td>
+<td style="text-align:center">$\frac{3}{4}\times 1600 = \mathbf{1200\text{ MiB}}$</td>
+<td style="text-align:center"><code>2.61 ms</code> / <code>450 GB/s</code></td>
+<td style="text-align:center"><code>2.47 ms</code> / <code>475 GB/s</code></td>
+<td style="text-align:center"><code>2.39 ms</code> / <code>490 GB/s</code></td>
+<td style="text-align:center"><code>2.39 ms</code> / <code>490 GB/s</code></td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p><strong>关键现象解读</strong>：</p>
+<ol>
+<li><strong>为何 <code>reduce_scatter</code> 耗时（<code>2.39 ms</code>）接近 <code>all_reduce</code>（<code>1.38 ms</code>）的两倍？</strong> 因为 <code>reduce_scatter</code> 的输入形状设成了 <code>(world_size, num_elements)</code>（$1600\text{ MiB}$，是 <code>all_reduce</code> 输入的 $4\times$），导致单卡实际发送数据量达到 $1200\text{ MiB}$（恰好是 <code>all_reduce</code> 的 $2\times$）。由于单包更大、固定启动开销占比更低，测得总线带宽也进一步爬升至 <code>490 GB/s</code>（按 $1024^3$ 即 GiB/s 换算）。</li>
+<li><strong>为何各 Rank 测得耗时略有差异（如 Rank 0 为 <code>1.60 ms</code>，Rank 2/3 为 <code>1.38 ms</code>）？</strong> 代码用主机 CPU 墙钟 <code>time.time()</code> 包裹了 <code>dist.barrier()</code>，不同进程从 Barrier 唤醒回到 Python 解释器的时间存在数十至百微秒级调度抖动；严谨基准测试应多次迭代取中位数并在 <code>barrier()</code> 后用 <code>torch.cuda.Event</code> 计时。</li>
+</ol>
+</blockquote>
 <hr>
-<h2 id="ddp-梯度分桶与反向计算重叠的延迟分析">DDP 梯度分桶与反向计算重叠的延迟分析</h2>
-<figure class="book-figure"><img src="../../assets/images/data-parallelism.png" alt="数据并行（Data Parallelism）沿 Batch 维度切分示意" loading="lazy" /><figcaption>数据并行（Data Parallelism）沿 Batch 维度切分示意</figcaption></figure>
-<p>设神经网络包含 $L$ 个参数张量，总梯度字节数为 $M$（BF16 下 $M = 2\Psi$），第 $l$ 层的反向传播算力耗时为 $t_{\text{bwd}, l}$，全模型反向传播总计算时间为 $T_{\text{bwd}} = \sum_{l=1}^L t_{\text{bwd}, l}$。我们来对比四种 DDP 同步架构在 $\alpha\text{–}\beta$ 模型下的端到端步长耗时。</p>
-<h3 id="四种-ddp-通信调度架构的数学对比">四种 DDP 通信调度架构的数学对比</h3>
+<h2 id="4-数据并行ddp与梯度分桶重叠dataparallelism">4. 数据并行（DDP）与梯度分桶重叠（<code>data_parallelism</code>）</h2>
+<p>进入 Part 2 后，<code>lecture_07.py</code> 在<strong>深度 MLP</strong> 上从零实现三种核心分布式策略。之所以选用深度 MLP 而非完整 Transformer，是因为在大模型中 <strong>MLP（FFN）承担了绝大多数矩阵乘 FLOPs</strong>，最能剥离无关细节、直击并行切分的数学本质。</p>
+<h3 id="41-深度-mlp-基准环境与最小可运行-ddp">4.1 深度 MLP 基准环境与最小可运行 DDP</h3>
+<p>数据并行沿 <strong>Batch 维度</strong> 切分输入数据，每张卡持有完整模型参数与独立优化器状态：</p>
+<figure class="book-figure"><img src="../../assets/images/data-parallelism.png" alt="数据并行（Data Parallelism）沿 Batch 维度切分示意：全局 Batch 均分至各张 GPU，每卡独立保存完整模型权重并在反向后同步梯度" loading="lazy" /><figcaption>数据并行（Data Parallelism）沿 Batch 维度切分示意：全局 Batch 均分至各张 GPU，每卡独立保存完整模型权重并在反向后同步梯度</figcaption></figure>
+<p><code>lecture_07.py</code> 统一使用以下数据与初始化辅助函数（<code>batch_size = 128</code>，<code>num_dim = 1024</code>，<code>num_layers = 4</code>）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">generate_sample_data</span>():
+    batch_size = <span class="hljs-number">128</span>
+    num_dim = <span class="hljs-number">1024</span>
+    <span class="hljs-keyword">return</span> torch.randn(batch_size, num_dim)
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">get_init_params</span>(<span class="hljs-params">num_inputs: <span class="hljs-built_in">int</span>, num_outputs: <span class="hljs-built_in">int</span>, rank: <span class="hljs-built_in">int</span></span>) -&gt; nn.Parameter:
+    torch.random.manual_seed(<span class="hljs-number">0</span>)  <span class="hljs-comment"># 所有 Rank 使用相同随机种子，保证初始权重一致</span>
+    <span class="hljs-keyword">return</span> nn.Parameter(
+        torch.randn(num_inputs, num_outputs, device=cuda_if_available(rank)) / math.sqrt(num_outputs)
+    )
+</code></pre>
+<p>以下为 <code>data_parallelism_main</code> 的完整实现逻辑：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">data_parallelism_main</span>(<span class="hljs-params">rank: <span class="hljs-built_in">int</span>, world_size: <span class="hljs-built_in">int</span>, data: tensor, num_layers: <span class="hljs-built_in">int</span>, num_steps: <span class="hljs-built_in">int</span></span>):
+    setup(rank, world_size)
+
+    <span class="hljs-comment"># 1. 沿 Batch 维度切分数据（生产中每卡应直接从磁盘流式读取各自切片）</span>
+    batch_size, num_dim = data.size(<span class="hljs-number">0</span>), data.size(<span class="hljs-number">1</span>)
+    local_batch_size = int_divide(batch_size, world_size)  <span class="hljs-comment"># 128 // 4 = 32</span>
+    start_index = rank * local_batch_size
+    end_index = start_index + local_batch_size
+    data = data[start_index:end_index].to(cuda_if_available(rank))
+
+    <span class="hljs-comment"># 2. 每张卡构造完整参数副本与独立优化器状态</span>
+    params = [get_init_params(num_dim, num_dim, rank) <span class="hljs-keyword">for</span> layer <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_layers)]
+    optimizer = torch.optim.AdamW(params, lr=<span class="hljs-number">1e-3</span>)
+
+    <span class="hljs-keyword">for</span> step <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_steps):
+        <span class="hljs-comment"># 前向传播（注意：若 num_steps &gt; 1，循环开头必须调用 optimizer.zero_grad()！）</span>
+        x = data
+        <span class="hljs-keyword">for</span> param <span class="hljs-keyword">in</span> params:
+            x = F.gelu(x @ param)
+        loss = x.square().mean()
+
+        <span class="hljs-comment"># 反向传播（计算局部 micro-batch 梯度）</span>
+        loss.backward()
+
+        <span class="hljs-comment"># 跨卡同步梯度（这是与单卡标准训练的唯一代码差异！）</span>
+        <span class="hljs-keyword">for</span> param <span class="hljs-keyword">in</span> params:
+            dist.all_reduce(tensor=param.grad, op=dist.ReduceOp.AVG, async_op=<span class="hljs-literal">False</span>)
+
+        <span class="hljs-comment"># 各卡独立执行相同的优化器更新</span>
+        optimizer.step()
+
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;[data_parallelism] Rank <span class="hljs-subst">{rank}</span>: step = <span class="hljs-subst">{step}</span>, loss = <span class="hljs-subst">{loss.item()}</span>, &quot;</span>
+              <span class="hljs-string">f&quot;params = <span class="hljs-subst">{[summarize_tensor(params[l]) <span class="hljs-keyword">for</span> l <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_layers)]}</span>&quot;</span>, flush=<span class="hljs-literal">True</span>)
+    cleanup()
+</code></pre>
+<p><strong>数学等价性证明</strong>：设全局批大小为 $B = P \cdot b$，全局平均损失为 $\mathcal{L}(\theta) = \frac{1}{B}\sum_{i=1}^{B} \ell(x_i; \theta)$，第 $r$ 张卡的局部损失为 $\mathcal{L}_r(\theta) = \frac{1}{b}\sum_{i \in \mathcal{B}_r} \ell(x_i; \theta)$。由求导线性性立得：</p>
+<p>\[\nabla_\theta \mathcal{L}(\theta) = \frac{1}{P \cdot b} \sum_{r=0}^{P-1} \sum_{i \in \mathcal{B}_r} \nabla_\theta \ell(x_i; \theta) = \frac{1}{P} \sum_{r=0}^{P-1} \nabla_\theta \mathcal{L}_r(\theta) = \operatorname{AllReduce}_{\text{AVG}}\!\big(\nabla_\theta \mathcal{L}_r(\theta)\big)\]</p>
+<p>查看 <code>lecture_07_stdout.txt</code> 的 4 卡运行实测输出，完美印证上述结论：</p>
+<ul>
+<li><strong>各卡局部 Loss 互不相同</strong>：Rank 0 = <code>0.01151</code>，Rank 1 = <code>0.01212</code>，Rank 2 = <code>0.01199</code>，Rank 3 = <code>0.01276</code>；</li>
+<li><strong>同步梯度并更新后，4 卡全部 4 层参数逐比特一致</strong>：均为 <code>['1024x1024[-0.0299...]', '1024x1024[-0.0299...]', '1024x1024[-0.0279...]', '1024x1024[-0.0299...]']</code>。</li>
+</ul>
+<blockquote>
+<p><strong>代码细节提醒</strong>：上述教学脚本仅运行 <code>num_steps = 1</code>，故省略了 <code>optimizer.zero_grad()</code>；在实际多步训练中若忘记清零梯度，每步都会累加旧梯度并叠加反复平均，导致优化轨迹彻底发散。</p>
+</blockquote>
+<h3 id="42-四种-ddp-通信调度架构的-alphatextbeta-定量对比">4.2 四种 DDP 通信调度架构的 $\alpha\text{–}\beta$ 定量对比</h3>
+<p><code>data_parallelism_main</code> 虽然逻辑正确，但直接用于大模型训练会遭遇灾难性的通信开销。设模型共有 $L$ 个参数张量，梯度总字节数为 $M$（BF16 下 $M = 2\Psi$），第 $l$ 层反向计算耗时为 $t_{\text{bwd}, l}$，总反向计算时间为 $T_{\text{bwd}} = \sum_{l=1}^{L} t_{\text{bwd}, l}$。我们在 $\alpha\text{–}\beta$ 模型下逐级演进四种 DDP 架构：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">DDP 调度策略</th>
+<th style="text-align:left">单步关键路径耗时 $T_{\text{step}}$</th>
+<th style="text-align:left">核心改进</th>
+<th style="text-align:left">残留性能瓶颈</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>1. Naïve 逐张量同步</strong>（讲义原型）</td>
+<td style="text-align:left">$T_{\text{fwd}} + T_{\text{bwd}} + \mathbf{L \cdot 2(P-1)\alpha} + \dfrac{2(P-1)}{P}\dfrac{M}{\beta}$</td>
+<td style="text-align:left">实现最简</td>
+<td style="text-align:left">$L$ 次小张量启动延迟（如数百个 RMSNorm/Bias）+ 通信与计算完全串行</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2. Flat Gradients 展平同步</strong></td>
+<td style="text-align:left">$T_{\text{fwd}} + T_{\text{bwd}} + 2(P-1)\alpha + \dfrac{2(P-1)}{P}\dfrac{M}{\beta} + T_{\text{copy}}$</td>
+<td style="text-align:left">将 $L$ 个梯度拼接为 1 个连续大张量，消除 $O(L\alpha)$ 延迟</td>
+<td style="text-align:left">全量通信依然完全暴露在 <code>backward()</code> 之后，零重叠</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>3. 逐张量异步 Hook 重叠</strong></td>
+<td style="text-align:left">$\approx T_{\text{fwd}} + \max(T_{\text{bwd}},\; \text{碎片化队列耗时})$</td>
+<td style="text-align:left">通过 <code>register_post_accumulate_grad_hook</code> 异步边算边传</td>
+<td style="text-align:left">恢复 $O(L\alpha)$ 启动开销；小包处于延迟主导区吃不满带宽且堵塞 NCCL 队列</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>4. 梯度分桶（Gradient Bucketing）</strong></td>
+<td style="text-align:left">$T_{\text{fwd}} + T_{\text{bwd}} + T_{\text{exposed}}^{\text{bucket}}$（理想重叠下仅暴露尾桶 $B_K$）</td>
+<td style="text-align:left">按反向逆序合并小张量成大桶，<strong>同时消除小包延迟与实现计算-通信重叠</strong></td>
+<td style="text-align:left">桶容量 $B$ 需与硬件 $\alpha, \beta, P$ 匹配（过小被 $\alpha$ 击穿，过大暴露尾桶）</td>
+</tr>
+</tbody>
+</table></div>
+<div class="formula-card">
+<div class="box-label">梯度分桶隐藏条件与临界桶容量 $B_{\text{crit}}$ 推导</div>
+<p>按反向传播触发顺序（从深层到浅层）将参数划分为连续的桶 $B_1, B_2, \dots, B_K$。当桶 $k$ 内最后一个参数的梯度算完时，NCCL Stream 立即启动该桶的异步 <code>AllReduce</code>，与此同时 Compute Stream 计算桶 $k+1$ 对应的浅层反向。</p>
 <ol>
 <li>
-<p><strong>Naïve 逐张量同步 DDP（<code>lecture_07.py</code> 原型逻辑）</strong></p>
-<ul>
-<li>等 <code>loss.backward()</code> 全部结束后，循环对每个参数调用同步 <code>dist.all_reduce(p.grad)</code>：
-\[
-     T_{\text{step}}^{\text{naive}} = T_{\text{fwd}} + T_{\text{bwd}} + \underbrace{L \cdot 2(P-1)\alpha}_{\text{O(L·}\alpha\text{) 延迟惩罚}} + \frac{2(P-1)}{P} \cdot \frac{M}{\beta}
-     \]</li>
-<li>致命缺陷：既有 $L$ 次网络与 Kernel 启动延迟（对现代 Transformer 上百个 RMSNorm/Bias 小张量极其致命），又完全没有与反向计算重叠。</li>
-</ul>
+<p><strong>完全隐藏条件</strong>：桶 $k$ 的通信时间不超过下一桶对应层的反向算力耗时，即
+\[T_{\text{AR}}(B_k) = 2(P - 1)\alpha + \frac{2(P - 1)}{P}\cdot \frac{B_k}{\beta} \;\le\; \sum_{l \in \text{bucket } k+1} t_{\text{bwd}, l}\]
+满足该条件时，前 $K-1$ 个桶的通信全部被反向计算遮盖，关键路径上仅暴露<strong>最后一个桶 $B_K$</strong>（紧邻输入 Embedding 层，之后已无更多反向算子）：
+\[T_{\text{exposed}}^{\text{bucket}} \approx T_{\text{AR}}(B_K) = 2(P - 1)\alpha + \frac{2(P - 1)}{P}\cdot \frac{B_K}{\beta}\]</p>
 </li>
 <li>
-<p><strong>Flat Gradients 展平 DDP</strong></p>
+<p><strong>单桶进入带宽主导区的临界容量 $B_{\text{crit}}$</strong>：令单桶传输的带宽项等于固定延迟项，
+\[\frac{2(P - 1)}{P}\cdot \frac{B_{\text{crit}}}{\beta} = 2(P - 1)\alpha \;\implies\; \mathbf{B_{\text{crit}} = P \cdot \alpha \cdot \beta}\]</p>
 <ul>
-<li>反向结束后用 <code>torch._utils._flatten_dense_tensors</code> 将 $L$ 个梯度拷贝拼成 1 个大张量后同步：
-\[
-     T_{\text{step}}^{\text{flat}} = T_{\text{fwd}} + T_{\text{bwd}} + 2(P-1)\alpha + \frac{2(P-1)}{P} \cdot \frac{M}{\beta} + T_{\text{flatten/unflatten}}
-     \]</li>
-<li>消除了 $O(L \cdot \alpha)$ 延迟，但整个通信过程依然完全暴露在 <code>backward()</code> 之后。</li>
-</ul>
-</li>
-<li>
-<p><strong>逐张量异步 Hook 重叠（Per-Tensor Async Overlap）</strong></p>
-<ul>
-<li>注册 <code>register_post_accumulate_grad_hook</code>，第 $l$ 层梯度一旦就绪立即在 NCCL Stream 发起 <code>async_op=True</code> 的异步 <code>all_reduce</code>，使其与第 $l-1$ 层的反向计算并发执行。</li>
-<li><strong>隐藏隐患</strong>：虽然实现了计算-通信重叠，但恢复了 $L$ 次独立小通信的 $O(L \cdot \alpha)$ 启动延迟；更糟的是，小张量处于 $\alpha\text{–}\beta$ 曲线的延迟主导区，远不能吃满 NVLink / IB 带宽，导致通信队列排队堵塞并拖累流同步。</li>
-</ul>
-</li>
-<li>
-<p><strong>梯度分桶（Gradient Bucketing，PyTorch <code>DDP</code> 标准解）</strong></p>
-<ul>
-<li>将 $L$ 个参数按<strong>反向传播触发顺序（即网络从深层到浅层的逆序）</strong>划分为 $K = \lceil M / B \rceil$ 个连续桶（典型容量 $B = 25\text{ MB}$），使得 $K \ll L$（例如 7B 模型 $M=14\text{ GB}$、$L \approx 300$ 个张量，若 $B=25\text{ MB}$，仅分桶为，准确地说若设 $B=25\text{ MB}$ 则 $K=560$ 反而大？注意对 7B 模型 $14\text{ GB} / 25\text{ MB} = 560$ 个桶大于 $L=300$！这里正说明<strong>单个大矩阵如 <code>MLP up_proj</code> 若大于 $B$ 会单独成桶，而数百个零碎的 LayerNorm/Bias/小矩阵才会被合并成少数大桶</strong>，实际总桶数 $K \le L$ 且所有零碎小包全部被合并消除！）。</li>
-<li><strong>重叠与隐藏条件证明</strong>：当桶 $k$ 的最后一个参数梯度算完时，NCCL Stream 启动该桶的异步 <code>AllReduce</code>；与此同时 Compute Stream 继续执行桶 $k+1$ 对应浅层的反向计算。只要对每一段满足：
-\[
-     T_{\text{AR}}(B_k) = 2(P-1)\alpha + \frac{2(P-1)}{P} \cdot \frac{B_k}{\beta} \;\le\; \sum_{l \in \text{bucket } k+1} t_{\text{bwd}, l}
-     \]
-桶 $k$ 的通信就会<strong>完全被隐藏</strong>！最终暴露在关键路径上的仅剩<strong>最后一个桶 $K$</strong>（靠近输入层 / Embedding，其后已无更多反向算子可隐藏）：
-\[
-     T_{\text{exposed}}^{\text{bucket}} \approx T_{\text{AR}}(B_K) = 2(P-1)\alpha + \frac{2(P-1)}{P} \cdot \frac{B_K}{\beta}
-     \]</li>
+<li>当 $B \ll B_{\text{crit}}$ 时，通信被固定延迟主导，带宽利用率远低于 $50\%$；</li>
+<li>当 $B \gg B_{\text{crit}}$ 时，硬件链路效率趋近饱和，但过大的 $B$ 会推迟首个桶发车时间并放大尾桶暴露耗时 $T_{\text{AR}}(B_K)$。</li>
 </ul>
 </li>
 </ol>
-<div class="callout"><p><strong>工程直觉：为什么第一个桶（<code>bucket_cap_mb</code>）调太小或太大都会掉速？</strong></p>
-<ul>
-<li><strong>桶太小</strong>：小张量无法合并，重新退化为 $O(L \cdot \alpha)$ 启动开销且达不到硬件带宽饱和点；</li>
-<li><strong>桶太大</strong>：不仅拖慢第一个桶的发车时间（必须等桶内所有大层算完才开始通信），更会导致<strong>最后一个桶 $B_K$ 体积过大</strong>，在 <code>backward()</code> 结束时留下漫长的未隐藏尾延迟 $T_{\text{AR}}(B_K)$。因此 PyTorch DDP 默认采用 <code>25 MB</code>，并在第一个桶触发后支持基于实际反向顺序动态重建分桶（<code>rebuild_buckets</code>）。</li>
-</ul></div>
+</div>
+<blockquote>
+<p><strong>PyTorch DDP 工程实践</strong>：PyTorch <code>DistributedDataParallel</code> 默认设置 <code>bucket_cap_mb = 25</code>（且单个大于 25 MB 的超大权重矩阵会直接独立成桶，仅把数百个零碎 LayerNorm / Bias / 小矩阵打包合并）。首步反向完成后，DDP 会依据真实梯度就绪次序执行 <code>rebuild_buckets</code> 动态重排分桶。在百卡以上或高延迟 InfiniBand 集群上，由于 $B_{\text{crit}} = P\alpha\beta$ 随卡数与延迟线性上升，工程上常需将 <code>bucket_cap_mb</code> 上调至 <code>100–250 MB</code>。</p>
+</blockquote>
 <hr>
-<h2 id="zero-123-fsdp-显存压缩与通信代价精确核算">ZeRO-1/2/3 (FSDP) 显存压缩与通信代价精确核算</h2>
+<h2 id="5-打破-16psi-显存墙zero-1-zero-2-zero-3fsdp">5. 打破 $16\Psi$ 显存墙：ZeRO-1 / ZeRO-2 / ZeRO-3（FSDP）</h2>
+<p>纯 DDP 的根本痛点在于<strong>冗余存储</strong>：集群内 $N_d$ 张卡各自保存了完全一模一样的模型参数、梯度与 AdamW 优化器状态。正如第 2.3 节所揭示的——将 <code>All-Reduce</code> 拆解为 <code>Reduce-Scatter + All-Gather</code>，即可逐步消除这些冗余副本。</p>
+<h3 id="51-交互实验ddp-与-zero-三阶段显存与通信实时对比">5.1 交互实验：DDP 与 ZeRO 三阶段显存与通信实时对比</h3>
 <div data-widget="cs336-parallel-mem"></div>
-<p>使用上方交互计算器调节参数量 $\Psi$ 与数据并行度 $N_d$，即可直观看到一个关键规律：<strong>ZeRO-1 与 ZeRO-2 在不增加任何额外通信字节数（维持 $2\Psi$）的前提下，将绝大部分优化器与梯度显存压低了 $N_d$ 倍；但它们各自撞上了 $4\Psi$ 和 $2\Psi$ 的线性副本下限，只有 ZeRO-3（FSDP）以 $1.5\times$ 通信量（$3\Psi$）为代价彻底打破单卡显存墙。</strong></p>
-<h3 id="每卡静态显存公式逐项证明">每卡静态显存公式逐项证明</h3>
-<p>设模型总参数量为 $\Psi$，采用 BF16 混合精度 + AdamW 优化器，全模型静态状态共占用 <strong>$16\Psi$ 字节</strong>：</p>
+<p><strong>动手探索指南</strong>：</p>
+<ol>
+<li>将模型参数量 $\Psi$ 拉至 <strong><code>70 B</code></strong>，把数据并行度 $N_d$ 从 <code>8 卡</code> 逐步拖到 <code>64 卡</code>：观察 <strong>ZeRO-1</strong> 无论增加多少卡始终被钉死在 <strong><code>280 GB</code></strong> 下限（$4\Psi$）之上、<strong>ZeRO-2</strong> 始终被钉死在 <strong><code>140 GB</code></strong> 下限（$2\Psi$）之上；唯有 <strong>ZeRO-3 / FSDP</strong> 从 <code>140.0 GB</code> 一路线性压缩至 <strong><code>17.5 GB</code></strong>（64× 压缩），使单张 80GB H100 也能从容容纳 70B 静态状态。</li>
+<li>将 $\Psi$ 设为 <strong><code>7 B</code></strong>、$N_d$ 设为 <strong><code>8 卡</code></strong>：对比 DDP（<code>112.0 GB</code>，80GB 单卡直接 OOM）与 ZeRO-1（<code>38.5 GB</code>）——<strong>零额外通信量（同为 $2\Psi$）</strong> 即可砍掉 $65.6\%$ 的静态显存，直观理解为什么现代训练框架中 ZeRO-1 几乎全面取代了纯 DDP。</li>
+</ol>
+<h3 id="52-16psi-静态显存账本与-2psi-3psi-通信量严格推导">5.2 $16\Psi$ 静态显存账本与 $2\Psi$ / $3\Psi$ 通信量严格推导</h3>
+<p>设模型总参数量为 $\Psi$，采用标准 <strong>BF16 混合精度 + AdamW</strong> 训练，全模型静态状态精确占用 <strong>$16\Psi$ 字节</strong>：</p>
 <ul>
-<li>BF16 权重 $W_{\text{bf16}}$：$2\Psi$</li>
-<li>BF16 梯度 $\nabla W_{\text{bf16}}$：$2\Psi$</li>
-<li>FP32 主权重 $W_{\text{fp32}}$ + 一阶动量 $m_{\text{fp32}}$ + 二阶动量 $v_{\text{fp32}}$：$4\Psi + 4\Psi + 4\Psi = 12\Psi$</li>
+<li><strong>BF16 参数 $W_{\text{bf16}}$</strong>：$2\Psi$ 字节；</li>
+<li><strong>BF16 梯度 $\nabla W_{\text{bf16}}$</strong>：$2\Psi$ 字节；</li>
+<li><strong>FP32 优化器状态</strong>：FP32 主权重 $W_{\text{fp32}}$（$4\Psi$）+ 一阶动量 $m_{\text{fp32}}$（$4\Psi$）+ 二阶动量 $v_{\text{fp32}}$（$4\Psi$）= <strong>$12\Psi$ 字节</strong>。</li>
 </ul>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">切分级别</th>
-<th style="text-align:left">权重 $W_{\text{bf16}}$</th>
-<th style="text-align:left">梯度 $\nabla W_{\text{bf16}}$</th>
-<th style="text-align:left">优化器状态 ($W_{\text{fp32}}, m, v$)</th>
-<th style="text-align:left">每卡常驻静态显存合计</th>
+<th style="text-align:left">切分策略</th>
+<th style="text-align:center">权重 $W_{\text{bf16}}$</th>
+<th style="text-align:center">梯度 $\nabla W_{\text{bf16}}$</th>
+<th style="text-align:center">优化器状态（$W_{\text{fp32}}, m, v$）</th>
+<th style="text-align:center">每卡常驻静态显存</th>
+<th style="text-align:center">渐近通信量（BF16 元素规模）</th>
+<th style="text-align:center">对应单卡渐近通信字节数（$N_d \gg 1$）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align:left"><strong>DDP</strong></td>
-<td style="text-align:left">$2\Psi$</td>
-<td style="text-align:left">$2\Psi$</td>
-<td style="text-align:left">$12\Psi$</td>
-<td style="text-align:left"><strong>$16\Psi$</strong></td>
+<td style="text-align:center">$2\Psi$</td>
+<td style="text-align:center">$2\Psi$</td>
+<td style="text-align:center">$12\Psi$</td>
+<td style="text-align:center"><strong>$16\Psi$</strong></td>
+<td style="text-align:center"><strong>$2\Psi$</strong>（<code>AR(∇W)</code>）</td>
+<td style="text-align:center">$4\Psi$ 字节</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>ZeRO-1</strong></td>
-<td style="text-align:left">$2\Psi$</td>
-<td style="text-align:left">$2\Psi$</td>
-<td style="text-align:left">$\frac{12\Psi}{N_d}$</td>
-<td style="text-align:left"><strong>$(4 + \frac{12}{N_d})\Psi$</strong></td>
+<td style="text-align:left"><strong>ZeRO-1（$P_{\text{os}}$）</strong></td>
+<td style="text-align:center">$2\Psi$</td>
+<td style="text-align:center">$2\Psi$</td>
+<td style="text-align:center">$\dfrac{12\Psi}{N_d}$</td>
+<td style="text-align:center"><strong>$\left(4 + \dfrac{12}{N_d}\right)\Psi$</strong></td>
+<td style="text-align:center"><strong>$2\Psi$</strong>（<code>RS(∇W) + AG(W)</code>）</td>
+<td style="text-align:center">$4\Psi$ 字节</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>ZeRO-2</strong></td>
-<td style="text-align:left">$2\Psi$</td>
-<td style="text-align:left">$\frac{2\Psi}{N_d}$</td>
-<td style="text-align:left">$\frac{12\Psi}{N_d}$</td>
-<td style="text-align:left"><strong>$(2 + \frac{14}{N_d})\Psi$</strong></td>
+<td style="text-align:left"><strong>ZeRO-2（$P_{\text{os+g}}$）</strong></td>
+<td style="text-align:center">$2\Psi$</td>
+<td style="text-align:center">$\dfrac{2\Psi}{N_d}$</td>
+<td style="text-align:center">$\dfrac{12\Psi}{N_d}$</td>
+<td style="text-align:center"><strong>$\left(2 + \dfrac{14}{N_d}\right)\Psi$</strong></td>
+<td style="text-align:center"><strong>$2\Psi$</strong>（<code>RS(∇W) + AG(W)</code>）</td>
+<td style="text-align:center">$4\Psi$ 字节</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>ZeRO-3 / FSDP</strong></td>
-<td style="text-align:left">$\frac{2\Psi}{N_d}$</td>
-<td style="text-align:left">$\frac{2\Psi}{N_d}$</td>
-<td style="text-align:left">$\frac{12\Psi}{N_d}$</td>
-<td style="text-align:left"><strong>$\frac{16\Psi}{N_d}$</strong></td>
+<td style="text-align:left"><strong>ZeRO-3 / FSDP（$P_{\text{os+g+p}}$）</strong></td>
+<td style="text-align:center">$\dfrac{2\Psi}{N_d}$</td>
+<td style="text-align:center">$\dfrac{2\Psi}{N_d}$</td>
+<td style="text-align:center">$\dfrac{12\Psi}{N_d}$</td>
+<td style="text-align:center"><strong>$\dfrac{16\Psi}{N_d}$</strong></td>
+<td style="text-align:center"><strong>$3\Psi$</strong>（<code>AG_fwd + AG_bwd + RS</code>）</td>
+<td style="text-align:center">$6\Psi$ 字节（DDP 的 <strong>$1.5\times$</strong>）</td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="为什么-ddp-zero-1-zero-2-通信量同为-2psi而-zero-3-变为-3psi">为什么 DDP / ZeRO-1 / ZeRO-2 通信量同为 $2\Psi$，而 ZeRO-3 变为 $3\Psi$？</h3>
-<p>这里严格以<strong>单卡向网络发送/接收的渐近数据量</strong>（即当 $N_d \gg 1$ 时 $\frac{N_d - 1}{N_d} \to 1$ 的传输量）来度量：</p>
-<ul>
-<li>在 BF16（2 字节/元素）下，全模型权重或全模型梯度的总字节数为 $M = 2\Psi$ 字节。</li>
-<li>在 Ring 拓扑下，单次 <code>ReduceScatter(M)</code> 或 <code>AllGather(M)</code> 的单卡发送量均为 $\frac{N_d - 1}{N_d} M \approx M = 2\Psi$ 字节；为与业界（DeepSpeed ZeRO 论文惯例）统一，常记作 <strong>通信原语数据规模 $\Psi$ 个 BF16 元素（即 $1\times$ 模型参数量，$2\Psi$ 字节）</strong>。按元素规模计：
+<div class="formula-card">
+<div class="box-label">为什么 DDP / ZeRO-1 / ZeRO-2 同为 $2\Psi$ 通信，而 ZeRO-3 精确变为 $3\Psi$？</div>
+<p>按 Ring 拓扑单卡发送量公式，对总大小为 $M = 2\Psi$ 字节（$\Psi$ 个 BF16 元素）的张量执行一次 <code>Reduce-Scatter</code> 或 <code>All-Gather</code>，单卡需发送 $\frac{N_d - 1}{N_d} \cdot 2\Psi$ 字节（在 DeepSpeed ZeRO 论文惯例中，按 $N_d \gg 1$ 时的 <strong>BF16 参数元素规模</strong> 简记为 <strong>$1\Psi$</strong>）：</p>
 <ol>
-<li><strong>DDP</strong>：反向同步梯度执行 1 次 <code>AllReduce(∇W)</code> = <code>ReduceScatter(Ψ)</code> + <code>AllGather(Ψ)</code> = <strong>$2\Psi$</strong>（即 $4\Psi$ 字节）。</li>
-<li><strong>ZeRO-1</strong>：反向同步梯度执行 1 次 <code>ReduceScatter(∇W)</code>（规模 $\Psi$）；各自更新完 $1/N_d$ 的参数分片后，再执行 1 次 <code>AllGather(W)</code>（规模 $\Psi$）将更新后的 BF16 权重广播给全集群 $\rightarrow$ 总计 $\Psi + \Psi = \mathbf{2\Psi}$！<strong>用同等 $2\Psi$ 通信量白白省掉 $(1 - 1/N_d) \cdot 12\Psi$ 优化器显存</strong>，这就是为什么现代框架中 ZeRO-1 几乎全面取代了纯 DDP。</li>
-<li><strong>ZeRO-2</strong>：通信原语与规模与 ZeRO-1 完全相同（$1\times$ <code>ReduceScatter(∇W)</code> + $1\times$ <code>AllGather(W)</code> $= \mathbf{2\Psi}$），唯一区别是把梯度同步从“步末统一做”改为“反向每层算完立即 <code>ReduceScatter</code> 并销毁非本地分片”。</li>
-<li><strong>ZeRO-3 / FSDP</strong>：模型权重本身也被切分，因此单步训练中必须完成三次全量通信：
+<li><strong>DDP</strong>：反向后执行 1 次 <code>AllReduce(∇W)</code> $=$ <code>ReduceScatter(∇W)</code>（$1\Psi$）$+$ <code>AllGather(∇W)</code>（$1\Psi$）$= \mathbf{2\Psi}$。</li>
+<li><strong>ZeRO-1</strong>：
 <ul>
-<li><strong>前向传播（Forward）</strong>：逐层 <code>AllGather(W)</code> 聚合完整权重用于矩阵乘，算完即释放非本卡分片 $\rightarrow$ <strong>$\Psi$</strong>；</li>
-<li><strong>反向传播（Backward）</strong>：为了计算激活梯度 $\nabla X = \nabla Y \cdot W^\top$ 与权重梯度 $\nabla W = X^\top \cdot \nabla Y$，必须<strong>再次逐层 <code>AllGather(W)</code></strong> 拿回完整权重，算完即释放 $\rightarrow$ <strong>$\Psi$</strong>；</li>
-<li><strong>梯度规约（Grad Sync）</strong>：对刚算出的权重梯度立即执行 <strong><code>ReduceScatter(∇W)</code></strong>，只保留自己负责的 $1/N_d$ 梯度分片 $\rightarrow$ <strong>$\Psi$</strong>；</li>
-<li><strong>总通信量</strong>：$\Psi + \Psi + \Psi = \mathbf{3\Psi}$（恰好是 DDP / ZeRO-1 / ZeRO-2 的 <strong>$1.5\times$</strong>）。</li>
+<li>反向后只执行 <code>ReduceScatter(∇W)</code>（$1\Psi$），每张卡仅保留自己负责的那 $1/N_d$ 参数的完整梯度；</li>
+<li>各卡用本地 $1/N_d$ 的 FP32 优化器状态更新自己负责的 $1/N_d$ 权重分片；</li>
+<li>更新完毕后执行 1 次 <code>AllGather(W)</code>（$1\Psi$），将最新 BF16 权重汇聚给全集群 $\implies$ 总计 $1\Psi + 1\Psi = \mathbf{2\Psi}$！</li>
+</ul>
+</li>
+<li><strong>ZeRO-2</strong>：与 ZeRO-1 通信原语与总量完全一致（<code>RS(∇W) + AG(W)</code> $= \mathbf{2\Psi}$），区别在于反向每算完一层立即触发该层梯度的 <code>ReduceScatter</code> 并立刻释放非本卡梯度分片，不等待整个反向结束。</li>
+<li><strong>ZeRO-3 / FSDP</strong>：权重 $W_{\text{bf16}}$ 本身也按 $1/N_d$ 切分，单步必须发生<strong>三次</strong>全模型级通信：
+<ul>
+<li><strong>前向传播</strong>：逐层 <code>AllGather(W)</code> 凑齐完整权重算完即释放非本卡分片 $\to \mathbf{1\Psi}$；</li>
+<li><strong>反向传播</strong>：计算激活梯度 $\nabla X = \nabla Y \cdot W^\top$ 与权重梯度 $\nabla W = X^\top \cdot \nabla Y$ 均需完整权重，故必须<strong>再次逐层 <code>AllGather(W)</code></strong>，算完即释放 $\to \mathbf{1\Psi}$；</li>
+<li><strong>梯度规约</strong>：反向每层算完 $\nabla W$ 立刻执行 <code>ReduceScatter(∇W)</code>，每卡仅留 $1/N_d$ 梯度分片给本地优化器更新（更新后的权重本身就是分片态，<strong>不再需要</strong>步末 <code>AllGather(W)</code>！）$\to \mathbf{1\Psi}$；</li>
+<li><strong>总通信量</strong>：$1\Psi + 1\Psi + 1\Psi = \mathbf{3\Psi}$（严格为 DDP / ZeRO-1 / ZeRO-2 的 <strong>$1.5\times$</strong>）。</li>
 </ul>
 </li>
 </ol>
-</li>
-</ul>
-<h3 id="ascii-图解zero-123-分片状态与-fsdp-prefetch-重叠流水线">ASCII 图解：ZeRO-1/2/3 分片状态与 FSDP Prefetch 重叠流水线</h3>
+</div>
+<p>下面用 ASCII 图清晰对照 4 卡集群下四套方案的常驻显存布局，以及 FSDP 如何用双流预取把 $3\Psi$ 通信隐藏在计算背后：</p>
 <pre><code class="hljs language-text">═══════════════════════════════════════════════════════════════════════════════════
-[A] 4 卡集群 (N_d = 4) 下各卡常驻静态显存布局对比（每块代表 1/4 分片）
+[A] 4 卡集群 (N_d = 4) 各卡常驻静态显存布局对比（每块代表 1/4 分片）
 ═══════════════════════════════════════════════════════════════════════════════════
 
 DDP (16Ψ / 卡):
-  GPU 0..3 均保存: [ W0 W1 W2 W3 ] [ dW0 dW1 dW2 dW3 ] [ OS0 OS1 OS2 OS3 ]
+  GPU 0..3 均常驻: [ W0 W1 W2 W3 ] [ dW0 dW1 dW2 dW3 ] [ OS0 OS1 OS2 OS3 ]
 
 ZeRO-1 ((4 + 12/4)Ψ = 7Ψ / 卡):
   GPU 0: [ W0 W1 W2 W3 ] [ dW0 dW1 dW2 dW3 ] [ OS0 ]
-  GPU 1: [ W0 W1 W2 W3 ] [ dW0 dW1 dW2 dW3 ] [ OS1 ]   ──▶ 通信: RS(dW) + AG(W) = 2Ψ
+  GPU 1: [ W0 W1 W2 W3 ] [ dW0 dW1 dW2 dW3 ] [ OS1 ]  ──▶ 通信: RS(dW) + AG(W) = 2Ψ
   GPU 2: [ W0 W1 W2 W3 ] [ dW0 dW1 dW2 dW3 ] [ OS2 ]
   GPU 3: [ W0 W1 W2 W3 ] [ dW0 dW1 dW2 dW3 ] [ OS3 ]
 
 ZeRO-2 ((2 + 14/4)Ψ = 5.5Ψ / 卡):
   GPU 0: [ W0 W1 W2 W3 ] [ dW0 ]             [ OS0 ]
-  GPU 1: [ W0 W1 W2 W3 ] [ dW1 ]             [ OS1 ]   ──▶ 通信: RS(dW) + AG(W) = 2Ψ
-  GPU 2: [ W0 W1 W2 W3 ] [ dW2 ]             [ OS2 ]       (反向算完一层即 RS 并释放)
+  GPU 1: [ W0 W1 W2 W3 ] [ dW1 ]             [ OS1 ]  ──▶ 通信: RS(dW) + AG(W) = 2Ψ
+  GPU 2: [ W0 W1 W2 W3 ] [ dW2 ]             [ OS2 ]      (反向算完一层即 RS 并释放)
   GPU 3: [ W0 W1 W2 W3 ] [ dW3 ]             [ OS3 ]
 
 ZeRO-3 / FSDP (16/4 Ψ = 4Ψ / 卡):
   GPU 0: [ W0 ]          [ dW0 ]             [ OS0 ]
-  GPU 1: [ W1 ]          [ dW1 ]             [ OS1 ]   ──▶ 通信: AG_fwd(W) + AG_bwd(W)
-  GPU 2: [ W2 ]          [ dW2 ]             [ OS2 ]             + RS(dW) = 3Ψ
+  GPU 1: [ W1 ]          [ dW1 ]             [ OS1 ]  ──▶ 通信: AG_fwd(W) + AG_bwd(W)
+  GPU 2: [ W2 ]          [ dW2 ]             [ OS2 ]            + RS(dW) = 3Ψ
   GPU 3: [ W3 ]          [ dW3 ]             [ OS3 ]
 
 ═══════════════════════════════════════════════════════════════════════════════════
@@ -357,165 +743,406 @@ ZeRO-3 / FSDP (16/4 Ψ = 4Ψ / 卡):
 ═══════════════════════════════════════════════════════════════════════════════════
 
 ──▶ Forward Pass (时间轴从左到右):
-  NCCL Stream   : [ AG(L0) ] [ AG(L1) ]       [ AG(L2) ]       (Free L0/L1/L2 非本地权重)
+  NCCL Stream   : [ AG(L0) ] [ AG(L1) ]       [ AG(L2) ]       (用完立即 Free 非本地分片)
   Compute Stream:            [  Fwd(L0)  ]    [  Fwd(L1)  ]    [  Fwd(L2)  ]
 
-◀── Backward Pass (BACKWARD_PRE，在算 L2 反向前提前发 AG(L1)):
+◀── Backward Pass (BACKWARD_PRE，算 L2 反向前提前发 AG(L1)):
   NCCL Stream   : [ AG(L2) ] [ AG(L1) ]       [ RS(dW2) | AG(L0) ] [ RS(dW1) ] [ RS(dW0) ]
   Compute Stream:            [  Bwd(L2)  ]    [    Bwd(L1)       ] [  Bwd(L0)  ]
-                                              ▲ 计算与两项通信完美重叠
+                                              ▲ 反向计算同时重叠上层 RS 与下层 AG
 </code></pre>
-<hr>
-<h2 id="fsdp-工程实战陷阱sharding-粒度prefetch-与-cpu-offload">FSDP 工程实战陷阱：Sharding 粒度、Prefetch 与 CPU Offload</h2>
-<p>理论公式 $16\Psi / N_d$ 与 $3\Psi$ 通信量能否转化为接近线性的加速比，完全取决于工程实现中的三个核心配置：</p>
-<h3 id="1-sharding-粒度autowrappolicy的两端陷阱">1. Sharding 粒度（<code>auto_wrap_policy</code>）的两端陷阱</h3>
-<ul>
-<li><strong>粒度过细（如按每个 <code>nn.Linear</code> 切分）</strong>：每层 Transformer Block 被拆为 7 个极小通信单元（<code>Q/K/V/O/gate/up/down</code>），触发大量小包 <code>AllGather</code>/<code>ReduceScatter</code>（产生严重的 $O(L \cdot \alpha)$ 延迟与 CUDA Event 同步开销），且单次 <code>Linear</code> 的计算时间太短，根本无法覆盖跨节点通信时间，GPU 沦为“等网络卡”。</li>
-<li><strong>粒度过粗（如整个模型仅包裹 1 个顶层 FSDP 单元）</strong>：计算前必须一次性 <code>AllGather</code> 全量 $2\Psi$ 权重，导致显存峰值直接退化回 DDP/ZeRO-2 水平而瞬间 OOM。</li>
-<li><strong>黄金甜点（Transformer Block 粒度）</strong>：以单个 <code>TransformerDecoderLayer</code> 作为 FSDP 包装单元（典型 70B 模型的单层参数量约 $\sim 0.8\text{–}1\text{B}$）。此时单层权重临时开销仅 $\sim 1.6\text{–}2\text{ GB}$，且单层前/反向计算时长足够完全掩盖下一层的 <code>AllGather</code> 与上一层的 <code>ReduceScatter</code>。</li>
-</ul>
-<h3 id="2-反向预取模式backwardprefetch的选择">2. 反向预取模式（<code>backward_prefetch</code>）的选择</h3>
-<ul>
-<li><strong><code>BACKWARD_PRE</code>（推荐默认）</strong>：在当前层 $L$ 开始反向计算<strong>之前</strong>，提前发起下一待算层 $L-1$ 的 <code>AllGather(W_{L-1})</code>。优点是通信与计算实现<strong>最大程度重叠</strong>；代价是峰值时需要同时在 HBM 中容纳 2 个未切分层的权重（$L$ 与 $L-1$）。</li>
-<li><strong><code>BACKWARD_POST</code></strong>：等层 $L$ 反向算完之后才发 $L-1$ 的 <code>AllGather</code>，虽然峰值临时权重减少一半，但 <code>AG(W_{L-1})</code> 直接串行暴露在计算关键路径上，通常造成明显吞吐下降。</li>
-<li><strong>常见 Bug 陷阱</strong>：如果在 <code>forward()</code> 中存在依赖输入数据的动态控制流（使得某些 FSDP 子模块在部分步跳过），<code>forward_prefetch</code> / <code>backward_prefetch</code> 发出错误顺序的 <code>AllGather</code> 会直接导致多卡 <strong>NCCL 集体死锁（Deadlock）</strong>。</li>
-</ul>
-<h3 id="3-cpuoffload-的-pcie-带宽墙">3. <code>cpu_offload</code> 的 PCIe 带宽墙</h3>
-<p>当 GPU HBM 即使切分到 $16\Psi / N_d$ 仍不够用时（例如单机 8×24GB 卡硬塞大模型），FSDP 允许将未使用的参数或 FP32 优化器状态卸载（Offload）至主机 CPU 内存。<strong>但在追求高吞吐的集群训练中，这是最危险的性能陷阱</strong>：</p>
-<ul>
-<li><strong>带宽悬崖</strong>：PCIe Gen4/Gen5 x16 的单向有效带宽仅约 <code>25–50 GB/s</code>，比 HBM3e（<code>3.35–8 TB/s</code>）慢 <strong>$60\times\text{–}300\times$</strong>；</li>
-<li><strong>CPU 算力瓶颈</strong>：一旦将优化器状态卸载至 CPU DRAM，每步的 AdamW 参数更新必须在 CPU 上执行（即使使用多线程 SIMD 优化，更新几十 GB FP32 状态仍需数百毫秒）；</li>
-<li><strong>阻塞关键路径</strong>：每一步训练都必须把梯度 D2H 拷回主机、在 CPU 跑 AdamW、再把更新后的参数 H2D 拷回 GPU，极易让昂贵的 Tensor Core 利用率跌破 $20\%$。仅在极限显存受限的微调/科研场景下权衡使用。</li>
-</ul>
-<hr>
-<h2 id="延伸预览张量并行tp与流水线并行pp的通信边界">延伸预览：张量并行（TP）与流水线并行（PP）的通信边界</h2>
-<figure class="book-figure"><img src="../../assets/images/tensor-parallelism.png" alt="张量并行（Tensor Parallelism）沿宽度维度切分示意" loading="lazy" /><figcaption>张量并行（Tensor Parallelism）沿宽度维度切分示意</figcaption></figure>
-<figure class="book-figure"><img src="../../assets/images/pipeline-parallelism.png" alt="流水线并行（Pipeline Parallelism）沿深度维度切分示意" loading="lazy" /><figcaption>流水线并行（Pipeline Parallelism）沿深度维度切分示意</figcaption></figure>
-<p><code>lecture_07.py</code> 末尾演示了当数据并行（包括 FSDP）遇到 <strong>Batch Size 上限</strong>或<strong>单层激活值显存溢出</strong>时的另外两条并行维度（将在 <strong>Lecture 8</strong> 展开完整推导）：</p>
-<ul>
-<li><strong>张量并行（TP，沿宽度切分）</strong>：每一层（甚至是每个 Attention/MLP 块）内部都要通过 <code>AllReduce</code> 或 <code>AllGather</code> 同步完整激活张量，通信处于前/反向计算的<strong>严格串行关键路径上</strong>，因此 TP 几乎<strong>必须限制在单机 8 卡 NVLink 域内</strong>（或 GB200 NVL72 机柜域内）。</li>
-<li><strong>流水线并行（PP，沿深度切分）</strong>：仅在 Stage 边界通过点对点 <code>send/recv</code> 传递激活值（通信量远小于 TP，且与模型参数量 $\Psi$ 无关），可在跨节点 InfiniBand 上良好运行，但需通过 <strong>Micro-batching</strong> 与 <strong>1F1B（One-Forward-One-Backward）</strong> 调度来压缩流水线气泡（Pipeline Bubble）。</li>
-</ul>
-<hr>
-<h2 id="深度推导与自测思考题">深度推导与自测思考题</h2>
-<details class="problem-details"><summary>自测思考题 1：还原 lecture_07.py 基准测试中的 Ring AllReduce 与 ReduceScatter 实测带宽</summary><div class="details-body"><p><strong>题目</strong>：在 <code>lecture_07.py</code> 的 Modal CUDA 13.2 实测日志（<code>lecture_07_stdout.txt</code>）中，4 卡执行 <code>num_elements = 100 * 1024**2</code> 的 <code>float32</code> 张量基准测试得到以下结果：</p>
-<ul>
-<li><code>all_reduce</code>: Rank 3 耗时 <code>1.38ms</code>，打印 <code>measured bandwidth = 425 GB/s</code>。</li>
-<li><code>reduce_scatter</code>: 输入形状 <code>(4, 100 * 1024**2)</code>，Rank 3 耗时 <code>2.39ms</code>，打印 <code>measured bandwidth = 490 GB/s</code>。</li>
-</ul>
-<p>请回答：</p>
+<h3 id="53-fsdp-生产工程三大实战陷阱">5.3 FSDP 生产工程三大实战陷阱</h3>
 <ol>
-<li>根据源码中的 <code>sent_bytes</code> 公式，精确验算上述两个带宽数字（$1\text{ GB/s}$ 在代码中按 $1024^3\text{ B/s}$ 即 $\text{GiB/s}$ 换算），并区分算法带宽（<code>algbw</code>）与总线带宽（<code>busbw</code>）。</li>
-<li>为什么在本次测试中 <code>reduce_scatter</code> 的绝对耗时（<code>2.39ms</code>）反而接近 <code>all_reduce</code>（<code>1.38ms</code>）的两倍，而不是更短？</li>
+<li><strong>Sharding 粒度（<code>auto_wrap_policy</code>）的两端失衡</strong>
+<ul>
+<li><strong>过细（按每个 <code>nn.Linear</code> 切分）</strong>：单个 Transformer Block 拆出 7 个微小通信单元（<code>Q/K/V/O/gate/up/down</code>），触发高频小包 <code>AllGather</code> / <code>ReduceScatter</code> 导致严重 $O(L\alpha)$ 延迟与 CUDA Event 同步开销，且单个矩阵乘算力太短根本盖不住通信耗时；</li>
+<li><strong>过粗（整模型仅 1 个顶层 FSDP 单元）</strong>：前向计算前必须一次性拉取全量 $2\Psi$ 权重，显存峰值直接退化回 DDP / ZeRO-2 而 OOM；</li>
+<li><strong>黄金甜点（Transformer Block 粒度）</strong>：以单个 <code>TransformerDecoderLayer</code> 作为包装单元（70B 模型单层约 $0.8\text{–}1.0\text{ B}$ 参数、BF16 临时权重仅 $1.6\text{–}2.0\text{ GB}$），单层计算时长恰好足以完全遮盖下一层的 <code>AllGather</code> 与上一层的 <code>ReduceScatter</code>。</li>
+</ul>
+</li>
+<li><strong>反向预取策略（<code>backward_prefetch</code>）与死锁风险</strong>
+<ul>
+<li><strong><code>BACKWARD_PRE</code>（推荐默认）</strong>：在当前层 $L$ 启动反向计算<strong>之前</strong>提前发出层 $L-1$ 的 <code>AllGather</code>，通信与计算重叠度最高，代价是峰值需同时暂存 2 个未切分层的权重；</li>
+<li><strong><code>BACKWARD_POST</code></strong>：等层 $L$ 反向算完才发层 $L-1$ 的 <code>AllGather</code>，虽省一半临时权重显存，但会把 <code>AllGather</code> 直接暴露在计算关键路径上；</li>
+<li><strong>动态控制流死锁</strong>：若 <code>forward()</code> 中存在依赖输入数据的条件分支导致各卡跳过的子模块不一致，预取器发出的 <code>AllGather</code> 序列不匹配会直接触发多卡 <strong>NCCL 集体死锁（Deadlock）</strong>。</li>
+</ul>
+</li>
+<li><strong><code>cpu_offload</code> 的 PCIe 与 CPU 内存带宽墙</strong>
+<ul>
+<li>将未用参数或 FP32 优化器状态卸载至主机内存时，PCIe Gen4/Gen5 x16 有效单向带宽仅约 <code>25–50 GB/s</code>，比 HBM3e（<code>3.35–8 TB/s</code>）慢 <strong>$60\times\text{–}300\times$</strong>；</li>
+<li>更致命的是，优化器状态卸载后 AdamW 参数更新被迫退回 CPU（受限于主机 DDR5 带宽仅 <code>200–400 GB/s</code>），单步更新数百 GB FP32 状态即可耗时数秒，令 Tensor Core 利用率跌破 $20\%$。仅在极端显存受限的微调或实验环境下作为兜底手段使用。</li>
+</ul>
+</li>
 </ol>
 <hr>
-<p><strong>参考解答</strong>：</p>
+<h2 id="6-模型并行基础张量并行tp与流水线并行pp">6. 模型并行基础：张量并行（TP）与流水线并行（PP）</h2>
+<p>当单卡显存被<strong>激活值</strong>撑爆，或集群卡数超出<strong>临界批大小（Critical Batch Size）</strong> 时，单纯切分 Batch（DDP / FSDP）不再奏效，必须沿<strong>模型结构本身</strong>进行切分：<code>lecture_07.py</code> 末尾完整演示了沿<strong>宽度切分（张量并行）</strong> 与沿<strong>深度切分（流水线并行）</strong> 的最小可运行原型。</p>
+<h3 id="61-张量并行tp沿宽度切分与块矩阵前后向推导">6.1 张量并行（TP）：沿宽度切分与块矩阵前后向推导</h3>
+<figure class="book-figure"><img src="../../assets/images/tensor-parallelism.png" alt="张量并行（Tensor Parallelism）沿网络宽度维度切分示意：每张 GPU 持有每一层权重矩阵的一组列切片，各卡计算局部激活后通过集合通信拼接" loading="lazy" /><figcaption>张量并行（Tensor Parallelism）沿网络宽度维度切分示意：每张 GPU 持有每一层权重矩阵的一组列切片，各卡计算局部激活后通过集合通信拼接</figcaption></figure>
+<p><code>tensor_parallelism_main</code> 将每一层形状为 $(d, d)$ 的权重矩阵 $W$ 沿输出维度（列）均分为 $P$ 份，每张卡仅存 $(d, d/P)$ 的权重分片，并在每层之后通过 <code>dist.all_gather</code> 还原完整激活张量：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">tensor_parallelism_main</span>(<span class="hljs-params">rank: <span class="hljs-built_in">int</span>, world_size: <span class="hljs-built_in">int</span>, data: tensor, num_layers: <span class="hljs-built_in">int</span></span>):
+    setup(rank, world_size)
+
+    data = data.to(cuda_if_available(rank))  <span class="hljs-comment"># 所有 Rank 接收完整输入 (batch_size x num_dim)</span>
+    batch_size, num_dim = data.size(<span class="hljs-number">0</span>), data.size(<span class="hljs-number">1</span>)
+    local_num_dim = int_divide(num_dim, world_size)  <span class="hljs-comment"># 沿宽度切分：1024 // 4 = 256</span>
+
+    <span class="hljs-comment"># 每张卡仅保存每层 1/world_size 的列分片参数：W = [W0 | W1 | W2 | W3]</span>
+    params = [get_init_params(num_dim, local_num_dim, rank) <span class="hljs-keyword">for</span> layer <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_layers)]
+
+    x = data
+    <span class="hljs-keyword">for</span> layer <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_layers):
+        <span class="hljs-comment"># 1. 局部矩阵乘与逐元素非线性激活：(B, d) @ (d, d/P) -&gt; (B, d/P)</span>
+        x = x @ params[layer]
+        x = F.gelu(x)
+
+        <span class="hljs-comment"># 2. 通过 All-Gather 收集各卡局部激活并沿特征维拼接回 (B, d)</span>
+        activations = [
+            torch.empty(batch_size, local_num_dim, device=cuda_if_available(rank))
+            <span class="hljs-keyword">for</span> _ <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(world_size)
+        ]
+        dist.all_gather(tensor_list=activations, tensor=x, async_op=<span class="hljs-literal">False</span>)
+        x = torch.cat(activations, dim=<span class="hljs-number">1</span>)
+
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;[tensor_parallelism] Rank <span class="hljs-subst">{rank}</span>: forward pass produced activations <span class="hljs-subst">{summarize_tensor(x)}</span>&quot;</span>, flush=<span class="hljs-literal">True</span>)
+    <span class="hljs-comment"># 反向传播留作课后练习（见下方完整推导与自测题 4）</span>
+    cleanup()
+</code></pre>
+<p>对照 <code>lecture_07_stdout.txt</code> 实测输出：全部 4 张卡在前向结束后输出逐元素一致的激活张量 <code>128x1024[4.0669...]</code>。</p>
+<div class="formula-card">
+<div class="box-label">块矩阵前向等价性、课后反向传播推导与 Megatron 列-行配对优化</div>
+<p>将单层权重按列分块记为 $W = [W_0 \mid W_1 \mid \dots \mid W_{P-1}]$，其中 $W_r \in \mathbb{R}^{d \times (d/P)}$，输入 $X \in \mathbb{R}^{B \times d}$：</p>
 <ol>
 <li>
-<p><strong>精确数值验算</strong>：</p>
+<p><strong>前向传播（Column-Parallel）</strong>：因为 $\operatorname{GELU}$ 是<strong>逐元素（Elementwise）</strong> 非线性算子，与列拼接可交换：
+\[Y = \operatorname{GELU}(X W) = \operatorname{GELU}\!\big([X W_0 \mid \dots \mid X W_{P-1}]\big) = \big[\underbrace{\operatorname{GELU}(X W_0)}_{Y_0} \;\big|\; \dots \;\big|\; \underbrace{\operatorname{GELU}(X W_{P-1})}_{Y_{P-1}}\big]\]
+每张卡只需本地计算 $Y_r = \operatorname{GELU}(X W_r)$，再做一次 <code>AllGather</code> 即可拼出完整 $Y$。</p>
+</li>
+<li>
+<p><strong>反向传播（补全 <code>lecture_07.py</code> 课后练习）</strong>：设后一层传回的完整输出梯度为 $\nabla Y = [\nabla Y_0 \mid \dots \mid \nabla Y_{P-1}]$（与 $Y_r$ 同形状）。记激活前数值 $Z_r = X W_r$，则局部激活前梯度 $\nabla Z_r = \nabla Y_r \odot \operatorname{GELU}'(Z_r)$：</p>
 <ul>
-<li><code>all_reduce</code> 的单个输入张量字节数为：
-\[
-     M = 100 \times 1024^2 \times 4\text{ Bytes} = 419,430,400\text{ Bytes} = 400\text{ MiB} \approx 0.390625\text{ GiB}
-     \]</li>
-<li><strong>算法带宽（<code>algbw</code>）</strong>：仅用张量大小除以时间，
-\[
-     \text{algbw} = \frac{0.390625\text{ GiB}}{0.00138\text{ s}} \approx 283.06\text{ GiB/s}
-     \]</li>
-<li><strong>总线带宽（<code>busbw</code>，源码测度）</strong>：代入 <code>world_size</code> $P = 4$ 的 Ring 效率因子 $2\frac{P-1}{P} = 2 \times \frac{3}{4} = 1.5$：
-\[
-     \text{busbw} = \frac{2(P - 1)M}{P \cdot \Delta t} = 1.5 \times 283.06\text{ GiB/s} \approx 424.59\text{ GiB/s} \xrightarrow{\text{round}} \mathbf{425\text{ GB/s}}
-     \]
-（Rank 2 实际精确耗时约为 <code>1.376ms</code>，显示为 <code>1.38ms</code>，对应四舍五入后 <code>426 GB/s</code>，与日志完全吻合。）</li>
-<li>对于 <code>reduce_scatter</code>：每张卡的输入矩阵为 <code>(4, 100 * 1024**2)</code>，即 $M_{\text{in}} = 4 \times 400\text{ MiB} = 1600\text{ MiB} = 1.5625\text{ GiB}$。单阶段 $P-1=3$ 步下效率因子为 $\frac{P-1}{P} = 0.75$：
-\[
-     \text{busbw}_{\text{RS}} = \frac{0.75 \times 1.5625\text{ GiB}}{0.00239\text{ s}} \approx 490.32\text{ GiB/s} \xrightarrow{\text{round}} \mathbf{490\text{ GB/s}}
-     \]</li>
+<li><strong>权重分片梯度</strong>（纯本地计算，零通信）：
+\[\nabla W_r = X^\top \nabla Z_r \in \mathbb{R}^{d \times (d/P)}\]</li>
+<li><strong>输入梯度</strong>（各卡算出偏和，必须 <strong><code>AllReduce(SUM)</code></strong>）：
+\[\nabla X = \nabla Z \cdot W^\top = \sum_{r=0}^{P-1} \underbrace{\nabla Z_r \, W_r^\top}_{\nabla X^{(r)} \text{（本地计算）}} = \operatorname{AllReduce}_{\text{SUM}}\!\big(\nabla Z_r \, W_r^\top\big)\]</li>
 </ul>
 </li>
 <li>
-<p><strong>耗时差异原因</strong>：</p>
+<p><strong>进阶工程优化（Megatron-LM 列并行 + 行并行配对）</strong>：
+上述教学原型每经过 <strong>1 层</strong>就要执行一次 <code>AllGather</code>，通信量偏高。对于 Transformer 中的双层 MLP（<code>Up -&gt; GELU -&gt; Down</code>），工业界将第一层 $W^{(1)}$ 按<strong>列切分</strong>，紧接着将第二层 $W^{(2)}$ 按<strong>行切分</strong>（$W^{(2)} = [W_0^{(2)}; \dots; W_{P-1}^{(2)}]^\top$）：
+\[Y_{\text{MLP}} = \operatorname{GELU}(X W^{(1)}) W^{(2)} = \sum_{r=0}^{P-1} \operatorname{GELU}(X W_r^{(1)}) \, W_r^{(2)}\]
+中间激活 $Y_r$ <strong>完全无需 <code>AllGather</code></strong>，直接送入行切分的 $W_r^{(2)}$，最终只在双层出口做 <strong>1 次 <code>AllReduce(SUM)</code></strong>——直接将前向通信次数砍半！</p>
+</li>
+</ol>
+</div>
+<blockquote>
+<p><strong>源码审读细节</strong>：在 <code>tensor_parallelism_main</code> 的极简演示里，<code>get_init_params(num_dim, local_num_dim, rank)</code> 在每个 Rank 上都固定了 <code>manual_seed(0)</code> 且除以 $\sqrt{d/P}$ 而非 $\sqrt{d}$。在真实模型初始化中，各分片必须使用与 Rank 绑定的不同随机种子（或从完整权重切分）并按全局输出维度缩放，否则 4 份列切片会完全相同导致表示退化。</p>
+<p><strong>硬件边界</strong>：TP 的 <code>AllGather</code> / <code>AllReduce</code> 位于每一层前向与反向计算的<strong>严格串行关键路径上</strong>，每层传输量为 $\frac{P-1}{P} \cdot B \cdot d \cdot 2\text{ B}$（BF16）。因此 TP 几乎必须限制在<strong>单机 8 卡 NVLink 域</strong>或 <strong>NVL72 机柜域</strong>内。</p>
+</blockquote>
+<h3 id="62-流水线并行pp沿深度切分微批次与气泡率推导">6.2 流水线并行（PP）：沿深度切分、微批次与气泡率推导</h3>
+<figure class="book-figure"><img src="../../assets/images/pipeline-parallelism.png" alt="流水线并行（Pipeline Parallelism）沿网络深度维度切分示意：不同层段分配到不同 GPU 阶段（Stage），相邻阶段间通过点对点 send/recv 传递激活值" loading="lazy" /><figcaption>流水线并行（Pipeline Parallelism）沿网络深度维度切分示意：不同层段分配到不同 GPU 阶段（Stage），相邻阶段间通过点对点 send/recv 传递激活值</figcaption></figure>
+<p>当模型极深或需要跨节点切分权重时，流水线并行沿<strong>深度（层数）维度</strong>将网络切成 $P$ 个连续阶段（Stage），仅在相邻 Stage 边界使用点对点 <code>dist.send</code> / <code>dist.recv</code> 传递激活值。为减少流水线空闲等待（Bubble），必须将一个全局 Batch 拆分为 $M$ 个<strong>微批次（Micro-batches）</strong> 接力注入：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">pipeline_parallelism_main</span>(<span class="hljs-params">rank: <span class="hljs-built_in">int</span>, world_size: <span class="hljs-built_in">int</span>, data: tensor, num_layers: <span class="hljs-built_in">int</span>, num_micro_batches: <span class="hljs-built_in">int</span></span>):
+    setup(rank, world_size)
+
+    data = data.to(cuda_if_available(rank))
+    batch_size, num_dim = data.size(<span class="hljs-number">0</span>), data.size(<span class="hljs-number">1</span>)
+
+    <span class="hljs-comment"># 1. 沿深度均分层数：world_size=2, num_layers=4 -&gt; 每卡 2 层</span>
+    local_num_layers = int_divide(num_layers, world_size)
+    local_params = [get_init_params(num_dim, num_dim, rank) <span class="hljs-keyword">for</span> layer <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(local_num_layers)]
+
+    <span class="hljs-comment"># 2. 将 Batch 拆分为微批次以压缩流水线气泡：128 // 4 = 32</span>
+    micro_batch_size = int_divide(batch_size, num_micro_batches)
+    <span class="hljs-keyword">if</span> rank == <span class="hljs-number">0</span>:
+        micro_batches = data.chunk(chunks=num_micro_batches, dim=<span class="hljs-number">0</span>)
+    <span class="hljs-keyword">else</span>:
+        micro_batches = [
+            torch.empty(micro_batch_size, num_dim, device=cuda_if_available(rank))
+            <span class="hljs-keyword">for</span> _ <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_micro_batches)
+        ]
+
+    <span class="hljs-comment"># 3. 逐微批次接力前向传播</span>
+    <span class="hljs-keyword">for</span> x <span class="hljs-keyword">in</span> micro_batches:
+        <span class="hljs-keyword">if</span> rank - <span class="hljs-number">1</span> &gt;= <span class="hljs-number">0</span>:
+            dist.recv(tensor=x, src=rank - <span class="hljs-number">1</span>)  <span class="hljs-comment"># 从上一阶段接收激活</span>
+        <span class="hljs-keyword">for</span> param <span class="hljs-keyword">in</span> local_params:
+            x = F.gelu(x @ param)
+        <span class="hljs-keyword">if</span> rank + <span class="hljs-number">1</span> &lt; world_size:
+            <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;[pipeline_parallelism] Rank <span class="hljs-subst">{rank}</span>: sending <span class="hljs-subst">{summarize_tensor(x)}</span> to rank <span class="hljs-subst">{rank + <span class="hljs-number">1</span>}</span>&quot;</span>, flush=<span class="hljs-literal">True</span>)
+            dist.send(tensor=x, dst=rank + <span class="hljs-number">1</span>)  <span class="hljs-comment"># 向下一阶段发送激活</span>
+
+    <span class="hljs-comment"># 注：尚未实现通信/计算重叠（dist.isend/irecv）与反向传播（见 Lecture 8）</span>
+    cleanup()
+</code></pre>
+<p><code>lecture_07_stdout.txt</code> 实测输出（<code>world_size = 2</code>，<code>num_micro_batches = 4</code>）：Rank 0 依次向 Rank 1 发送 4 个形状为 <code>32x1024</code> 的微批次激活张量（首元素分别为 <code>0.2459...</code>、<code>0.1663...</code>、<code>0.7809...</code>、<code>-0.1654...</code>）。</p>
+<p>下面直观画出 $P = 2$ 阶段、$M = 4$ 微批次下的前向-反向流水线时间轴（GPipe 风格，假设前向耗时 $F$、反向耗时 $B$）：</p>
+<pre><code class="hljs language-text">时间槽 t :   1      2      3      4      5      6      7      8      9     10
+Stage 0  : [ F0 ] [ F1 ] [ F2 ] [ F3 ] [空闲] [空闲] [ B3 ] [ B2 ] [ B1 ] [ B0 ]
+Stage 1  : [空闲] [ F0 ] [ F1 ] [ F2 ] [ F3 ] [ B3 ] [ B2 ] [ B1 ] [ B0 ] [空闲]
+           ▲ 填充气泡（Warmup）        ▲ 排空气泡（Cooldown）
+</code></pre>
+<div class="formula-card">
+<div class="box-label">流水线气泡率（Pipeline Bubble Fraction）严格推导</div>
+<p>设流水线共有 $P$ 个阶段（Stage），单个全局 Batch 切分为 $M$ 个微批次，每个微批次单阶段前向耗时为 $t_F$、反向耗时为 $t_B$：</p>
+<ol>
+<li><strong>前向阶段</strong>：第 1 个微批次经过全部 $P$ 个阶段需 $P \cdot t_F$，随后其余 $M - 1$ 个微批次每隔 $t_F$ 完成一个，总前向窗口 $= (M + P - 1) t_F$；</li>
+<li><strong>反向阶段</strong>（对称）：总反向窗口 $= (M + P - 1) t_B$；</li>
+<li><strong>总有效计算时间</strong>（每张卡实际忙碌时长）$= M(t_F + t_B)$；</li>
+<li><strong>总挂钟窗口</strong> $= (M + P - 1)(t_F + t_B)$，其中每张卡累计空闲（气泡）时长为 $(P - 1)(t_F + t_B)$。</li>
+</ol>
+<p>由此得到经典的<strong>流水线气泡率公式</strong>：</p>
+<p>\[f_{\text{bubble}} = \frac{(P - 1)(t_F + t_B)}{(M + P - 1)(t_F + t_B)} = \mathbf{\frac{P - 1}{M + P - 1}}\]</p>
 <ul>
-<li>在 <code>all_reduce</code> 中，每张卡的输入张量是 <code>400 MiB</code>，Ring 两阶段每卡总发送量为 $1.5 \times 400\text{ MiB} = \mathbf{600\text{ MiB}}$；</li>
-<li>而在 <code>reduce_scatter</code> 测试函数中，输入张量形状被设为 <code>(world_size, num_elements)</code>，即每张卡输入 <code>1600 MiB</code>（比 <code>all_reduce</code> 大 $4\times$），因此每卡实际发送量为 $0.75 \times 1600\text{ MiB} = \mathbf{1200\text{ MiB}}$——恰好是 <code>all_reduce</code> 发送数据量的 <strong>$2\times$</strong>！所以耗时从 <code>1.38ms</code> 增加到 <code>2.39ms</code>（且因单包更大，流水线预热比例更低，测得总线带宽进一步爬升至 <code>490 GB/s</code>）。</li>
+<li><strong>不切微批次（$M = 1$）</strong>：$P = 2$ 时气泡高达 $50\%$，$P = 4$ 时高达 $75\%$，绝大多数算力白白空转；</li>
+<li><strong>增大微批次数（$M \gg P$）</strong>：当 $M = 4P$ 时气泡降至 $\frac{P-1}{5P-1} < 20\%$；当 $M = 8P$ 时降至 $< 11\%$。</li>
+<li><strong>显存代价与 1F1B 演进</strong>：在朴素 GPipe 调度中，Stage 0 必须等所有 $M$ 个微批次前向全跑完才能开始反向，导致在飞激活显存正比于 <strong>$O(M)$</strong>；通过 <strong>1F1B（One-Forward-One-Backward）</strong> 调度，Stage 0 在前向填满 $P$ 个微批次后立即交替执行 1 次反向与 1 次前向，在保持相同气泡率的前提下把峰值激活显存压缩至 <strong>$O(P)$</strong>（完整推导与 Interleaved 1F1B / Zero-Bubble 调度详见 <a href="../lec08-parallelism-3d/">Lecture 8 3D 并行与多维设备网格</a>）。</li>
+</ul>
+</div>
+<h3 id="63-全并行维度总览与-pytorch-原语-vs-jaxtpu-范式对比">6.3 全并行维度总览与 PyTorch 原语 vs JAX/TPU 范式对比</h3>
+<p>将本讲涉及及延伸提及的所有并行维度置于同一对比矩阵中：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">并行维度</th>
+<th style="text-align:left">切分轴</th>
+<th style="text-align:left">通信原语</th>
+<th style="text-align:left">通信对象与单步特征</th>
+<th style="text-align:left">通信频率</th>
+<th style="text-align:left">推荐硬件拓扑域</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>DDP（数据并行）</strong></td>
+<td style="text-align:left">Batch</td>
+<td style="text-align:left"><code>All-Reduce</code></td>
+<td style="text-align:left">全量梯度（$2\Psi$ 元素），可与反向分桶重叠</td>
+<td style="text-align:left">每步 1 次</td>
+<td style="text-align:left">跨节点 InfiniBand / RoCE</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>ZeRO-3 / FSDP</strong></td>
+<td style="text-align:left">Batch + 参数/梯度/优化器</td>
+<td style="text-align:left"><code>All-Gather</code> + <code>Reduce-Scatter</code></td>
+<td style="text-align:left">全量权重与梯度（$3\Psi$ 元素），双流预取重叠</td>
+<td style="text-align:left">每层前/反向</td>
+<td style="text-align:left">节点内 NVLink + 跨节点 IB（Hybrid Sharding）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>TP（张量并行）</strong></td>
+<td style="text-align:left">宽度（隐藏维 / 头数）</td>
+<td style="text-align:left"><code>All-Reduce</code> / <code>All-Gather</code></td>
+<td style="text-align:left">激活张量（$\propto B \cdot s \cdot d$），位于关键路径</td>
+<td style="text-align:left">每层（每块 2 次）</td>
+<td style="text-align:left"><strong>必须锁死在 NVLink / NVL72 域</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>PP（流水线并行）</strong></td>
+<td style="text-align:left">深度（层数）</td>
+<td style="text-align:left">点对点 <code>Send</code> / <code>Recv</code></td>
+<td style="text-align:left">Stage 边界激活张量（极小，与 $\Psi$ 无关）</td>
+<td style="text-align:left">每微批次在 Stage 边界</td>
+<td style="text-align:left">跨节点 InfiniBand（甚至较慢网络）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SP（序列并行）</strong></td>
+<td style="text-align:left">序列长度（Length）</td>
+<td style="text-align:left"><code>All-Gather</code> / <code>Reduce-Scatter</code></td>
+<td style="text-align:left">LayerNorm/Dropout 激活分片（与 TP 配套）</td>
+<td style="text-align:left">与 TP 合并（零新增总流量）</td>
+<td style="text-align:left">节点内 NVLink（见 Lecture 8）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>EP（专家并行）</strong></td>
+<td style="text-align:left">宽度（MoE 专家集合）</td>
+<td style="text-align:left"><code>All-to-All</code></td>
+<td style="text-align:left">被路由至远端专家的 Token 激活</td>
+<td style="text-align:left">每 MoE 层前/反向各 2 次</td>
+<td style="text-align:left">节点内 NVLink / NVL72 / 高速 IB</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>本讲刻意留白并将在后续补齐的四大工程拼图</strong>：</p>
+<ol>
+<li><strong>通信与计算深度重叠</strong>：如异步 <code>async_op=True</code>、FSDP 双流预取、PP 异步 <code>batch_isend_irecv</code>；</li>
+<li><strong>更通用的模型结构</strong>：将深度 MLP 扩展到包含 Multi-Head / Grouped-Query Attention、RMSNorm、Rotary Embedding 与词表并行（Vocab Parallel）的完整 Transformer；</li>
+<li><strong>复合并行维度</strong>：Sequence Parallelism、Expert Parallelism 以及 3D / 4D / 5D 混合网格编排（<a href="../lec08-parallelism-3d/">Lecture 8</a> 核心主题）；</li>
+<li><strong>编程范式对比（PyTorch 手动原语 vs JAX / TPU 编译器自动分片）</strong>：在 JAX / TPU 生态（例如 Stanford CRFM 开源的 <a href="https://crfm.stanford.edu/2023/06/16/levanter-1_0-release.html">Levanter</a> 框架）中，开发者只需声明数学模型与张量分片标注（Sharding Spec），XLA / GSPMD 编译器会自动插入最优的集合通信算子与重叠调度；本课程坚持用 PyTorch 底层原语手动搭建，目的正是让你彻底掌握编译器与分布式框架背后真实的通信物理代价。</li>
+</ol>
+<hr>
+<h2 id="7-核心系统法则速查">7. 核心系统法则速查</h2>
+<div class="takeaway">
+<p><strong>Lecture 7 分布式训练第一性原理（<code>lecture_07.py</code> 全景浓缩）</strong></p>
+<ol>
+<li><strong>计算—显存—通信三元权衡</strong>：大模型系统中一切优化最终都是三种资源的互相置换——<strong>重计算（Recompute）</strong>、<strong>本地显存驻留（Store in Memory）</strong>，或者<strong>存到另一张卡并跨互联通信（Store Remotely &amp; Communicate）</strong>。硬件会持续升级，但模型规模永远跑在单卡容量前面，因此这套层次化并行结构将长期存在。</li>
+<li><strong>拓扑感知映射铁律</strong>：从 HBM（$8\text{ TB/s}$）到 NVLink 5.0（$1.8\text{ TB/s}$）再到 InfiniBand（$50\text{ GB/s}$），每跨出一级拓扑边界带宽便跌落一个量级；高频且位于关键路径上的 <strong>TP</strong> 必须锁死在 NVLink / NVL72 内，<strong>DDP / ZeRO / PP</strong> 才适合外溢至跨节点 InfiniBand（依托 RDMA 旁路 CPU）。</li>
+<li><strong>Ring 效率与带宽标尺</strong>：<code>All-Reduce = Reduce-Scatter + All-Gather</code>，Ring 模式下耗时 $T_{\text{AR}} = 2(P-1)\alpha + 2\frac{P-1}{P}\frac{M}{\beta}$，大张量总线带宽 <code>busbw</code> 渐近独立于卡数 $P$ 与逻辑拓扑；中小张量则依赖 Double Binary Tree 将延迟从 $O(P\alpha)$ 降至 $O(\alpha \log P)$。</li>
+<li><strong>DDP 梯度分桶与临界容量</strong>：梯度分桶同时消除 $O(L\alpha)$ 小包启动延迟并实现计算-通信重叠，单桶须跨过 $B_{\text{crit}} = P\alpha\beta$ 才能进入带宽主导区。</li>
+<li><strong>ZeRO / FSDP 显存—通信阶梯</strong>：基于 $16\Psi$ 静态显存账本，ZeRO-1 与 ZeRO-2 以<strong>零额外通信量（维持 $2\Psi$）</strong> 分别将显存压至 $(4 + 12/N_d)\Psi$ 与 $(2 + 14/N_d)\Psi$；ZeRO-3（FSDP）以 <strong>$1.5\times$ 通信量（$3\Psi$）</strong> 实现 $16\Psi / N_d$ 线性缩放，配合 Transformer Block 粒度与 <code>BACKWARD_PRE</code> 预取逼近满吞吐。</li>
+</ol>
+</div>
+<p>掌握底层集合通信与各并行维度原型后，下一讲 <a href="../lec08-parallelism-3d/">Lecture 8 3D 并行与多维设备网格</a> 将进一步展开 Megatron TP+SP、1F1B / Zero-Bubble 流水线及大规模 4D/5D 集群拓扑编排；同时建议在 <a href="../asst2-systems/">Assignment 2 系统剖析与分布式实现</a> 中亲手实现 DDP 分桶、分片优化器并实测 NCCL 带宽曲线。</p>
+<hr>
+<h2 id="8-深度推导与工程自测题">8. 深度推导与工程自测题</h2>
+<details class="problem-details"><summary>自测题 1：精确验算 lecture_07.py 的 Ring AllReduce 与 ReduceScatter 实测带宽与耗时差异</summary><div class="details-body"><p><strong>题目</strong>：在 <code>lecture_07.py</code> 的 Modal CUDA 13.2 实测日志（<code>lecture_07_stdout.txt</code>）中，4 卡执行 <code>num_elements = 100 * 1024**2</code> 的 <code>float32</code> 张量基准测试得到：</p>
+<ul>
+<li><code>all_reduce</code>：Rank 3 耗时 <code>1.38ms</code>，打印 <code>measured bandwidth = 425 GB/s</code>。</li>
+<li><code>reduce_scatter</code>：输入形状 <code>(4, 100 * 1024**2)</code>，Rank 3 耗时 <code>2.39ms</code>，打印 <code>measured bandwidth = 490 GB/s</code>。</li>
+</ul>
+<p>请完成：</p>
+<ol>
+<li>依据源码中的 <code>sent_bytes</code> 与 <code>total_duration</code> 公式，精确验算两个实测带宽数字（源码中按 $1024^3\text{ B/s}$ 即 GiB/s 换算），并区分 <code>algbw</code> 与 <code>busbw</code>；</li>
+<li>解释为何单阶段的 <code>reduce_scatter</code> 实测耗时（<code>2.39ms</code>）反而比双阶段的 <code>all_reduce</code>（<code>1.38ms</code>）长了近一倍。</li>
+</ol>
+<p><strong>完整解析</strong>：</p>
+<ol>
+<li>
+<p><strong>逐项数值验算</strong>：</p>
+<ul>
+<li><code>all_reduce</code> 单卡输入张量字节数：
+\[M = 100 \times 1024^2 \times 4\text{ B} = 419{,}430{,}400\text{ B} = 400\text{ MiB} = 0.390625\text{ GiB}\]</li>
+<li><strong>算法带宽（<code>algbw</code>）</strong>：
+\[\text{algbw}_{\text{AR}} = \frac{0.390625\text{ GiB}}{0.00138\text{ s}} \approx 283.06\text{ GiB/s}\]</li>
+<li><strong>总线带宽（<code>busbw</code>，对应源码公式）</strong>：$P = 4$ 时 Ring 倍率因子为 $2\frac{P-1}{P} = 2 \times \frac{3}{4} = 1.5$，
+\[\text{busbw}_{\text{AR}} = \frac{2(P-1)M}{P\cdot \Delta t} = 1.5 \times 283.06\text{ GiB/s} \approx 424.59\text{ GiB/s} \xrightarrow{\text{round}} \mathbf{425\text{ GB/s}}\]
+（Rank 2 精确耗时约 <code>1.376ms</code>，显示为 <code>1.38ms</code>，四舍五入后对应日志中的 <code>426 GB/s</code>。）</li>
+<li><code>reduce_scatter</code> 每卡输入为 <code>(4, 100 * 1024**2)</code>，即 $M_{\text{in}} = 4 \times 400\text{ MiB} = 1600\text{ MiB} = 1.5625\text{ GiB}$。单阶段效率因子 $\frac{P-1}{P} = 0.75$：
+\[\text{algbw}_{\text{RS}} = \frac{1.5625\text{ GiB}}{0.00239\text{ s}} \approx 653.77\text{ GiB/s}, \qquad \text{busbw}_{\text{RS}} = 0.75 \times 653.77 \approx 490.32\text{ GiB/s} \xrightarrow{\text{round}} \mathbf{490\text{ GB/s}}\]</li>
+</ul>
+</li>
+<li>
+<p><strong>耗时反直觉的原因</strong>：</p>
+<ul>
+<li><code>all_reduce</code> 每卡输入 <code>400 MiB</code>，两阶段每卡总发送量 $= 1.5 \times 400 = \mathbf{600\text{ MiB}}$；</li>
+<li><code>reduce_scatter</code> 代码中把输入形状设成了 <code>(world_size, num_elements)</code> 即 <code>1600 MiB</code>（$4\times$ 大输入），单阶段每卡实际发送量 $= 0.75 \times 1600 = \mathbf{1200\text{ MiB}}$——恰好是 <code>all_reduce</code> 实际网络流量的 <strong>$2\times$</strong>！因此耗时由 <code>1.38ms</code> 增至 <code>2.39ms</code>，且更大消息量摊薄了启动延迟，把总线带宽推升至 <code>490 GB/s</code>。</li>
 </ul>
 </li>
 </ol>
 </div></details>
-<details class="problem-details"><summary>自测思考题 2：DDP 梯度分桶的 α–β 性能建模与桶大小（bucket_size_mb）权衡</summary><div class="details-body"><p><strong>题目</strong>：某 7B 参数模型（BF16 梯度总计 $M = 14\text{ GB}$，共有 $L = 400$ 个独立参数张量）运行在 8 卡（$P = 8$）NVLink 集群上，单向链路带宽 $\beta = 450\text{ GB/s}$，单次集合通信启动延迟 $\alpha = 15\;\mu\text{s}$。假设全模型反向传播总计算时间 $T_{\text{bwd}} = 45\text{ ms}$（近似均匀分布在模型各层）。请计算：</p>
+<details class="problem-details"><summary>自测题 2：DDP 梯度分桶的 α–β 性能建模与临界桶容量 $B_{\text{crit}}$ 核算</summary><div class="details-body"><p><strong>题目</strong>：某 7B 参数模型（BF16 梯度总计 $M = 14\text{ GB}$，共 $L = 400$ 个独立参数张量）在 8 卡（$P = 8$）NVLink 节点上训练，单向链路带宽 $\beta = 450\text{ GB/s}$，单次通信启动延迟 $\alpha = 15\;\mu\text{s}$。假设全模型反向计算总耗时 $T_{\text{bwd}} = 45\text{ ms}$（近似均匀分布在各层）。请计算：</p>
 <ol>
-<li>若采用 <strong>Naïve 逐张量同步 DDP</strong>（无重叠，400 次同步 <code>all_reduce</code>），梯度通信共需多少时间？占反向+通信总时间的比例是多少？</li>
-<li>若采用 <strong>Flat Gradients 展平 DDP</strong>（仅 1 次大 <code>all_reduce</code>，无重叠），通信时间降至多少？</li>
-<li>若启用 <strong>梯度分桶 DDP</strong>，设定 <code>bucket_size_mb = 25 MB</code> 与 <code>bucket_size_mb = 2000 MB</code>（假设每层算力足够覆盖除最后一桶外的通信），试对比两者的<strong>暴露尾通信时间</strong>与<strong>总延迟开销</strong>！</li>
+<li><strong>Naïve 逐张量同步 DDP</strong> 的梯度通信总耗时及其占 <code>backward + comm</code> 时间的比例；</li>
+<li><strong>Flat Gradients 展平 DDP</strong> 的通信时间与 <code>backward + comm</code> 总耗时；</li>
+<li><strong>梯度分桶 DDP</strong> 的临界桶容量 $B_{\text{crit}}$，并对比 <code>bucket_size = 25 MB</code> 与 <code>bucket_size = 2000 MB</code> 的利弊。</li>
 </ol>
-<hr>
-<p><strong>参考解答</strong>：</p>
-<p>先计算物理传输项（与分桶数量无关）：8 卡 Ring AllReduce 的带宽倍率系数为 $2\frac{P-1}{P} = 2 \times \frac{7}{8} = 1.75$，仅带宽传输全量 $M = 14\text{ GB}$ 梯度所需时间下限为：
-\[
-T_{\text{bw}} = \frac{1.75 \times 14\text{ GB}}{450\text{ GB/s}} \approx 0.05444\text{ s} = \mathbf{54.44\text{ ms}}
-\]
-单次 Ring AllReduce 的固定延迟项为：$2(P-1)\alpha = 14 \times 15\;\mu\text{s} = 210\;\mu\text{s} = \mathbf{0.21\text{ ms}}$。</p>
+<p><strong>完整解析</strong>：</p>
+<p>先算与分桶数无关的纯带宽传输下限与单次固定延迟：</p>
+<ul>
+<li>8 卡 Ring 倍率因子 $2\frac{P-1}{P} = 2 \times \frac{7}{8} = 1.75$；</li>
+<li>全量梯度纯带宽耗时：$T_{\text{bw}} = \dfrac{1.75 \times 14\text{ GB}}{450\text{ GB/s}} \approx \mathbf{54.44\text{ ms}}$；</li>
+<li>单次 Ring AllReduce 固定延迟：$T_{\text{lat}} = 2(P-1)\alpha = 14 \times 15\;\mu\text{s} = \mathbf{0.21\text{ ms}}$。</li>
+</ul>
 <ol>
 <li>
 <p><strong>Naïve 逐张量同步 DDP</strong>：</p>
 <ul>
-<li>发起 $L = 400$ 次通信，总延迟高达 $400 \times 0.21\text{ ms} = \mathbf{84.0\text{ ms}}$（甚至远高于传输 $14\text{ GB}$ 数据的纯带宽耗时！）。</li>
-<li>总通信时间：$T_{\text{comm}}^{\text{naive}} = 84.0 + 54.44 = \mathbf{138.44\text{ ms}}$。</li>
-<li>占 <code>backward + comm</code> 时间比：$\frac{138.44}{45 + 138.44} \approx \mathbf{75.5\%}$，绝大部分时间浪费在小张量网络握手与同步上！</li>
+<li>400 次独立通信的总延迟 $= 400 \times 0.21\text{ ms} = \mathbf{84.0\text{ ms}}$（甚至超过纯传输 14 GB 数据的耗时）；</li>
+<li>总通信时间 $= 84.0 + 54.44 = \mathbf{138.44\text{ ms}}$；</li>
+<li>占 <code>backward + comm</code> 比例 $= \dfrac{138.44}{45 + 138.44} \approx \mathbf{75.5\%}$。</li>
 </ul>
 </li>
 <li>
 <p><strong>Flat Gradients 展平 DDP</strong>：</p>
 <ul>
-<li>仅发起 1 次通信，延迟骤降至 $0.21\text{ ms}$，总通信时间 $T_{\text{comm}}^{\text{flat}} = 0.21 + 54.44 = \mathbf{54.65\text{ ms}}$，直接省去 $83.79\text{ ms}$！但因为无重叠，<code>backward + comm</code> 仍耗时 $45 + 54.65 = \mathbf{99.65\text{ ms}}$。</li>
+<li>仅发起 1 次通信，延迟降至 $0.21\text{ ms}$，通信耗时 $= 0.21 + 54.44 = \mathbf{54.65\text{ ms}}$（直省 $83.79\text{ ms}$）；</li>
+<li>因零重叠，<code>backward + comm</code> 仍耗时 $45 + 54.65 = \mathbf{99.65\text{ ms}}$。</li>
 </ul>
 </li>
 <li>
-<p><strong>梯度分桶 DDP（对比 <code>25 MB</code> vs <code>2000 MB</code>）</strong>：</p>
+<p><strong>梯度分桶 DDP 与临界桶容量</strong>：</p>
 <ul>
-<li>此时注意一个关键物理事实：<strong>全模型总传输下限 $T_{\text{bw}} = 54.44\text{ ms}$ 本身已经略大于 $T_{\text{bwd}} = 45\text{ ms}$</strong>（即通信是 Bandwidth-bound，即使完美重叠也无法低于 $\max(45, 54.44) = 54.44\text{ ms}$）。在此之上观察桶尺寸差异：
-<ul>
-<li><strong>当 <code>bucket_size = 2000 MB</code>（$2\text{ GB}$）时</strong>：总共划分为 $K = 14 / 2 = 7$ 个大桶。第一个桶要等反向跑完 $\frac{1}{7} \times 45 \approx 6.43\text{ ms}$ 后才能启动通信；而最后一个 $2\text{ GB}$ 桶在 <code>backward()</code> 彻底结束时才刚触发或刚传一部分，<strong>尾部暴露至少 $T_{\text{AR}}(2\text{ GB}) = 0.21 + \frac{1.75 \times 2}{450} \times 1000 \approx 7.99\text{ ms}$</strong>，总耗时约 $6.43 + 54.44 + 0.21\times 7 \approx 62.3\text{ ms}$。</li>
-<li><strong>当 <code>bucket_size = 25 MB</code> 时</strong>：当 $T_{\text{bwd}}$ 在各层均匀展开时，第一个桶仅需 $\frac{0.025}{14} \times 45 \approx 0.08\text{ ms}$ 即可发车！若单桶触发次数控制在合并大矩阵后的约 $K \approx 300$ 次以内，延迟总开销为 $300 \times 0.21\text{ ms}$？注意！若所有桶都在异步 Stream 排队发车且每次支付 $0.21\text{ ms}$ Ring 延迟，若 $K=560$ 次反而会累积 $560 \times 0.21 = 117.6\text{ ms}$ 延迟！<strong>这也深刻揭示了为什么在超大集群（$P$ 很大）或高延迟网络（InfiniBand $\alpha$ 较高）中，若单纯固定 25 MB 桶会产生过多小桶从而被 $\alpha$ 击穿，工程上需要根据 $2(P-1)\alpha$ 与 $\beta$ 适当调大 <code>bucket_cap_mb</code>（如 $100\text{–}250\text{ MB}$）</strong>，使每桶处于带宽主导区（$\frac{2(P-1)}{P}\frac{B}{\beta} \gg 2(P-1)\alpha \implies B \gg P\alpha\beta$）！</li>
-<li>验证转折阈值：$B_{\text{crit}} = P \cdot \alpha \cdot \beta = 8 \times 15\;\mu\text{s} \times 450\text{ GB/s} = \mathbf{54\text{ MB}}$。只有当桶容量 $B \gtrsim 54\text{ MB}$（例如 $100\text{–}200\text{ MB}$）时，通信效率才能超过 $50\%$ 并有效压低总步长！</li>
-</ul>
-</li>
+<li>临界桶容量：
+\[B_{\text{crit}} = P \cdot \alpha \cdot \beta = 8 \times (15 \times 10^{-6}\text{ s}) \times 450\text{ GB/s} = \mathbf{54\text{ MB}}\]</li>
+<li>注意此处 $T_{\text{bw}} = 54.44\text{ ms} > T_{\text{bwd}} = 45\text{ ms}$，即通信本身处于 Bandwidth-bound，即使完美重叠下限也是 $54.44\text{ ms}$；</li>
+<li><strong>若设 <code>bucket_size = 2000 MB</code></strong>：划分为 $K = 7$ 个大桶。首桶需等待 $\frac{1}{7}\times 45 \approx 6.43\text{ ms}$ 才发车，尾桶暴露至少 $0.21 + \frac{1.75 \times 2}{450}\times 1000 \approx \mathbf{7.99\text{ ms}}$，总耗时约 $6.43 + 54.44 + 7 \times 0.21 \approx \mathbf{62.3\text{ ms}}$；</li>
+<li><strong>若机械固定 <code>bucket_size = 25 MB</code></strong>：因为 $25\text{ MB} < B_{\text{crit}} = 54\text{ MB}$，若全模型被切成 $K = 560$ 个小桶，累积固定延迟高达 $560 \times 0.21 = \mathbf{117.6\text{ ms}}$，反而把通信队列拖入延迟瓶颈！合理取值应在 <strong>$100\text{–}200\text{ MB}$</strong>（$2\text{–}4\times B_{\text{crit}}$），既让首桶在 $< 0.6\text{ ms}$ 内迅速发车，又将总延迟压在 $15\text{–}30\text{ ms}$ 以内并减小尾桶暴露。</li>
 </ul>
 </li>
 </ol>
 </div></details>
-<details class="problem-details"><summary>自测思考题 3：70B 模型集群选型核算与 FSDP cpu_offload PCIe 瓶颈量化</summary><div class="details-body"><p><strong>题目</strong>：计划训练一个 70B 参数的 Transformer 模型（$\Psi = 70 \times 10^9$），共 80 层 Decoder Block，采用 BF16 混合精度 + AdamW。假设单卡为 80GB H100，除了静态模型状态外，每卡至少需要预留 $20\text{ GB}$ 显存用于前向激活值（配合 Activation Checkpointing）与通信临时缓冲区（即静态显存上限为 $60\text{ GB}$/卡）。</p>
+<details class="problem-details"><summary>自测题 3：70B 模型集群卡数核算与 FSDP cpu_offload PCIe 带宽墙量化</summary><div class="details-body"><p><strong>题目</strong>：训练 70B 参数 Transformer（$\Psi = 70 \times 10^9$，80 层 Decoder Block，BF16 混合精度 + AdamW）。单卡为 80GB H100，需至少预留 $20\text{ GB}$ 给前向激活值（配合重计算）与通信缓冲（即静态显存预算上限为 $60\text{ GB}$/卡）。请回答：</p>
 <ol>
-<li>仅从<strong>静态显存</strong>角度出发，分别计算在 <strong>ZeRO-1</strong>、<strong>ZeRO-2</strong> 和 <strong>ZeRO-3（FSDP）</strong> 下，单卡静态显存能否满足 $\le 60\text{ GB}$ 限制？如果能，最少需要多少张 80GB H100（$N_d$ 取 2 的幂次）？</li>
-<li>若在 64 卡集群上运行 FSDP，每步额外增加的 $1\Psi$ 权重 <code>AllGather</code> 通信量是多少字节？在 $400\text{ Gbps}$ ($50\text{ GB/s}$) InfiniBand 网络下，不计重叠与延迟的纯传输耗时约为多少？</li>
-<li>假设在资源极端受限的 8 卡 H100 节点上强行开启 FSDP <code>cpu_offload</code>（将切分后的 $12\Psi / 8$ 优化器状态 + 参数卸载到 CPU，仅 PCIe Gen5 x16 有效双向按单向 $50\text{ GB/s}$ 算），单步仅权重与梯度的 PCIe 往返搬运至少消耗多少时间？</li>
+<li>在 <strong>ZeRO-1</strong>、<strong>ZeRO-2</strong> 与 <strong>ZeRO-3（FSDP）</strong> 下，各自能否满足 $\le 60\text{ GB}$ 限制？若能，最少需要多少张卡（取 2 的幂次）？</li>
+<li>在 64 卡集群运行 FSDP 时，相比 ZeRO-2 额外多出的 $1\Psi$ 权重 <code>AllGather</code> 通信量是多少字节？在 $400\text{ Gbps}$（$50\text{ GB/s}$）InfiniBand 上纯传输耗时约为多少？</li>
+<li>若在 8 卡 H100 单机上强行开启 FSDP <code>cpu_offload</code>（PCIe Gen5 x16 有效单向按 $50\text{ GB/s}$ 计），单步仅权重与梯度的 PCIe 搬运至少造成多长停顿？</li>
 </ol>
-<hr>
-<p><strong>参考解答</strong>：</p>
+<p><strong>完整解析</strong>：</p>
 <ol>
 <li>
-<p><strong>静态显存约束与最少卡数计算</strong>：</p>
+<p><strong>静态显存约束与最少卡数</strong>：</p>
 <ul>
-<li>全模型静态状态总需求：$16\Psi = 16 \times 70\text{ GB} = \mathbf{1120\text{ GB}}$。</li>
-<li><strong>ZeRO-1</strong>：单卡静态显存 $(4 + \frac{12}{N_d})\Psi \ge 4\Psi = 4 \times 70 = \mathbf{280\text{ GB}}$。无论 $N_d$ 增加到多少万张卡，单卡下限永远是 $280\text{ GB} > 60\text{ GB}$，<strong>绝对无法装下！</strong></li>
-<li><strong>ZeRO-2</strong>：单卡静态显存 $(2 + \frac{14}{N_d})\Psi \ge 2\Psi = 2 \times 70 = \mathbf{140\text{ GB}}$。同样受限于 $140\text{ GB} > 60\text{ GB}$ 的线性下限，<strong>绝对无法装下！</strong></li>
-<li><strong>ZeRO-3 / FSDP</strong>：单卡静态显存 $\frac{16\Psi}{N_d} = \frac{1120\text{ GB}}{N_d} \le 60\text{ GB} \implies N_d \ge \frac{1120}{60} \approx 18.67$。取 2 的幂次，<strong>至少需要 $N_d = 32$ 张 80GB H100</strong>（此时每卡静态显存为 $1120 / 32 = \mathbf{35\text{ GB}}$，外加当前正在计算的 1 层未切分权重临时缓冲 $\frac{140}{80} \approx 1.75\text{ GB}$，完美留出 $43\text{ GB}$ 给激活值与通信桶；$N_d = 64$ 时静态显存进一步降至 $\mathbf{17.5\text{ GB}}$）。</li>
+<li>全模型静态总状态：$16\Psi = 16 \times 70\text{ GB} = \mathbf{1120\text{ GB}}$。</li>
+<li><strong>ZeRO-1</strong>：单卡静态显存 $(4 + 12/N_d)\Psi > 4\Psi = \mathbf{280\text{ GB}} > 60\text{ GB}$，无论多少卡都<strong>无法装下</strong>；</li>
+<li><strong>ZeRO-2</strong>：单卡静态显存 $(2 + 14/N_d)\Psi > 2\Psi = \mathbf{140\text{ GB}} > 60\text{ GB}$，同样<strong>无法装下</strong>；</li>
+<li><strong>ZeRO-3 / FSDP</strong>：$\dfrac{1120\text{ GB}}{N_d} \le 60\text{ GB} \implies N_d \ge 18.67$，取 2 的幂次<strong>至少需要 $N_d = 32$ 卡</strong>（此时每卡静态显存 $35\text{ GB}$，叠加单层未切分临时权重 $140 / 80 = 1.75\text{ GB}$，剩余 $43.25\text{ GB}$ 给激活与通信缓冲；$N_d = 64$ 时静态显存降至 $17.5\text{ GB}$）。</li>
 </ul>
 </li>
 <li>
-<p><strong>64 卡 FSDP 额外通信量与耗时</strong>：</p>
+<p><strong>64 卡 FSDP 额外 $1\Psi$ 通信量与纯带宽耗时</strong>：</p>
 <ul>
-<li>BF16 下每 $1\Psi$ 参数占 $2\Psi = 2 \times 70\text{ GB} = \mathbf{140\text{ GB}}$ 字节。</li>
-<li>Ring 因子 $\frac{64 - 1}{64} \approx 0.984$，因此额外 $1\Psi$ 的前向/反向第二次 <code>AllGather</code> 单卡通信量为 $0.984 \times 140\text{ GB} \approx \mathbf{137.8\text{ GB}}$。</li>
-<li>若直接跨 $50\text{ GB/s}$ InfiniBand 传输，纯带宽耗时约为 $\frac{137.8\text{ GB}}{50\text{ GB/s}} \approx \mathbf{2.76\text{ s}}$（注：实际工程中会用 Hybrid Sharding 即节点内 NVLink 做全切分 + 节点间做副本复制，或通过计算重叠将其隐藏在几十 GB/s 计算流水中）。</li>
+<li>BF16 下 $1\Psi$ 权重大小 $= 2\Psi = 140\text{ GB}$；</li>
+<li>计入 Ring 因子 $\frac{64 - 1}{64} \approx 0.9844$，单卡额外通信量 $= 0.9844 \times 140\text{ GB} \approx \mathbf{137.8\text{ GB}}$；</li>
+<li>若直接跨 $50\text{ GB/s}$ InfiniBand 传输，纯带宽耗时 $\approx \dfrac{137.8}{50} \approx \mathbf{2.76\text{ s}}$（因此实际多机集群常采用 <strong>Hybrid Sharding（HSDP）</strong>——节点内 8 卡 NVLink 做 ZeRO-3 全切分，节点间 IB 仅做低频梯度归约）。</li>
 </ul>
 </li>
 <li>
-<p><strong>8 卡节点开启 <code>cpu_offload</code> 的 PCIe 墙</strong>：</p>
+<p><strong>8 卡单机开启 <code>cpu_offload</code> 的 PCIe 墙</strong>：</p>
 <ul>
-<li>若将参数/梯度/优化器状态卸载至 CPU 内存，在单机 8 卡上每张卡负责的权重与梯度分片大小为 $\frac{2\Psi}{8} = 17.5\text{ GB}$。</li>
-<li>前向/反向需要把全模型 BF16 权重从 CPU 经 PCIe 拉入 GPU（即便只按 1 次完整 H2D 权重读取 $140\text{ GB}$ 汇总、均摊到 8 张卡上再经 NVLink 广播，或每张卡各自负责拉取 $17.5\text{ GB}$ 权重后再在卡间 <code>AllGather</code>）：每张卡至少产生 $17.5\text{ GB}$ 参数 H2D + $17.5\text{ GB}$ 梯度 D2H + $17.5\text{ GB}$ 更新后权重 H2D（如果前向反向都重新拉取且逐卡独立不复用甚至更高），总 PCIe 流量至少 $3 \times 17.5 = \mathbf{52.5\text{ GB/卡}}$。</li>
-<li>按 PCIe Gen5 x16 实际有效带宽 $50\text{ GB/s}$ 计，<strong>仅 PCIe 搬运就至少强行停顿 $\frac{52.5}{50} = \mathbf{1.05\text{ s/step}}$</strong>——这还未计入 CPU 单节点更新 $8 \times 12\Psi/8 = 840\text{ GB}$ FP32 AdamW 状态所需的数秒级 CPU 内存带宽耗时（DDR5 仅约 200–400 GB/s）！因此生产级大规模训练应坚决通过增加卡数或结合 3D 并行解决显存问题，避免对主训练循环使用 <code>cpu_offload</code>。</li>
+<li>8 卡节点上每卡负责的分片权重与梯度大小均为 $2\Psi / 8 = \mathbf{17.5\text{ GB}}$；</li>
+<li>每步至少发生：前向权重分片 H2D（$17.5\text{ GB}$）+ 反向权重分片再次 H2D（若显存装不下已释放权重，另计 $17.5\text{ GB}$）+ 梯度分片 D2H（$17.5\text{ GB}$），单卡 PCIe 流量至少 $3 \times 17.5 = \mathbf{52.5\text{ GB}}$（即便前向反向复用，含更新后权重回写也至少 $3 \times 17.5 = 52.5\text{ GB}$）；</li>
+<li>按 PCIe Gen5 x16 有效 $50\text{ GB/s}$ 算，<strong>仅 PCIe 搬运就至少强行停顿 $52.5 / 50 = \mathbf{1.05\text{ s/step}}$</strong>；此外 CPU 需在每步读写 $12\Psi = 840\text{ GB}$ FP32 AdamW 状态（DDR5 带宽仅 $200\text{–}400\text{ GB/s}$），光 CPU 侧更新就会再拖慢 $2\text{–}4\text{ s}$。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 4：课后练习补全——张量并行反向传播与流水线并行微批次显存/气泡权衡</summary><div class="details-body"><p><strong>题目</strong>：对应 <code>lecture_07.py</code> 中留作课后练习的两处代码（<code>tensor_parallelism_main</code> 第 479 行与 <code>pipeline_parallelism_main</code> 第 534 行）：</p>
+<ol>
+<li>在 <code>tensor_parallelism_main</code>（4 层列切分 MLP，每层后接 <code>AllGather</code>）中，若用自定义 <code>torch.autograd.Function</code> 实现其精确反向传播，每一层的 <code>backward</code> 需要哪些本地矩阵乘与哪一种集合通信原语？总通信量相比前向是相同还是加倍？</li>
+<li>在 <code>pipeline_parallelism_main</code>（$P = 4$ 阶段，每层隐藏维 $d = 4096$，微批总样本数 $B = 256$，BF16 精度）中，若分别设微批次数 $M = 4$ 与 $M = 16$，试比较两者的 <strong>GPipe 气泡率</strong>、<strong>Stage 0 峰值边界激活显存</strong>，以及引入 <strong>1F1B</strong> 调度后 Stage 0 激活显存的变化。</li>
+</ol>
+<p><strong>完整解析</strong>：</p>
+<ol>
+<li>
+<p><strong>张量并行反向传播实现与通信量核算</strong>：</p>
+<ul>
+<li>前向算子 $Y = \operatorname{AllGather}\!\big(\operatorname{GELU}(X W_r)\big)$ 拆成两个可微步骤：
+<ul>
+<li><strong>步骤 A（<code>AllGather</code> 的反向 = <code>ReduceScatter</code> 或直接切片）</strong>：在 <code>lecture_07.py</code> 中，前向 <code>AllGather</code> 把各卡局部激活 $Y_r \in \mathbb{R}^{B \times (d/P)}$ 拼接成 $Y \in \mathbb{R}^{B \times d}$ 并<strong>广播给所有 Rank</strong>。反向时每个 Rank $j$ 都会算出自己对上游完整 $Y$ 的局部梯度 $\nabla Y^{(j)} \in \mathbb{R}^{B \times d}$（来自 Rank $j$ 上下一层的列分片 $W_j^{(l+1)}$），而真实全梯度为 $\nabla Y = \sum_{j=0}^{P-1} \nabla Y^{(j)}$；又因为本层 Rank $r$ 只需要第 $r$ 块列切片 $\nabla Y_r$，所以对 <code>AllGather</code> 求伴随（Adjoint）算子恰好是一次 <strong><code>ReduceScatter(SUM)</code></strong>（输入 $\nabla Y^{(j)} \in \mathbb{R}^{B \times d}$，输出 $\nabla Y_r \in \mathbb{R}^{B \times (d/P)}$）！</li>
+<li><strong>步骤 B（局部 <code>GELU</code> 与矩阵乘的反向）</strong>：
+<ul>
+<li>本地逐元素求导：$\nabla Z_r = \nabla Y_r \odot \operatorname{GELU}'(X W_r)$；</li>
+<li>本地权重梯度（零通信）：$\nabla W_r = X^\top \nabla Z_r$；</li>
+<li>传向上一层的局部输入梯度：$\nabla X^{(r)} = \nabla Z_r W_r^\top$——它正好充当上一层步骤 A 的输入 $\nabla Y^{(r)}$，由上一层的 <code>ReduceScatter</code> 顺势规约！</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>通信量对比</strong>：前向每层 1 次 <code>AllGather</code>（单卡发送量 $\frac{P-1}{P} M_{\text{act}}$）；反向每层 1 次 <code>ReduceScatter</code>（单卡发送量同为 $\frac{P-1}{P} M_{\text{act}}$）。<strong>反向通信量与前向严格相等（$1\times$）</strong>，而非加倍！</li>
+<li>若最后一层输入 $X$ 无需再分片，则在第一层入口只需对 $\nabla X^{(r)}$ 做一次 <code>AllReduce(SUM)</code> 或 <code>ReduceScatter</code> 即可。</li>
+</ul>
+</li>
+<li>
+<p><strong>流水线并行 $M = 4$ vs $M = 16$ 权衡（$P = 4$）</strong>：</p>
+<ul>
+<li><strong>GPipe 气泡率</strong> $f_{\text{bubble}} = \dfrac{P - 1}{M + P - 1}$：
+<ul>
+<li>$M = 4$：$f_{\text{bubble}} = \dfrac{3}{4 + 3} = \mathbf{42.86\%}$；</li>
+<li>$M = 16$：$f_{\text{bubble}} = \dfrac{3}{16 + 3} = \mathbf{15.79\%}$（气泡率压低近 $3\times$）。</li>
+</ul>
+</li>
+<li><strong>Stage 0 峰值输入激活缓存（按 $B = 256$ 固定总批大小）</strong>：
+<ul>
+<li>单个微批次大小为 $b = B / M$，总计需要缓存 $M$ 个微批次的中间激活，因此在 <strong>固定全局 Batch Size $B$</strong> 时，GPipe 下 Stage 0 缓存的全部 $M$ 个微批激活总样本数始终为 $M \times (B/M) = B = 256$；</li>
+<li>但若是在<strong>固定微批大小 $b$</strong>（扩大 $M$ 以压低气泡）的场景下，GPipe 的激活显存会随 $M$ 线性暴涨 $4\times$；</li>
+<li>引入 <strong>1F1B 调度</strong>后，Stage 0 最多同时保留 $P = 4$ 个在飞微批次的激活：
+<ul>
+<li>$M = 4$ 时在飞样本数为 $4 \times (256/4) = 256$；</li>
+<li>$M = 16$ 时在飞样本数骤降至 $4 \times (256/16) = \mathbf{64}$——<strong>在保持 $15.79\%$ 低气泡率的同时，将 Stage 0 峰值激活显存直接压低为原来的 $1/4$！</strong></li>
+</ul>
+</li>
+</ul>
+</li>
 </ul>
 </li>
 </ol>
@@ -527,7 +1154,7 @@ T_{\text{bw}} = \frac{1.75 \times 14\text{ GB}}{450\text{ GB/s}} \approx 0.05444
         <a class="pager-card next" href="../lec08-parallelism-3d/"><span class="pager-dir">下一章 (L08) →</span><span class="pager-title">L08 张量/流水线 3D 并行</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#知识定位与硬件互联金字塔">知识定位与硬件互联金字塔</a></li><li class="toc-h3"><a href="#为什么-rdmainfiniband-roce是跨节点训练的硬性前提">为什么 RDMA（InfiniBand / RoCE）是跨节点训练的硬性前提？</a></li><li class="toc-h2"><a href="#集合通信原语与-αβ-性能模型推导">集合通信原语与 α–β 性能模型推导</a></li><li class="toc-h3"><a href="#ring-allreduce-数学推导与-2fracp-1p-带宽效率证明">Ring AllReduce 数学推导与 $2\frac{P-1}{P}$ 带宽效率证明</a></li><li class="toc-h3"><a href="#为什么大张量看-ring中小张量看-tree">为什么大张量看 Ring，中小张量看 Tree？</a></li><li class="toc-h2"><a href="#ddp-梯度分桶与反向计算重叠的延迟分析">DDP 梯度分桶与反向计算重叠的延迟分析</a></li><li class="toc-h3"><a href="#四种-ddp-通信调度架构的数学对比">四种 DDP 通信调度架构的数学对比</a></li><li class="toc-h2"><a href="#zero-123-fsdp-显存压缩与通信代价精确核算">ZeRO-1/2/3 (FSDP) 显存压缩与通信代价精确核算</a></li><li class="toc-h3"><a href="#每卡静态显存公式逐项证明">每卡静态显存公式逐项证明</a></li><li class="toc-h3"><a href="#为什么-ddp-zero-1-zero-2-通信量同为-2psi而-zero-3-变为-3psi">为什么 DDP / ZeRO-1 / ZeRO-2 通信量同为 $2\Psi$，而 ZeRO-3 变为 $3\Psi$？</a></li><li class="toc-h3"><a href="#ascii-图解zero-123-分片状态与-fsdp-prefetch-重叠流水线">ASCII 图解：ZeRO-1/2/3 分片状态与 FSDP Prefetch 重叠流水线</a></li><li class="toc-h2"><a href="#fsdp-工程实战陷阱sharding-粒度prefetch-与-cpu-offload">FSDP 工程实战陷阱：Sharding 粒度、Prefetch 与 CPU Offload</a></li><li class="toc-h3"><a href="#1-sharding-粒度autowrappolicy的两端陷阱">1. Sharding 粒度（auto_wrap_policy）的两端陷阱</a></li><li class="toc-h3"><a href="#2-反向预取模式backwardprefetch的选择">2. 反向预取模式（backward_prefetch）的选择</a></li><li class="toc-h3"><a href="#3-cpuoffload-的-pcie-带宽墙">3. cpu_offload 的 PCIe 带宽墙</a></li><li class="toc-h2"><a href="#延伸预览张量并行tp与流水线并行pp的通信边界">延伸预览：张量并行（TP）与流水线并行（PP）的通信边界</a></li><li class="toc-h2"><a href="#深度推导与自测思考题">深度推导与自测思考题</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-统一视角与多机硬件互联金字塔">1. 统一视角与多机硬件互联金字塔</a></li><li class="toc-h3"><a href="#11-从单卡存储墙到集群带宽悬崖">1.1 从单卡存储墙到集群带宽悬崖</a></li><li class="toc-h3"><a href="#12-旁路-cpu为什么-rdma-是跨节点训练的硬性前提">1.2 旁路 CPU：为什么 RDMA 是跨节点训练的硬性前提</a></li><li class="toc-h3"><a href="#13-nccl-的底层职责">1.3 NCCL 的底层职责</a></li><li class="toc-h2"><a href="#2-集合通信原语全景collectiveoperations">2. 集合通信原语全景（collective_operations）</a></li><li class="toc-h3"><a href="#21-rankworld-size-与集合通信抽象">2.1 Rank、World Size 与集合通信抽象</a></li><li class="toc-h3"><a href="#22-八大集合原语输入输出矩阵与工程用途">2.2 八大集合原语输入输出矩阵与工程用途</a></li><li class="toc-h3"><a href="#23-核心代数等价all-reduce-reduce-scatter-all-gather">2.3 核心代数等价：All-Reduce = Reduce-Scatter + All-Gather</a></li><li class="toc-h2"><a href="#3-torchdistributed-实战与-nccl-带宽基准推导">3. torch.distributed 实战与 NCCL 带宽基准推导</a></li><li class="toc-h3"><a href="#31-进程组初始化与多进程骨架">3.1 进程组初始化与多进程骨架</a></li><li class="toc-h3"><a href="#32-集合原语代码与-modal-cuda-132-实测日志核验">3.2 集合原语代码与 Modal CUDA 13.2 实测日志核验</a></li><li class="toc-h3"><a href="#33-hockney-alphatextbeta-模型与-ring-all-reduce-完整数学推导">3.3 Hockney $\alpha\text{–}\beta$ 模型与 Ring All-Reduce 完整数学推导</a></li><li class="toc-h3"><a href="#34-nccl-带宽基准测试代码与-modal-实测验算">3.4 NCCL 带宽基准测试代码与 Modal 实测验算</a></li><li class="toc-h2"><a href="#4-数据并行ddp与梯度分桶重叠dataparallelism">4. 数据并行（DDP）与梯度分桶重叠（data_parallelism）</a></li><li class="toc-h3"><a href="#41-深度-mlp-基准环境与最小可运行-ddp">4.1 深度 MLP 基准环境与最小可运行 DDP</a></li><li class="toc-h3"><a href="#42-四种-ddp-通信调度架构的-alphatextbeta-定量对比">4.2 四种 DDP 通信调度架构的 $\alpha\text{–}\beta$ 定量对比</a></li><li class="toc-h2"><a href="#5-打破-16psi-显存墙zero-1-zero-2-zero-3fsdp">5. 打破 $16\Psi$ 显存墙：ZeRO-1 / ZeRO-2 / ZeRO-3（FSDP）</a></li><li class="toc-h3"><a href="#51-交互实验ddp-与-zero-三阶段显存与通信实时对比">5.1 交互实验：DDP 与 ZeRO 三阶段显存与通信实时对比</a></li><li class="toc-h3"><a href="#52-16psi-静态显存账本与-2psi-3psi-通信量严格推导">5.2 $16\Psi$ 静态显存账本与 $2\Psi$ / $3\Psi$ 通信量严格推导</a></li><li class="toc-h3"><a href="#53-fsdp-生产工程三大实战陷阱">5.3 FSDP 生产工程三大实战陷阱</a></li><li class="toc-h2"><a href="#6-模型并行基础张量并行tp与流水线并行pp">6. 模型并行基础：张量并行（TP）与流水线并行（PP）</a></li><li class="toc-h3"><a href="#61-张量并行tp沿宽度切分与块矩阵前后向推导">6.1 张量并行（TP）：沿宽度切分与块矩阵前后向推导</a></li><li class="toc-h3"><a href="#62-流水线并行pp沿深度切分微批次与气泡率推导">6.2 流水线并行（PP）：沿深度切分、微批次与气泡率推导</a></li><li class="toc-h3"><a href="#63-全并行维度总览与-pytorch-原语-vs-jaxtpu-范式对比">6.3 全并行维度总览与 PyTorch 原语 vs JAX/TPU 范式对比</a></li><li class="toc-h2"><a href="#7-核心系统法则速查">7. 核心系统法则速查</a></li><li class="toc-h2"><a href="#8-深度推导与工程自测题">8. 深度推导与工程自测题</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

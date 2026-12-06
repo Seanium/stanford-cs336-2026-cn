@@ -75,213 +75,225 @@
           <a href="../guide/lec14-data-processing/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲承接 Lecture 13（预训练数据来源与生态演进），从“数据从哪里来”转向“如何将原始网络抓取数据加工为高质量预训练及后训练语料”。上一讲梳理了从在线服务（如 GitHub）到原始归档（如 GitHub Archive）、再到可用数据集（如 The Stack）的链路，并讨论了服务条款与版权许可（开源许可证或合理使用）。本讲聚焦数据工程流水线的四大核心算子——<strong>格式转换（Transformation）</strong>、<strong>模型过滤（Filtering）</strong>、<strong>大规模去重（Deduplication）</strong>与<strong>多源配比（Data Mixing）</strong>——以及面向中训练（Mid-training）与监督微调（SFT）的<strong>合成数据（Synthetic Data）</strong>构建。</p>
+      <article class="prose"><p>本讲对应 Stanford CS336（2026 春季）<code>lecture_14.py</code>（Data II），承接 <a href="../lec13-data-sources/">第 13 讲：预训练数据来源与生态演进</a>。上一讲梳理了数据采集链路——从<strong>在线服务</strong>（如 GitHub）到<strong>转储/抓取归档</strong>（如 GitHub Archive），再到<strong>加工后的数据集</strong>（如 The Stack）——并讨论了<strong>服务条款</strong>（Terms of Service）与<strong>版权问题</strong>（开源许可证或合理使用）。本讲聚焦数据工程流水线的核心算法与实践：</p>
+<ul>
+<li><strong>数据流水线</strong>（Data Pipeline）：格式转换（Transformation）、数据过滤（Filtering）、大规模去重（Deduplication）与多源配比（Mixing）。</li>
+<li><strong>中训练与监督微调</strong>（Mid-training + SFT）：合成数据（Synthetic Data）与智能体轨迹构建。</li>
+</ul>
+<p>以下为讲义源码 <code>lecture_14.py</code> 开篇导入的依赖与核心参考文献对象：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> dataclasses <span class="hljs-keyword">import</span> dataclass
+<span class="hljs-keyword">import</span> numpy <span class="hljs-keyword">as</span> np
+<span class="hljs-keyword">import</span> itertools
+<span class="hljs-keyword">import</span> mmh3
+<span class="hljs-keyword">from</span> edtrace.file_util <span class="hljs-keyword">import</span> download_file
+<span class="hljs-keyword">from</span> edtrace <span class="hljs-keyword">import</span> text, image, link
+<span class="hljs-keyword">from</span> lecture_13 <span class="hljs-keyword">import</span> the_pile
+<span class="hljs-keyword">from</span> lecture_util <span class="hljs-keyword">import</span> article_link, post_link
+<span class="hljs-keyword">from</span> references <span class="hljs-keyword">import</span> dolma_2024, the_pile_2020, dclm_2024
+</code></pre>
 <hr>
 <h2 id="一原始数据格式转换transformation">一、原始数据格式转换（Transformation）</h2>
-<p>原始抓取数据并不是直接可用的纯文本，它们通常以 <strong>HTML 网页</strong>、<strong>PDF 文档</strong>（如 arXiv 论文）或<strong>代码仓库目录树</strong>的形式存在。</p>
-<h3 id="11-html-转文本主要场景">1.1 HTML 转文本（主要场景）</h3>
-<p>将网页 HTML 转换为可读文本是预训练数据处理中最核心的转换环节，面临以下工程挑战与工具选择：</p>
+<p>原始抓取数据并不是直接可用的纯文本，它们通常以 <strong>HTML 网页</strong>、<strong>PDF 文档</strong>（例如 arXiv 论文）或<strong>目录结构</strong>（例如代码仓库）的形式存在。</p>
+<h3 id="11-html-转文本">1.1 HTML 转文本</h3>
+<p>将 HTML 转换为纯文本是预训练数据处理中最主要的格式转换环节：</p>
 <ul>
-<li><strong>去噪与正文抽取</strong>：必须剔除导航栏、页脚、侧边栏、广告等网页模板样板（boilerplate），仅保留主体内容。</li>
-<li><strong>非文本元素处理</strong>：网页中的图像、表格、公式等结构该如何保留或表示？</li>
-<li><strong>有损线性化（Inherently Lossy）</strong>：将二维 DOM 树结构拍平为一维字符序列（linearize）必然损失版面和结构信息。</li>
-<li><strong>主流基于规则的抽取工具</strong>：<code>trafilatura</code>、<code>resiliparse</code>、<code>jusText</code>、<code>lynx</code> 等。</li>
-<li><strong>抽取准确率至关重要</strong>：<a href="https://arxiv.org/abs/2406.11794">DataComp-LM (DCLM, 2024)</a> 专门对比了直接使用 Common Crawl 提供的 WET 纯文本与重新从 WARC 原始 HTML 中用不同抽取器提取文本的效果，证实更干净的正文抽取能直接转化为显著的下游模型性能增益。</li>
+<li><strong>去除样板并提取正文</strong>：剔除导航栏、广告、页脚等页面样板（boilerplate），抽取主体内容。</li>
+<li><strong>非文本元素的取舍</strong>：网页中的图像、表格等结构化信息应当如何处理？</li>
+<li><strong>本质上有损</strong>（Inherently lossy）：将二维网页 DOM 树线性化（linearize）为一维文本序列，必然丢失部分版面与结构信息。</li>
+<li><strong>主流规则抽取工具</strong>：<code>trafilatura</code>、<code>resiliparse</code>、<code>jusText</code>、<code>lynx</code> 等。</li>
+<li><strong>抽取准确率至关重要</strong>：<a href="https://arxiv.org/abs/2406.11794">DataComp-LM（DCLM, 2024）</a> 对比了直接使用 Common Crawl 提供的 WET 文本与从原始 HTML 重新抽取文本的效果，表明高质量的文本抽取能显著提升下游模型性能。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/dclm-wet.png" alt="DCLM 中不同 HTML 文本抽取器（WET、trafilatura、resiliparse 等）对下游模型性能的影响" loading="lazy" /><figcaption>DCLM 中不同 HTML 文本抽取器（WET、trafilatura、resiliparse 等）对下游模型性能的影响</figcaption></figure>
-<h3 id="12-pdf-解析finepdfs-管线">1.2 PDF 解析：FinePDFs 管线</h3>
-<p>针对网页与学术文献中广泛存在的 PDF 文件，<a href="https://huggingface.co/spaces/HuggingFaceFW/FinePDFsBlog">FinePDFs（HuggingFaceFW）</a> 给出了一套面向百亿级网页 PDF 的规模化处理方案：</p>
-<p><img src="https://huggingfacefw-finepdfsblog.hf.space/_astro/pdf-description.Cb49jXc6_Z17eX4E.webp" alt="FinePDFs 数据管线与 PDF 处理流程概览"></p>
+<figure class="book-figure"><img src="../assets/images/dclm-wet.png" alt="DCLM 中不同 HTML 文本抽取方案（WET 与自定义抽取器）对下游评测性能的影响" loading="lazy" /><figcaption>DCLM 中不同 HTML 文本抽取方案（WET 与自定义抽取器）对下游评测性能的影响</figcaption></figure>
+<h3 id="12-pdf-解析finepdfs">1.2 PDF 解析：FinePDFs</h3>
+<p>针对网页中大量存在的 PDF 文档，<a href="https://huggingface.co/spaces/HuggingFaceFW/FinePDFsBlog">FinePDFs（HuggingFaceFW 博客）</a> 构建了一套面向大规模 PDF 的处理管线：</p>
+<p><img src="https://huggingfacefw-finepdfsblog.hf.space/_astro/pdf-description.Cb49jXc6_Z17eX4E.webp" alt="FinePDFs 数据管线与 PDF 解析处理流程概览"></p>
 <ul>
-<li><strong>数据来源与重抓取</strong>：源自 Common Crawl；由于 Common Crawl 对单个响应存在截断限制，而 PDF 文件通常体积较大，管线需要针对被截断的 PDF 进行<strong>重新抓取（recrawl）</strong>。</li>
-<li><strong>高精度 OCR 与版面识别</strong>：采用基于视觉语言模型（VLM）的 OCR 系统（如 <strong>RolmOCR</strong>）或文档解析框架 <strong>Docling</strong>，并通过工程优化使其高吞吐运行。</li>
-<li><strong>后处理清洗与局限</strong>：包含大量清理与规则过滤步骤；即便如此，现有转换结果仍不可避免地丢失大量原始版面布局（layout）信息。</li>
+<li><strong>数据来源</strong>：Common Crawl。</li>
+<li><strong>重抓取截断的 PDF</strong>：由于 PDF 文件体积通常较大，Common Crawl 抓取时经常发生截断，因此需要对被截断的 PDF 进行<strong>重新抓取</strong>（recrawl）。</li>
+<li><strong>高速 OCR 与解析</strong>：采用基于视觉语言模型（VLM）的 <strong>RolmOCR</strong> 或文档解析工具 <strong>Docling</strong>，并针对大规模吞吐进行性能优化。</li>
+<li><strong>大规模清洗与过滤</strong>：配套执行大量清理和筛选规则。</li>
+<li><strong>现存局限</strong>：即便经过专门解析，仍会丢失大量原始版面布局（layout）信息。</li>
 </ul>
 <hr>
-<h2 id="二基于模型的数据过滤filtering">二、基于模型的数据过滤（Filtering）</h2>
-<h3 id="21-通用抽象框架与设计诉求">2.1 通用抽象框架与设计诉求</h3>
-<p>过滤的核心算法原语非常明确：给定少量高质量的<strong>目标数据 $T$</strong>（Target Data，用于定义“好数据长什么样”）和海量的<strong>原始数据 $R$</strong>（Raw Data），从 $R$ 中筛选出与 $T$ 分布相似的子集 $T'$。</p>
-<figure class="book-figure"><img src="../assets/images/raw-target-schema.png" alt="原始数据 R 与目标数据 T 的筛选范式示意图：从海量低质原始分布中检索与目标高质量分布相似的子集 T'" loading="lazy" /><figcaption>原始数据 R 与目标数据 T 的筛选范式示意图：从海量低质原始分布中检索与目标高质量分布相似的子集 T'</figcaption></figure>
-<p>这一原语主要服务于三类高频应用：</p>
+<h2 id="二数据过滤filtering">二、数据过滤（Filtering）</h2>
+<h3 id="21-算法原语与通用框架">2.1 算法原语与通用框架</h3>
+<p>数据过滤的核心算法原语可以抽象为：给定少量高质量的<strong>目标数据</strong>（target data）$T$ 与海量的<strong>原始数据</strong>（raw data）$R$，从 $R$ 中找出与 $T$ 相似的子集 $T'$。</p>
+<figure class="book-figure"><img src="../assets/images/raw-target-schema.png" alt="原始数据 R 与目标数据 T 的筛选范式示意图：从海量原始语料 R 中抽取与目标分布 T 相似的子集 T'" loading="lazy" /><figcaption>原始数据 R 与目标数据 T 的筛选范式示意图：从海量原始语料 R 中抽取与目标分布 T 相似的子集 T'</figcaption></figure>
+<p>这一原语涵盖三类核心应用场景：</p>
+<ul>
+<li><strong>语言识别</strong>（Language identification）：区分目标语言与非目标语言（例如英文与其他语言）。</li>
+<li><strong>质量过滤</strong>（Quality filtering）：区分高质量文本与低质量文本。</li>
+<li><strong>毒性过滤</strong>（Toxicity filtering）：区分无害文本与有毒有害文本。</li>
+</ul>
+<p>过滤算法必须满足两项核心设计诉求（Desiderata）：</p>
+<ul>
+<li><strong>从目标数据泛化</strong>：希望筛出的 $T'$ 与 $T$ 分布相似但内容不重合（即 $T$ 与 $T'$ 应当是不同的样本集合，具备泛化能力）。</li>
+<li><strong>极高的运行速度</strong>：算法必须在体量极其庞大的原始语料 $R$ 上全量运行，计算开销必须极低。</li>
+</ul>
+<p>数据选择综述可参见 <a href="https://arxiv.org/abs/2402.16827">arXiv:2402.16827</a>。该类方法的通用两步框架如下：</p>
 <ol>
-<li><strong>语言识别（Language Identification）</strong>：筛选特定目标语言（如保留英文语料，剔除其他语言或乱码）。</li>
-<li><strong>质量过滤（Quality Filtering）</strong>：区分高信息密度文本与低质垃圾页面（SEO 农场、机器翻译废话等）。</li>
-<li><strong>毒性过滤（Toxicity Filtering）</strong>：剔除仇恨言论、色情、侮辱等有害内容。</li>
+<li>基于 $R$ 和 $T$ 估计某种统计或判别模型，并导出打分函数 $\text{score}(x)$；</li>
+<li>依据得分保留 $R$ 中的样本。</li>
 </ol>
-<p>一个合格的数据过滤算法必须满足两条核心设计准则（Desiderata）：</p>
+<p>主流打分分类器分为两类：</p>
 <ul>
-<li><strong>从目标数据 $T$ 泛化</strong>：我们希望筛出的 $T'$ 在分布上与 $T$ 相似，但在内容上具备多样性和增量价值（即 $T' \neq T$，不能仅做死板匹配）。</li>
-<li><strong>极高的运行吞吐（Extremely Fast）</strong>：过滤算子必须扫描整个万亿级 token 的原始语料池 $R$，任何重型推理都会导致算力成本不可接受。</li>
+<li><strong>目标分布 $T$ 的生成式模型</strong>（如 KenLM）：$\text{score}(x) = p_T(x)$；</li>
+<li><strong>轻量级判别分类器</strong>（如 fastText）：$\text{score}(x) = p(T \mid x)$。</li>
 </ul>
-<p>在通用两步框架（参见综述论文 <a href="https://arxiv.org/abs/2402.16827">Data Selection for Language Models via Importance Resampling / Survey, arXiv:2402.16827</a>）下：</p>
-<ol>
-<li>基于 $R$ 和 $T$ 估计某种统计或判别模型，并导出单文档打分函数 $\text{score}(x)$；</li>
-<li>依据分数阈值 $\text{score}(x) \ge \tau$（确定性保留或按概率随机保留）过滤 $R$ 中的样本。</li>
-</ol>
-<p>主流打分模型分为两大范式：</p>
+<p>使用方式：保留满足 $\text{score}(x) \ge \text{threshold}$ 的样本 $x$（或按得分随机采样保留）。</p>
+<p><strong>是否采用基于模型的过滤？</strong></p>
 <ul>
-<li><strong>$T$ 的生成式模型（如 KenLM $n$-gram 语言模型）</strong>：$\text{score}(x) = p_T(x)$（工程上常转化为交叉熵或困惑度 Perplexity）。</li>
-<li><strong>二分类器（如 fastText 线性/浅层词袋分类器）</strong>：将 $T$ 视为正例、$R$ 的随机抽样视为负例，估计后验概率 $\text{score}(x) = p(T \mid x)$。</li>
+<li>一部分知名数据集刻意不使用基于模型的过滤，仅依赖启发式规则（C4、Gopher、RefinedWeb、FineWeb、Dolma）；</li>
+<li>另一部分采用基于模型的过滤（GPT-3、LLaMA、DCLM），且该范式正在成为行业标准。</li>
 </ul>
-<p><strong>工程路线演进</strong>：早期多个知名数据集（如 C4、Gopher、RefinedWeb、FineWeb、Dolma）刻意避开模型过滤，仅依赖人工编写的启发式规则（如词长、标点比例、停用词数），以防止引入隐性分布偏差；但近年来，<strong>基于模型的高效过滤（GPT-3、LLaMA、DCLM）已逐步成为主流标准</strong>。补充说明：在数据选择文献中，除了 KenLM 与 fastText，<strong>DSIR（Data Selection via Importance Resampling）</strong> 通过估计 $T$ 与 $R$ 的 $n$-gram 特征分布似然比 $w(x) = \hat{p}_T(x) / \hat{p}_R(x)$ 进行重要性重采样，同样能够在 CPU 上高速完成从 $R$ 到 $T$ 的分布对齐。</p>
-<h3 id="22-典型工业界与学术界过滤实践">2.2 典型工业界与学术界过滤实践</h3>
-<h4>（1）语言识别：fastText LID 与 Dolma</h4>
+<h3 id="22-典型过滤案例">2.2 典型过滤案例</h3>
+<h4>语言识别（Language Identification）</h4>
 <ul>
-<li><strong>工具</strong>：<a href="https://fasttext.cc/docs/en/language-identification.html">fastText Language Identification</a> 是一款开箱即用的轻量级语言识别分类器，支持 <strong>176 种语言</strong>。</li>
-<li><strong>训练语料</strong>：构建于多语言权威站点之上，包括 Wikipedia、Tatoeba（跨语言例句翻译库）以及 SETimes（东南欧多语新闻网）。</li>
-<li><strong>应用阈值</strong>：<a href="https://arxiv.org/abs/2402.00159">Dolma (2024)</a> 在 Common Crawl 清洗中保留分类置信度 $p(\text{English}) \ge 0.5$ 的网页。</li>
+<li><strong>目标</strong>：筛选特定语言的文本（例如英文）。</li>
+<li><strong>工具</strong>：<a href="https://fasttext.cc/docs/en/language-identification.html">fastText 语言识别模型</a>，一款开箱即用的轻量级分类器。</li>
+<li><strong>语言覆盖</strong>：支持 <strong>176 种语言</strong>。</li>
+<li><strong>训练语料</strong>：基于多语言站点构建，包括 Wikipedia、Tatoeba（翻译例句站点）和 SETimes（东南欧多语新闻站点）。</li>
+<li><strong>工程实践</strong>：<a href="https://arxiv.org/abs/2402.00159">Dolma（2024）</a> 保留满足 $p(\text{English}) \ge 0.5$ 的网页。</li>
 </ul>
-<h4>（2）OpenMathText：规则 + KenLM + fastText 级联筛选</h4>
-<p><a href="https://arxiv.org/pdf/2310.06786">OpenMathText (arXiv:2310.06786)</a> 旨在从 Common Crawl 中挖掘高质量数学文本语料：</p>
+<h4>OpenMathText</h4>
+<p><a href="https://arxiv.org/pdf/2310.06786">OpenMathText（arXiv:2310.06786）</a> 旨在从 Common Crawl 中策展大规模数学文本语料：</p>
 <ul>
-<li><strong>第一级（启发式规则）</strong>：保留包含 LaTeX 命令等明显数学特征的网页。</li>
-<li><strong>第二级（KenLM 生成式打分）</strong>：在高质量数学库 ProofPile 上训练 KenLM 语言模型，仅保留困惑度 $\text{perplexity} < 15000$ 的文档。</li>
-<li><strong>第三级（fastText 判别式打分）</strong>：训练 fastText 分类器预测文档是否属于严谨数学写作，设置分档阈值——若文本已触发数学规则，门槛设为 $0.17$；否则要求更严格的 $0.8$。</li>
-<li><strong>收益</strong>：最终产出 <strong>14.7B tokens</strong> 数学语料；在此数据上训练的 <strong>1.4B 参数模型</strong>，性能超越了使用 <strong>20 倍数据量</strong>训练的基线模型。</li>
+<li><strong>规则初筛</strong>：使用启发式规则过滤（例如检测是否包含 LaTeX 命令）。</li>
+<li><strong>KenLM 生成式过滤</strong>：在 ProofPile 上训练 KenLM 语言模型，仅保留困惑度 $\text{perplexity} < 15000$ 的文本。</li>
+<li><strong>fastText 分类器精筛</strong>：训练 fastText 分类器预测文档是否属于数学写作；若样本已命中数学规则，阈值设为 <strong>0.17</strong>，否则设为更严格的 <strong>0.8</strong>。</li>
+<li><strong>结果</strong>：最终产出 <strong>14.7B tokens</strong>；用该语料训练的 <strong>1.4B 模型</strong>，表现超越了在 <strong>20 倍数据量</strong>上训练的对比模型。</li>
 </ul>
-<h4>（3）GPT-3：线性分类器与 Pareto 随机保留</h4>
-<p><a href="https://arxiv.org/pdf/2005.14165">GPT-3 (arXiv:2005.14165, Appendix A)</a> 率先在万亿级网页清洗中引入模型过滤与随机采样：</p>
+<h4>GPT-3</h4>
+<p><a href="https://arxiv.org/pdf/2005.14165">GPT-3（arXiv:2005.14165，Appendix A）</a> 采用线性分类器配合随机采样策略清洗 Common Crawl：</p>
 <ul>
-<li><strong>正负样本构造</strong>：正样本采自 <code>{Wikipedia, WebText2, Books1, Books2}</code>；负样本采自未过滤的 CommonCrawl。</li>
-<li><strong>特征与模型</strong>：使用 <a href="https://spark.apache.org/docs/latest/ml-features#tokenizer">Apache Spark Tokenizer</a> 提取词级特征并训练线性分类器。</li>
-<li><strong>随机保留策略（Stochastic Filtering）</strong>：并不做硬截断，而是根据文档质量得分 <code>score</code> 按 Pareto 分布进行概率采样，保留少量高分尾部之外的多样化样本：</li>
+<li><strong>正样本</strong>：采自 <code>{Wikipedia, WebText2, Books1, Books2}</code>。</li>
+<li><strong>负样本</strong>：采自 Common Crawl。</li>
+<li><strong>模型训练</strong>：基于词级特征（参见 <a href="https://spark.apache.org/docs/latest/ml-features#tokenizer">Apache Spark Tokenizer</a>）训练线性分类器。</li>
+<li><strong>按得分随机保留</strong>：不采用一刀切的硬截断，而是根据得分以 Pareto 分布随机决定是否保留文档：</li>
 </ul>
-<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> numpy <span class="hljs-keyword">as</span> np
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">keep_document</span>(<span class="hljs-params">score: <span class="hljs-built_in">float</span></span>) -&gt; <span class="hljs-built_in">bool</span>:
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">keep_document</span>(<span class="hljs-params">score: <span class="hljs-built_in">float</span></span>) -&gt; <span class="hljs-built_in">bool</span>:
     <span class="hljs-keyword">return</span> np.random.pareto(<span class="hljs-number">9</span>) &gt; <span class="hljs-number">1</span> - score
 </code></pre>
-<h4>（4）LLaMA / RedPajama：维基百科外链引导</h4>
-<p><a href="https://arxiv.org/pdf/2302.13971">LLaMA (arXiv:2302.13971)</a>（及其开源复现 RedPajama）采用线性分类器筛选 Common Crawl：</p>
+<p>在 NumPy 中，<code>np.random.pareto(a)</code> 生成 Lomax 分布随机变量 $Y \ge 0$，其生存函数为 $\Pr[Y > y] = (1 + y)^{-a}$。当 <code>score</code> $\in [0, 1]$ 趋近于 $1$ 时，$1 - \text{score} \to 0$，文档保留概率 $(2 - \text{score})^{-9}$ 趋近于 $1$；而得分偏低的文档仍保有非零的尾部保留概率，从而兼顾语料多样性。</p>
+<h4>LLaMA 与 RedPajama</h4>
+<p><a href="https://arxiv.org/pdf/2302.13971">LLaMA（arXiv:2302.13971）</a>（及开源复现 RedPajama）采用如下正负例构造：</p>
 <ul>
-<li><strong>正样本</strong>：<strong>被 Wikipedia 词条引用（referenced）的外部网页</strong>。</li>
-<li><strong>负样本</strong>：CommonCrawl 随机抽样页面。</li>
-<li><strong>筛选动作</strong>：保留被分类器判定为正例的文档。</li>
+<li><strong>正样本</strong>：<strong>被 Wikipedia 引用的外部网页</strong>（pages <strong>referenced</strong> by Wikipedia）。</li>
+<li><strong>负样本</strong>：Common Crawl 随机样本。</li>
+<li><strong>筛选策略</strong>：保留被分类器判定为正例的文档。</li>
 </ul>
-<h4>（5）phi-1：强模型打标蒸馏与“教科书级”代码筛选</h4>
-<p><a href="https://arxiv.org/pdf/2306.11644">phi-1 (arXiv:2306.11644)</a> 的核心哲学是用极高质量数据（类似教科书）训练小模型（1.5B），数据由 GPT-3.5（后续升级为 GPT-4）合成数据与模型筛选数据共同组成：</p>
+<h4>phi-1</h4>
+<p><a href="https://arxiv.org/pdf/2306.11644">phi-1（arXiv:2306.11644）</a> 的核心理念是用极高质量的教科书级数据训练小规模模型（1.5B），语料由 GPT-3.5（后期升级为 GPT-4）合成数据与筛选数据共同构成：</p>
+<pre><code class="hljs language-python">R = <span class="hljs-string">&quot;Python subset of the Stack&quot;</span>   <span class="hljs-comment"># Raw data</span>
+prompt = <span class="hljs-string">&quot;determine its educational value for a student whose goal is to learn basic coding concepts&quot;</span>
+T = <span class="hljs-string">&quot;Use GPT-4 with this prompt to classify 100K subset of R to get positive examples&quot;</span>
+</code></pre>
 <ul>
-<li><strong>原始数据 $R$</strong>：The Stack 的 Python 子集。</li>
-<li><strong>种子标注 $T$</strong>：使用如下提示词让 GPT-4 评估从 $R$ 中抽取的 <strong>100K</strong> 样本：
-<blockquote>
-<p><code>&quot;determine its educational value for a student whose goal is to learn basic coding concepts&quot;</code></p>
-</blockquote>
+<li>使用预训练 CodeGen 模型的输出嵌入（output embedding），在 GPT-4 标注的 100K 样本 $T$ 上训练<strong>随机森林分类器</strong>（random forest classifier）。</li>
+<li>用该分类器对全量 $R$ 进行推理，选取被判为正例的数据。</li>
+<li>在 <a href="https://huggingface.co/datasets/openai_humaneval">HumanEval</a> 上的评测对比：
+<ul>
+<li>在原始 The Stack Python 子集上训练 1.3B 语言模型（96K 步）：性能为 <strong>12.19%</strong>；</li>
+<li>在新过滤子集上训练 1.3B 语言模型（仅 36K 步）：性能提升至 <strong>17.68%</strong>，步数大幅减少且效果显著更优。</li>
+</ul>
 </li>
-<li><strong>轻量分类器扩展</strong>：提取预训练 CodeGen 模型的输出嵌入向量，在 100K 标注集 $T$ 上训练一个随机森林（Random Forest）分类器，再对整个 $R$ 执行全量筛选。</li>
-<li><strong><a href="https://huggingface.co/datasets/openai_humaneval">HumanEval</a> 消融结果</strong>：
-<ul>
-<li>在原始 The Stack Python 子集上训练 1.3B 语言模型 <strong>96K 步</strong>：通过率 <strong>12.19%</strong>。</li>
-<li>在经过过滤的高教育价值子集上仅训练 <strong>36K 步</strong>：通过率飙升至 <strong>17.68%</strong>（训练步数缩减至 37.5% 且准确率大幅反超）。</li>
 </ul>
-</li>
-</ul>
-<h4>（6）DCLM 与 Dolma 毒性过滤</h4>
+<h4>Dolma 中的毒性过滤</h4>
+<p><a href="https://arxiv.org/abs/2402.00159">Dolma（2024）</a> 的毒性过滤流程如下：</p>
 <ul>
-<li><strong>DCLM（DataComp-LM, Lecture 13 关联）</strong>：以指令对话数据 OpenHermes-2.5 与高质量问答社区 ELI5 作为 200K 正例，以 RefinedWeb 作为 200K 负例训练 fastText 分类器，从 240T tokens 的 DCLM-pool 中筛选出 3.8T tokens 的 DCLM-baseline，超越一众启发式清洗方案。</li>
-<li><strong>Dolma 毒性过滤</strong>：基于 2018 年 <a href="https://www.kaggle.com/datasets/julian3833/jigsaw-toxic-comment-classification-challenge">Jigsaw Toxic Comments 数据集</a>（源自 Wikipedia 讨论页评论，见 <a href="https://www.kaggle.com/competitions/jigsaw-toxic-comment-classification-challenge/discussion/46064">竞赛背景说明</a>）训练分类器，识别 <code>{toxic, severe_toxic, obscene, threat, insult, identity_hate}</code> 六类有害维度。</li>
+<li><strong>训练数据集</strong>：2018 年 <a href="https://www.kaggle.com/datasets/julian3833/jigsaw-toxic-comment-classification-challenge">Jigsaw Toxic Comments 数据集</a>。</li>
+<li><strong>项目初衷</strong>：帮助人们改善线上讨论质量（参见 <a href="https://www.kaggle.com/competitions/jigsaw-toxic-comment-classification-challenge/discussion/46064">Kaggle 竞赛背景讨论</a>）。</li>
+<li><strong>标注体系</strong>：来自 Wikipedia 讨论页的评论，标注维度包含 <code>{toxic, severe_toxic, obscene, threat, insult, identity_hate}</code>。</li>
 </ul>
 <h3 id="23-过滤阈值的尺度依赖效应scale-dependent-effects">2.3 过滤阈值的尺度依赖效应（Scale-dependent Effects）</h3>
-<p>数据过滤并非越严苛越好——<strong>不存在一个放之四海而皆准的单一最优过滤阈值</strong>：</p>
+<p>数据过滤不存在单一不变的全局最优阈值：</p>
 <ul>
-<li>当模型训练预算更大、训练周期更长（需要更多 tokens）时，过度严苛的过滤会导致数据量不足或过度重复，此时应放宽阈值以换取更多（质量略低但多样化的）数据；</li>
-<li>当训练时间较短、token 预算有限时，应提高质量门槛，只保留最精华的少量高质数据。</li>
+<li><strong>训练时长更长（需要更多 token）</strong>：应放宽过滤门槛，获取更多（质量略低但体量充足的）数据；</li>
+<li><strong>训练时长更短（token 预算有限）</strong>：应提高过滤门槛，只保留少量最高质量的数据。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/data-filtering-scale.png" alt="不同训练算力/数据规模下质量过滤阈值的尺度依赖效应曲线" loading="lazy" /><figcaption>不同训练算力/数据规模下质量过滤阈值的尺度依赖效应曲线</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/data-filtering-scale.png" alt="不同训练规模与数据预算下过滤阈值的尺度依赖效应" loading="lazy" /><figcaption>不同训练规模与数据预算下过滤阈值的尺度依赖效应</figcaption></figure>
 <blockquote>
-<p><strong>本节小结</strong>：过滤是打造高性能大模型的关键工序；核心配方在于先明确定义高质量目标数据 $T$，再通过高速统计/判别模型将其泛化筛选到海量原始语料 $R$。</p>
+<p><strong>本节小结</strong>：数据过滤是构建优秀大语言模型的关键环节。其核心配方是先定义目标数据 $T$（刻画“好数据长什么样”），再通过高效算法将其泛化外推到海量原始数据 $R$。</p>
 </blockquote>
 <hr>
 <h2 id="三大规模去重deduplication">三、大规模去重（Deduplication）</h2>
-<h3 id="31-重复数据的类型危害与典型实例">3.1 重复数据的类型、危害与典型实例</h3>
-<p>网络语料中普遍存在两类重复：</p>
-<ol>
-<li><strong>精确重复（Exact Duplicates）</strong>：完全相同的文档副本，如镜像站点（<a href="https://www.gutenberg.org/MIRRORS.ALL">Project Gutenberg Mirrors</a>）、未经修改的 GitHub Fork 仓库。</li>
-<li><strong>近似重复（Near Duplicates）</strong>：主体文本一致，仅相差少数几个 token 的文档。典型来源包括：
+<h3 id="31-重复类型实例与去重收益">3.1 重复类型、实例与去重收益</h3>
+<p>语料中的重复可分为两大类：</p>
 <ul>
-<li>服务条款与开源协议文本（如全网代码库反复出现的 <a href="https://opensource.org/license/mit">MIT License</a>）；</li>
-<li>模板化、公式化生成文本（直接复制粘贴或由模板引擎批量渲染）；</li>
-<li>网页复制粘贴带来的细微空格、换行或标点排版差异。</li>
+<li><strong>精确重复</strong>（Exact duplicates）：完全相同的副本，例如镜像站点（如 <a href="https://www.gutenberg.org/MIRRORS.ALL">Project Gutenberg Mirrors</a>）和未修改的 GitHub Forks。</li>
+<li><strong>近似重复</strong>（Near duplicates）：主体一致、仅相差少数几个 token 的文本。常见情形包括：
+<ul>
+<li>服务条款与开源软件许可证（例如全网代码库中海量出现的 <a href="https://opensource.org/license/mit">MIT License</a>）；</li>
+<li>公式化写作（复制粘贴或由模板批量生成）；</li>
+<li>复制粘贴引入的轻微格式差异。</li>
 </ul>
 </li>
-</ol>
-<p><img src="https://d3i71xaburhd42.cloudfront.net/4566c0d22ebf3c31180066ab23b6c445aeec78d5/5-Table1-1.png" alt="网页语料中模板化/公式化重复文本分布统计示例"></p>
-<p>一个著名的极端案例是 C4 数据集中某段商品描述文本竟被重复收录了 <strong>61,036 次</strong>（原页面如 <a href="https://www.amazon.co.uk/suryagede-100-Graffiti-Gas-Mask/dp/B07CRHT3RG">Amazon 商品页示例</a>）：</p>
+</ul>
+<p><img src="https://d3i71xaburhd42.cloudfront.net/4566c0d22ebf3c31180066ab23b6c445aeec78d5/5-Table1-1.png" alt="语料中模板化与公式化重复文本示例统计"></p>
+<p>一个典型案例是，下面这段商品描述在 C4 数据集中足足重复了 <strong>61,036 次</strong>（参见 <a href="https://www.amazon.co.uk/suryagede-100-Graffiti-Gas-Mask/dp/B07CRHT3RG">Amazon 示例页面</a>）：</p>
 <blockquote>
-<p><em>“by combining fantastic ideas, interesting arrangements, and follow the current trends in the field of that make you more inspired and give artistic touches. We’d be honored if you can apply some or all of these design in your wedding. believe me, brilliant ideas would be perfect if it can be applied in real and make the people around you amazed!”</em></p>
+<p>“by combining fantastic ideas, interesting arrangements, and follow the current trends in the field of that make you more inspired and give artistic touches. We’d be honored if you can apply some or all of these design in your wedding.  believe me, brilliant ideas would be perfect if it can be applied in real and make the people around you amazed!”</p>
 </blockquote>
-<p><a href="https://arxiv.org/pdf/2107.06499">Lee et al. (2021, arXiv:2107.06499)</a> 系统证明了去重对大语言模型的双重收益：</p>
+<p>论文 <a href="https://arxiv.org/pdf/2107.06499"><em>Deduplicating Training Data Makes Language Models Better</em>（Lee et al., 2021, arXiv:2107.06499）</a> 证明了去重的两项核心收益：</p>
 <ul>
-<li><strong>提升训练效率</strong>：剔除大量冗余 token，以更少训练步数达到同等甚至更好的困惑度；</li>
-<li><strong>抑制死记硬背（Avoid Memorization）</strong>：显著降低模型逐字复述训练文本的概率，从而缓解版权纠纷与个人隐私泄露风险。</li>
+<li><strong>提升训练效率</strong>：剔除冗余内容后总 token 数减少，训练更高效；</li>
+<li><strong>避免死记硬背</strong>（Avoid memorization）：降低模型逐字复现训练语料的风险，有助于缓解版权与隐私隐患。</li>
 </ul>
-<h3 id="32-去重算法的设计空间与线性可扩展要求">3.2 去重算法的设计空间与线性可扩展要求</h3>
-<p>设计去重流水线需回答三个正交问题：</p>
+<h3 id="32-设计空间与算法挑战">3.2 设计空间与算法挑战</h3>
+<p>构建去重系统需要明确三个设计维度：</p>
 <ol>
-<li><strong>粒度定义（Item）</strong>：去重对象是句子、段落还是整篇文档？</li>
-<li><strong>匹配准则（Match）</strong>：采用字节级精确匹配、存在公共子片段（subitem），还是公共子片段占比达到阈值？</li>
-<li><strong>处置动作（Action）</strong>：发现重复簇后是全部删除，还是保留唯一一份（remove all but one）？</li>
+<li><strong>对象粒度</strong>（Item）：以句子、段落还是整篇文档为单位？</li>
+<li><strong>匹配方式</strong>（Match）：采用精确匹配、判断是否存在公共子项，还是按公共子项占比判定？</li>
+<li><strong>处置动作</strong>（Action）：全部删除，还是仅保留一份（remove all but one）？</li>
 </ol>
-<p><strong>核心算法挑战</strong>：去重在本质上是“将集合中的每个元素与其他所有元素进行比较”，朴素两两比对复杂度高达 $O(N^2)$。在百亿文档规模下，必须依赖哈希技术将其降至<strong>近似线性时间 $O(N)$</strong>。</p>
-<h3 id="33-哈希函数与精确去重exact-deduplication">3.3 哈希函数与精确去重（Exact Deduplication）</h3>
-<p>哈希函数 $h$ 将变长对象映射为紧凑定长的哈希值（整数或字节串），不可避免地存在理论碰撞可能（即 $x \neq y$ 但 $h(x) = h(y)$）。工程中需要在计算效率与抗碰撞性之间权衡（参见 <a href="https://softwareengineering.stackexchange.com/questions/49550/which-hashing-algorithm-is-best-for-uniqueness-and-speed">Hashing Speed vs Uniqueness 讨论</a>）：</p>
+<p><strong>核心挑战</strong>：去重在本质上是将每个对象与所有其他对象进行比较（朴素比对复杂度为 $O(N^2)$）。为了扩展到互联网级语料，必须使用<strong>线性时间复杂度</strong>的算法。</p>
+<h3 id="33-哈希函数hash-functions">3.3 哈希函数（Hash Functions）</h3>
 <ul>
-<li><strong>密码学哈希（如 SHA-256）</strong>：具备极强的抗恶意碰撞能力，但计算吞吐较低（用于区块链等安全场景）；</li>
-<li><strong>非密码学哈希（如 DJB2、MurmurHash、CityHash）</strong>：不抗恶意构造碰撞，但极快，广泛用于哈希表与大规模数据索引。</li>
+<li>哈希函数 $h$ 将任意对象映射为一个紧凑的哈希值（整数或字符串），其存储体积远小于原对象。</li>
+<li><strong>哈希碰撞</strong>（Hash collision）：指不同的输入 $x \neq y$ 映射到相同哈希值 $h(x) = h(y)$。</li>
 </ul>
-<p>本讲采用 <code>mmh3</code>（MurmurHash3）：</p>
-<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> mmh3
-
-h = mmh3.<span class="hljs-built_in">hash</span>(<span class="hljs-string">&quot;hello&quot;</span>)  <span class="hljs-comment"># 运行输出: 613153351</span>
+<p>工程实践中需要在计算效率与抗碰撞能力之间权衡（参见 <a href="https://softwareengineering.stackexchange.com/questions/49550/which-hashing-algorithm-is-best-for-uniqueness-and-speed">Hashing Algorithm Speed vs. Uniqueness 讨论</a>）：</p>
+<ul>
+<li><strong>密码学哈希函数</strong>（如 SHA-256）：强抗碰撞，但计算较慢（常用于比特币等安全场景）。</li>
+<li><strong>非密码学哈希函数</strong>（如 DJB2、MurmurHash、CityHash）：不具备抗恶意碰撞安全性，但速度极快，广泛用于哈希表与大规模数据处理。</li>
+</ul>
+<p>本讲示例统一使用 <code>mmh3</code>（MurmurHash3）：</p>
+<pre><code class="hljs language-python">h = mmh3.<span class="hljs-built_in">hash</span>(<span class="hljs-string">&quot;hello&quot;</span>)  <span class="hljs-comment"># @inspect h</span>
 </code></pre>
-<h4>MapReduce 风格的精确去重示例</h4>
+<h3 id="34-精确去重exact-deduplication">3.4 精确去重（Exact Deduplication）</h3>
+<h4>简单示例</h4>
 <ul>
-<li><strong>Item</strong>：字符串；<strong>Match</strong>：精确相等；<strong>Action</strong>：每组仅保留一个。</li>
+<li><strong>Item</strong>：字符串；</li>
+<li><strong>Match</strong>：精确匹配；</li>
+<li><strong>Action</strong>：每组重复仅保留一个。</li>
 </ul>
-<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> itertools
-<span class="hljs-keyword">import</span> mmh3
+<pre><code class="hljs language-python"><span class="hljs-comment"># Original items</span>
+items = [<span class="hljs-string">&quot;Hello!&quot;</span>, <span class="hljs-string">&quot;hello&quot;</span>, <span class="hljs-string">&quot;hello there&quot;</span>, <span class="hljs-string">&quot;hello&quot;</span>, <span class="hljs-string">&quot;hi&quot;</span>, <span class="hljs-string">&quot;bye&quot;</span>]  <span class="hljs-comment"># @inspect items</span>
 
-<span class="hljs-comment"># 原始文档集合</span>
-items = [<span class="hljs-string">&quot;Hello!&quot;</span>, <span class="hljs-string">&quot;hello&quot;</span>, <span class="hljs-string">&quot;hello there&quot;</span>, <span class="hljs-string">&quot;hello&quot;</span>, <span class="hljs-string">&quot;hi&quot;</span>, <span class="hljs-string">&quot;bye&quot;</span>]
-
-<span class="hljs-comment"># 按哈希值分组（MapReduce Shuffle 范式，天然支持分布式并行）</span>
+<span class="hljs-comment"># Compute hash -&gt; list of items with that hash</span>
 hash_items = itertools.groupby(<span class="hljs-built_in">sorted</span>(items, key=mmh3.<span class="hljs-built_in">hash</span>), key=mmh3.<span class="hljs-built_in">hash</span>)
 
-<span class="hljs-comment"># 每组仅保留第一个元素</span>
-deduped_items = [<span class="hljs-built_in">next</span>(group) <span class="hljs-keyword">for</span> h, group <span class="hljs-keyword">in</span> hash_items]
-<span class="hljs-comment"># 运行输出: [&#x27;hi&#x27;, &#x27;bye&#x27;, &#x27;hello&#x27;, &#x27;hello there&#x27;, &#x27;Hello!&#x27;]</span>
+<span class="hljs-comment"># Keep one item from each group</span>
+deduped_items = [<span class="hljs-built_in">next</span>(group) <span class="hljs-keyword">for</span> h, group <span class="hljs-keyword">in</span> hash_items]  <span class="hljs-comment"># @inspect deduped_items</span>
 </code></pre>
+<p>上述代码将重复出现的 <code>&quot;hello&quot;</code> 合并为一份，保留其余 5 个互不相同的字符串：</p>
 <ul>
-<li><strong>优点</strong>：逻辑简单、语义清晰、精确率极高；且完全符合 MapReduce 范式，易于在 Spark/Ray 上横向扩展。</li>
-<li><strong>缺点</strong>：只要多一个标点或换行符（如 <code>&quot;Hello!&quot;</code> vs <code>&quot;hello&quot;</code>），精确哈希就完全失效，无法捕捉近似重复。</li>
-<li><strong>C4 的 3-sentence span 去重警示</strong>：<a href="https://arxiv.org/pdf/1910.10683v4">C4 (arXiv:1910.10683v4)</a> 以“连续 3 个句子”为 Item 做精确去重并保留一份。需注意其副作用——当文档正中间的 3 句话因重复被抽走后，剩余文档的上下文连贯性（coherence）可能遭到破坏。</li>
+<li><strong>优点</strong>：实现简单、语义清晰、精确率高；</li>
+<li><strong>缺点</strong>：无法处理近似重复（如 <code>&quot;Hello!&quot;</code> 与 <code>&quot;hello&quot;</code> 无法匹配）；</li>
+<li><strong>可扩展性</strong>：该实现遵循 MapReduce 风格（先映射哈希键、按哈希键排序分组，再每组归约取首项），非常容易并行化并扩展至分布式集群。</li>
 </ul>
-<h4>工程补充：布隆过滤器（Bloom Filter）精确去重</h4>
-<p>在 <a href="https://arxiv.org/abs/2402.00159">Dolma (2024)</a> 等大规模流式去重管线中，若将全量哈希集合存入内存哈希表会消耗数 TB 内存；工程上常采用<strong>布隆过滤器（Bloom Filter）</strong>——一个长度为 $m$ 比特的位数组配以 $k$ 个独立哈希函数，仅以 $O(1)$ 查询耗时和极低内存占用判断元素“绝对不在集合中”或“可能已存在”。其理论假阳性率（误判未见文档为重复并误删的概率）近似为：</p>
-<p>\[
-p \approx \left(1 - e^{-kn/m}\right)^k
-\]</p>
-<p>其中 $n$ 为已插入文档总数。下面给出一个可直接运行的流式布隆过滤器实现：</p>
-<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> math
-<span class="hljs-keyword">import</span> mmh3
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">compute_bloom_filter</span>(<span class="hljs-params">items: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">str</span>], m_bits: <span class="hljs-built_in">int</span>, k_hashes: <span class="hljs-built_in">int</span></span>):
-    bit_array = <span class="hljs-built_in">bytearray</span>((m_bits + <span class="hljs-number">7</span>) // <span class="hljs-number">8</span>)
-    deduped = []
-
-    <span class="hljs-keyword">for</span> item <span class="hljs-keyword">in</span> items:
-        positions = [mmh3.<span class="hljs-built_in">hash</span>(item, seed) % m_bits <span class="hljs-keyword">for</span> seed <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(k_hashes)]
-        already_seen = <span class="hljs-built_in">all</span>((bit_array[pos // <span class="hljs-number">8</span>] &gt;&gt; (pos % <span class="hljs-number">8</span>)) &amp; <span class="hljs-number">1</span> <span class="hljs-keyword">for</span> pos <span class="hljs-keyword">in</span> positions)
-        <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> already_seen:
-            deduped.append(item)
-            <span class="hljs-keyword">for</span> pos <span class="hljs-keyword">in</span> positions:
-                bit_array[pos // <span class="hljs-number">8</span>] |= <span class="hljs-number">1</span> &lt;&lt; (pos % <span class="hljs-number">8</span>)
-
-    n = <span class="hljs-built_in">len</span>(deduped)
-    est_fp_rate = (<span class="hljs-number">1</span> - math.exp(-k_hashes * n / m_bits)) ** k_hashes
-    <span class="hljs-keyword">return</span> deduped, est_fp_rate
-</code></pre>
-<h3 id="34-jaccard-相似度与-minhash-近似集合匹配">3.4 Jaccard 相似度与 MinHash 近似集合匹配</h3>
-<p>为了在线性时间内识别“近似重复”，首先需要定义集合相似度。设文档已切分为 $n$-gram（Shingles）集合 $A$ 与 $B$，<strong>Jaccard 相似度</strong>定义为交并比：</p>
+<h4>C4 的三句片段精确去重</h4>
+<p><a href="https://arxiv.org/pdf/1910.10683v4">C4（arXiv:1910.10683v4）</a> 采用了更细粒度的精确去重策略：</p>
+<ol>
+<li><strong>Item</strong>：连续 3 个句子构成的片段（3-sentence spans）；</li>
+<li><strong>Match</strong>：精确匹配；</li>
+<li><strong>Action</strong>：仅保留一份，删除其余出现位置。</li>
+</ol>
+<p><strong>警示</strong>：当一篇文档中间的某段 3 句片段被挖除后，剩余上下文的连贯性（coherence）可能会被破坏。</p>
+<h3 id="35-jaccard-相似度与-minhash">3.5 Jaccard 相似度与 MinHash</h3>
+<p>为了解决近似重复问题，我们需要先定义集合相似度，再通过哈希实现线性时间近似匹配。</p>
+<h4>Jaccard 相似度（Jaccard Similarity）</h4>
+<p>对于两个集合 $A$ 与 $B$（例如文档切分出的 $n$-gram 集合），Jaccard 相似度定义为交集大小与并集大小之比：</p>
 <p>\[
 \text{Jaccard}(A, B) = \frac{|A \cap B|}{|A \cup B|}
 \]</p>
@@ -289,105 +301,88 @@ p \approx \left(1 - e^{-kn/m}\right)^k
 B = {<span class="hljs-string">&quot;1&quot;</span>, <span class="hljs-string">&quot;2&quot;</span>, <span class="hljs-string">&quot;3&quot;</span>, <span class="hljs-string">&quot;5&quot;</span>}
 
 <span class="hljs-keyword">def</span> <span class="hljs-title function_">compute_jaccard</span>(<span class="hljs-params">A, B</span>):
-    intersection = <span class="hljs-built_in">len</span>(A &amp; B)  <span class="hljs-comment"># 3</span>
-    union = <span class="hljs-built_in">len</span>(A | B)         <span class="hljs-comment"># 5</span>
+    intersection = <span class="hljs-built_in">len</span>(A &amp; B)  <span class="hljs-comment"># @inspect intersection</span>
+    union = <span class="hljs-built_in">len</span>(A | B)  <span class="hljs-comment"># @inspect union</span>
     <span class="hljs-keyword">return</span> intersection / union
-
-jaccard = compute_jaccard(A, B)  <span class="hljs-comment"># 运行输出: 0.6</span>
+jaccard = compute_jaccard(A, B)  <span class="hljs-comment"># @inspect jaccard</span>
 </code></pre>
-<p>若两篇文档的 $\text{Jaccard}(A, B) \ge \tau$，则判定为<strong>近似重复（near duplicates）</strong>。</p>
-<h4>MinHash 核心定理</h4>
-<p>普通哈希旨在让不同文档尽量不碰撞；而 <strong>MinHash</strong> 则反向设计一个随机哈希函数 $h$，使得两文档哈希签名相等的概率<strong>恰好等于</strong>它们的 Jaccard 相似度：</p>
+<p>对于上例，$|A \cap B| = 3$，$|A \cup B| = 5$，因此 <code>jaccard = 0.6</code>。</p>
+<p><strong>定义</strong>：若两篇文档的 Jaccard 相似度满足 $\text{Jaccard}(A, B) \ge \text{threshold}$，则称它们为<strong>近似重复</strong>（near duplicates）。算法挑战在于如何在<strong>线性时间</strong>内找出这些近似重复对。</p>
+<h4>MinHash</h4>
+<p><strong>MinHash</strong> 定义了一种随机哈希函数 $h$，使得两集合哈希碰撞的概率<strong>精确等于</strong>它们的 Jaccard 相似度：</p>
 <p>\[
 \Pr[h(A) = h(B)] = \text{Jaccard}(A, B)
 \]</p>
-<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> mmh3
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">minhash</span>(<span class="hljs-params">S: <span class="hljs-built_in">set</span>[<span class="hljs-built_in">str</span>], seed: <span class="hljs-built_in">int</span></span>):
+<p>通常哈希函数希望不同对象尽量不发生碰撞；而在这里，我们刻意让碰撞概率依赖于对象间的相似度：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">minhash</span>(<span class="hljs-params">S: <span class="hljs-built_in">set</span>[<span class="hljs-built_in">str</span>], seed: <span class="hljs-built_in">int</span></span>):
     <span class="hljs-keyword">return</span> <span class="hljs-built_in">min</span>(mmh3.<span class="hljs-built_in">hash</span>(x, seed) <span class="hljs-keyword">for</span> x <span class="hljs-keyword">in</span> S)
 </code></pre>
-<p>从特征矩阵（Characteristic Matrix）视角极易理解这一性质：</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">元素 (Item)</th>
-<th style="text-align:center">集合 $A$</th>
-<th style="text-align:center">集合 $B$</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><code>1</code></td>
-<td style="text-align:center">1</td>
-<td style="text-align:center">1</td>
-</tr>
-<tr>
-<td style="text-align:left"><code>2</code></td>
-<td style="text-align:center">1</td>
-<td style="text-align:center">1</td>
-</tr>
-<tr>
-<td style="text-align:left"><code>3</code></td>
-<td style="text-align:center">1</td>
-<td style="text-align:center">1</td>
-</tr>
-<tr>
-<td style="text-align:left"><code>4</code></td>
-<td style="text-align:center">1</td>
-<td style="text-align:center">0</td>
-</tr>
-<tr>
-<td style="text-align:left"><code>5</code></td>
-<td style="text-align:center">0</td>
-<td style="text-align:center">1</td>
-</tr>
-</tbody>
-</table></div>
-<p>随机哈希函数等价于对全集 <code>{1, 2, 3, 4, 5}</code> 施加一次均匀随机置换。观察集合 $A$ 和 $B$ 在该置换下各自排在最前面（哈希值最小）的元素：全集中的每个元素成为排头兵的概率完全相等：</p>
+<p>借助特征矩阵（Characteristic Matrix）可以直观证明该性质：</p>
+<pre><code class="hljs language-text">item | A | B
+1    | 1 | 1
+2    | 1 | 1
+3    | 1 | 1
+4    | 1 | 0
+5    | 0 | 1
+</code></pre>
+<p>随机哈希函数等价于在全集元素 <code>{1, 2, 3, 4, 5}</code> 上诱导一个均匀随机排列。我们观察在该排列中集合 $A$ 排在最前面（哈希值最小）的元素和集合 $B$ 排在最前面的元素。全集中的每个元素成为首位（最小值）的概率均等：</p>
 <ul>
-<li>若排在最前面的是共有元素 <code>1, 2, 3</code> 之一，则 $A$ 与 $B$ 的最小元素相同，发生碰撞；</li>
-<li>若排在最前面的是独有元素 <code>4</code> 或 <code>5</code>，则 $A$ 与 $B$ 的最小元素必然不同。</li>
+<li>若排在首位的是 <code>1</code>、<code>2</code> 或 <code>3</code>（位于 $A \cap B$ 中），则 $A$ 的首位元素等于 $B$ 的首位元素，即 $h(A) = h(B)$；</li>
+<li>若排在首位的是 <code>4</code> 或 <code>5</code>（仅属于其中一个集合），则 $A$ 的首位元素不等于 $B$ 的首位元素，即 $h(A) \neq h(B)$。</li>
 </ul>
-<p>因此碰撞概率精确等于 $|A \cap B| / |A \cup B|$。使用 $n=100$ 个独立随机种子验证上述代码：</p>
-<pre><code class="hljs language-python">n = <span class="hljs-number">100</span>  <span class="hljs-comment"># 生成 100 个独立随机哈希函数</span>
-matches = [minhash(A, seed) == minhash(B, seed) <span class="hljs-keyword">for</span> seed <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(n)]
-estimated_jaccard = <span class="hljs-built_in">len</span>([m <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> matches <span class="hljs-keyword">if</span> m]) / <span class="hljs-built_in">len</span>(matches)  <span class="hljs-comment"># 运行输出: 0.6</span>
+<p>因此碰撞概率恰好为 $3 / 5 = \text{Jaccard}(A, B)$。用 $n = 100$ 个随机种子实测验证：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># Verify MinHash approximates Jaccard as advertised</span>
+n = <span class="hljs-number">100</span>  <span class="hljs-comment"># Generate this many random hash functions</span>
+matches = [minhash(A, seed) == minhash(B, seed) <span class="hljs-keyword">for</span> seed <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(n)]  <span class="hljs-comment"># @stepover</span>
+estimated_jaccard = <span class="hljs-built_in">len</span>([m <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> matches <span class="hljs-keyword">if</span> m]) / <span class="hljs-built_in">len</span>(matches)  <span class="hljs-comment"># @inspect estimated_jaccard</span>
 <span class="hljs-keyword">assert</span> <span class="hljs-built_in">abs</span>(estimated_jaccard - jaccard) &lt; <span class="hljs-number">0.01</span>
 </code></pre>
-<h3 id="35-局部敏感哈希locality-sensitive-hashing-lsh">3.5 局部敏感哈希（Locality Sensitive Hashing, LSH）</h3>
-<p>单次 MinHash 仅能保证 $\Pr[A, B \text{ 碰撞}] = \text{Jaccard}(A, B)$，随机性太强（例如相似度 0.8 仍有 20% 漏检，相似度 0.2 仍有 20% 误碰），无法直接实现“相似度大于阈值才碰撞”的陡峭过滤效果。解决方案是采用 <strong>LSH 分段（Banding）技术</strong>（参考 <a href="http://infolab.stanford.edu/~ullman/mmds/ch3n.pdf">MMDS 第 3 章</a>）。</p>
-<p>将 $n = b \cdot r$ 个 MinHash 签名切分为 <strong>$b$ 个波段（bands）</strong>，每个波段包含 <strong>$r$ 个哈希函数</strong>（以 $n=12, b=3, r=4$ 为例）：</p>
+<p>至此我们能够通过哈希估计相似度，但单个 MinHash 函数的一次碰撞并不足以判定 $\text{Jaccard}(A, B) > \text{threshold}$。</p>
+<h3 id="36-局部敏感哈希locality-sensitive-hashing-lsh">3.6 局部敏感哈希（Locality Sensitive Hashing, LSH）</h3>
+<p>参考教材 <a href="http://infolab.stanford.edu/~ullman/mmds/ch3n.pdf">Mining of Massive Datasets（MMDS）第 3 章</a>。若仅使用单个 MinHash 函数，碰撞概率满足 $\Pr[A \text{ 与 } B \text{ 碰撞}] = \text{Jaccard}(A, B)$。虽然平均而言越相似的文档越容易碰撞，但随机方差太大。我们的目标是实现陡峭的阈值判定：当 $\text{Jaccard}(A, B) > \text{threshold}$ 时几乎必然碰撞，低于阈值时几乎不碰撞。为此必须把概率曲线<strong>锐化</strong>（sharpen）。</p>
+<p><strong>解决方案</strong>：使用 $n$ 个独立的 MinHash 函数，将其划分为 <strong>$b$ 个波段</strong>（bands），每个波段包含 <strong>$r$ 个哈希函数</strong>（满足 $n = b \cdot r$）：</p>
+<pre><code class="hljs language-python">n = <span class="hljs-number">12</span>      <span class="hljs-comment"># Number of hash functions</span>
+b = <span class="hljs-number">3</span>       <span class="hljs-comment"># Number of bands</span>
+r = <span class="hljs-number">4</span>       <span class="hljs-comment"># Number of hash functions per band</span>
+</code></pre>
 <pre><code class="hljs language-text">h1 h2 h3 h4  |  h5 h6 h7 h8  |  h9 h10 h11 h12
 </code></pre>
-<p><strong>碰撞判定规则（AND-OR 结构）</strong>：只要存在<strong>至少一个波段（OR）</strong>，使得该波段内的<strong>全部 $r$ 个哈希值（AND）</strong> 在文档 $A$ 与 $B$ 上完全相等，即判定 $A$ 和 $B$ 碰撞为候选重复对。</p>
-<p>给定真实相似度 $s = \text{Jaccard}(A, B)$，碰撞概率推导如下：</p>
+<p><strong>碰撞判定规则</strong>：只要存在<strong>某一个波段</strong>（OR），其内部<strong>全部 $r$ 个哈希函数</strong>（AND）在 $A$ 和 $B$ 上返回完全相同的值，就判定 $A$ 与 $B$ 发生碰撞。正是这种波段间的 <strong>AND-OR 结构</strong> 锐化了阈值曲线。</p>
+<p>给定相似度 $s = \text{Jaccard}(A, B)$：</p>
 <ul>
-<li>某个固定波段内 $r$ 个哈希全部匹配的概率：$p_{\text{match}} = s^r$；</li>
-<li>该波段不匹配的概率：$1 - s^r$；</li>
-<li>全部 $b$ 个波段均不匹配的概率：$(1 - s^r)^b$；</li>
-<li>至少有一个波段匹配的碰撞概率：</li>
+<li>某个固定波段内全部 $r$ 个哈希均匹配的概率为 $s^r$；</li>
+<li>全部 $b$ 个波段至少有一个匹配（即 $A$ 与 $B$ 碰撞）的概率为：</li>
 </ul>
 <p>\[
-\Pr[A, B \text{ 碰撞}] = 1 - \left(1 - s^r\right)^b
+\Pr[A \text{ 与 } B \text{ 碰撞}] = 1 - \left(1 - s^r\right)^b
 \]</p>
-<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">get_prob_collision</span>(<span class="hljs-params">sim, b, r</span>):
-    prob_match = sim ** r                        <span class="hljs-comment"># 单个波段全部匹配的概率</span>
-    prob_collision = <span class="hljs-number">1</span> - (<span class="hljs-number">1</span> - prob_match) ** b   <span class="hljs-comment"># 至少一个波段匹配的碰撞概率</span>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">get_prob_collision</span>(<span class="hljs-params">sim, b, r</span>):  <span class="hljs-comment"># @inspect sim @inspect b @inspect r</span>
+    prob_match = sim ** r                        <span class="hljs-comment"># Probability that a fixed band matches  @inspect prob_match</span>
+    prob_collision = <span class="hljs-number">1</span> - (<span class="hljs-number">1</span> - prob_match) ** b   <span class="hljs-comment"># Probability that some band matches  @inspect prob_collision</span>
     <span class="hljs-keyword">return</span> prob_collision
 
-<span class="hljs-comment"># 示例：sim=0.8, b=5, r=10</span>
-prob_collision = get_prob_collision(sim=<span class="hljs-number">0.8</span>, b=<span class="hljs-number">5</span>, r=<span class="hljs-number">10</span>)  <span class="hljs-comment"># 运行输出: 0.43330782041120397</span>
+prob_collision = get_prob_collision(sim=<span class="hljs-number">0.8</span>, b=<span class="hljs-number">5</span>, r=<span class="hljs-number">10</span>)  <span class="hljs-comment"># @inspect prob_collision</span>
 </code></pre>
-<p><img src="https://cdn.sanity.io/images/vr8gru94/production/b470799575b8e77911bacb8500977afef06d6c85-1280x720.png" alt="LSH 分段参数 b 与 r 构造的 S 形碰撞概率曲线示意图"></p>
-<h4>超参数 $(b, r)$ 对 S 曲线的调控规律</h4>
-<p>在讲义实测对比 <code>sims = [0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 0.98]</code> 中，不同 $(b, r)$ 配置下的碰撞概率如下表所示：</p>
+<p>当 <code>sim=0.8, b=5, r=10</code> 时，<code>prob_collision</code> 约为 <code>0.4333</code>。</p>
+<p><img src="https://cdn.sanity.io/images/vr8gru94/production/b470799575b8e77911bacb8500977afef06d6c85-1280x720.png" alt="LSH 分段机制构造的 S 形碰撞概率曲线示意图"></p>
+<p>下面考察参数 $b$ 与 $r$ 对 S 形曲线的影响：</p>
+<pre><code class="hljs language-python">sims = [<span class="hljs-number">0.7</span>, <span class="hljs-number">0.75</span>, <span class="hljs-number">0.8</span>, <span class="hljs-number">0.85</span>, <span class="hljs-number">0.9</span>, <span class="hljs-number">0.95</span>, <span class="hljs-number">0.98</span>]
+probs = {sim: get_prob_collision(sim=sim, b=<span class="hljs-number">10</span>, r=<span class="hljs-number">10</span>) <span class="hljs-keyword">for</span> sim <span class="hljs-keyword">in</span> sims}  <span class="hljs-comment"># @inspect probs @stepover</span>
+
+<span class="hljs-comment"># Increasing r sharpens the threshold and moves the curve to the right (harder to match)</span>
+probs = {sim: get_prob_collision(sim=sim, b=<span class="hljs-number">10</span>, r=<span class="hljs-number">20</span>) <span class="hljs-keyword">for</span> sim <span class="hljs-keyword">in</span> sims}  <span class="hljs-comment"># @inspect probs @stepover</span>
+
+<span class="hljs-comment"># Increasing b moves the curve to the left (easier to match)</span>
+probs = {sim: get_prob_collision(sim=sim, b=<span class="hljs-number">20</span>, r=<span class="hljs-number">20</span>) <span class="hljs-keyword">for</span> sim <span class="hljs-keyword">in</span> sims}  <span class="hljs-comment"># @inspect probs @stepover</span>
+</code></pre>
+<p>三组配置的碰撞概率数值对照如下：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:center">Jaccard 相似度 <code>sim</code></th>
-<th style="text-align:center">$b=10, r=10$</th>
-<th style="text-align:center">$b=10, r=20$（增大 $r$：变陡且右移）</th>
-<th style="text-align:center">$b=20, r=20$（增大 $b$：左移提高召回）</th>
+<th style="text-align:center">$b = 10, r = 10$</th>
+<th style="text-align:center">$b = 10, r = 20$（增大 $r$：更陡且右移）</th>
+<th style="text-align:center">$b = 20, r = 20$（增大 $b$：左移更易匹配）</th>
 </tr>
 </thead>
 <tbody>
@@ -436,160 +431,195 @@ prob_collision = get_prob_collision(sim=<span class="hljs-number">0.8</span>, b=
 </tbody>
 </table></div>
 <ul>
-<li><strong>增大 $r$（每段哈希数）</strong>：要求段内同时命中更多哈希，匹配变难，S 曲线更陡峭且<strong>向右移动</strong>；</li>
-<li><strong>增大 $b$（波段数）</strong>：提供更多次碰撞机会，匹配变易，S 曲线<strong>向左移动</strong>。</li>
+<li><strong>增大 $r$</strong>：锐化阈值并使曲线向<strong>右移</strong>（匹配条件更严苛）；</li>
+<li><strong>增大 $b$</strong>：使曲线向<strong>左移</strong>（碰撞机会增多，更容易匹配）。</li>
 </ul>
-<p><img src="https://cdn.sanity.io/images/vr8gru94/production/aace49fa240778e8ecf6e85ad08a2de7f5385566-1280x720.png" alt="调整波段数 b 与每段长度 r 时 LSH S 曲线的左右平移与陡度变化"></p>
-<p>以 <a href="https://arxiv.org/pdf/2107.06499">Lee et al. (2021, arXiv:2107.06499)</a> 的真实配置为例：$n = 9000, b = 20, r = 450$。相变陡降点（threshold）出现在：</p>
+<p><img src="https://cdn.sanity.io/images/vr8gru94/production/aace49fa240778e8ecf6e85ad08a2de7f5385566-1280x720.png" alt="调整波段数 b 与段内哈希数 r 对 LSH 碰撞概率曲线形态与阈值位置的影响"></p>
+<p>以 <a href="https://arxiv.org/pdf/2107.06499">Lee et al.（2021, arXiv:2107.06499）</a> 中的实际配置为例：$n = 9000, b = 20, r = 450$。概率发生相变陡降的阈值（threshold）位于：</p>
+<p>\[
+s^* = \left(\frac{1}{b}\right)^{1/r}
+\]</p>
 <pre><code class="hljs language-python">b = <span class="hljs-number">20</span>
 r = <span class="hljs-number">450</span>
-threshold = (<span class="hljs-number">1</span> / b) ** (<span class="hljs-number">1</span> / r)       <span class="hljs-comment"># 运行输出: 0.9933649271209614</span>
-prob_match = <span class="hljs-number">1</span> / b                    <span class="hljs-comment"># 运行输出: 0.05</span>
-prob_collision = <span class="hljs-number">1</span> - (<span class="hljs-number">1</span> - <span class="hljs-number">1</span> / b) ** b <span class="hljs-comment"># 运行输出: 0.6415140775914581 (约等于 1 - 1/e)</span>
+threshold = (<span class="hljs-number">1</span> / b) ** (<span class="hljs-number">1</span> / r)  <span class="hljs-comment"># @inspect threshold</span>
+
+prob_match = (<span class="hljs-number">1</span> / b)  <span class="hljs-comment"># @inspect prob_match</span>
+prob_collision = <span class="hljs-number">1</span> - (<span class="hljs-number">1</span> - <span class="hljs-number">1</span> / b) ** b  <span class="hljs-comment">#  @inspect prob_collision</span>
 </code></pre>
-<p>在阈值 $s^* = (1/b)^{1/r} \approx 0.9934$ 处，单个波段命中概率为 $1/b = 0.05$，总碰撞概率稳定收敛到常数 $1 - (1 - 1/b)^b \approx 1 - 1/e \approx 0.632$（当 $b=20$ 时为 $0.6415$）。</p>
+<p>在该阈值 $s^* \approx 0.9934$ 处：</p>
+<ul>
+<li>单个固定波段匹配的概率为 <code>prob_match = 1 / b = 0.05</code>；</li>
+<li>$A$ 与 $B$ 发生碰撞的总概率收敛为一个常数 $1 - (1 - 1/b)^b \approx 1 - 1/e \approx 0.6321$（当 $b = 20$ 时，<code>prob_collision</code> 精确值为 <code>0.6415</code>）。</li>
+</ul>
 <hr>
 <h2 id="四多源数据配比data-mixing">四、多源数据配比（Data Mixing）</h2>
-<p>现代大语言模型并非只训练在单一语料上，而是从网页、百科、代码、论文、书籍等多个数据源按一定权重混合采样。</p>
-<figure class="book-figure"><img src="../assets/images/marin-token-viewer.png" alt="Marin 社区 Token 分布可视化工具（Token Count Viewer）展示多数据源构成" loading="lazy" /><figcaption>Marin 社区 Token 分布可视化工具（Token Count Viewer）展示多数据源构成</figcaption></figure>
-<p><img src="https://stanford-cs324.github.io/winter2022/lectures/images/the-pile.png" alt="The Pile 22 个子集的多样化数据构成与权重配比"></p>
-<h3 id="41-基线配比方法与有限数据源的-epoching-陷阱">4.1 基线配比方法与有限数据源的 Epoching 陷阱</h3>
-<p>设数据源集合为 <code>{&quot;Wikipedia&quot;, &quot;CC&quot;, &quot;GitHub&quot;}</code>，一个候选配比分布例如 <code>p = {&quot;Wikipedia&quot;: 0.3, &quot;CC&quot;: 0.5, &quot;GitHub&quot;: 0.2}</code>。常见基线方案包括：</p>
-<ul>
-<li><strong>直觉法（Vibes）</strong>：依据人工经验手动设定 $p(s)$（工业界相当常见）；</li>
-<li><strong>均匀采样（Uniform）</strong>：$p(s) \propto 1$；</li>
-<li><strong>按规模成比例采样（Proportional）</strong>：$p(s) \propto \text{num\_tokens}(s)$。</li>
-</ul>
-<p>直觉上应当<strong>上调高质量数据源的权重</strong>，但必须面对两个约束：</p>
-<ol>
-<li><strong>保持多样性</strong>：文学、代码、学术论文等不同模态/领域之间不可相互替代，缺一不可；</li>
-<li><strong>数据源体积有限导致的过拟合（Epoching）</strong>：如果给一个体量很小的高质量数据源分配过高的采样权重，在万亿级 token 训练过程中模型会对该数据源反复遍历多轮（epoching），从而引发严重过拟合。</li>
-</ol>
-<p>讲义给出一个极其关键的数量级核算示例：</p>
+<p>大语言模型通常在多个异构数据源上联合训练。以下是 Marin 社区的 <a href="https://huggingface.co/spaces/marin-community/token-count-viewer">Token Count Viewer</a> 与经典开源语料 <a href="https://arxiv.org/pdf/2101.00027.pdf">The Pile（2020）</a> 的多源数据分布示例：</p>
+<figure class="book-figure"><img src="../assets/images/marin-token-viewer.png" alt="Marin 社区 Token Count Viewer 展示的多数据源构成与体量分布" loading="lazy" /><figcaption>Marin 社区 Token Count Viewer 展示的多数据源构成与体量分布</figcaption></figure>
+<p><img src="https://stanford-cs324.github.io/winter2022/lectures/images/the-pile.png" alt="The Pile 22 个子集的多源数据构成与采样权重"></p>
+<p>核心问题在于：<strong>应当在各个数据源上设定怎样的采样分布 $p(s)$？</strong></p>
 <pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">billion</span>(<span class="hljs-params">x</span>):
     <span class="hljs-keyword">return</span> x * <span class="hljs-number">10</span>**<span class="hljs-number">9</span>
 
 <span class="hljs-keyword">def</span> <span class="hljs-title function_">trillion</span>(<span class="hljs-params">x</span>):
     <span class="hljs-keyword">return</span> x * <span class="hljs-number">10</span>**<span class="hljs-number">12</span>
 
-source_token_counts = {
-    <span class="hljs-string">&quot;low&quot;</span>: trillion(<span class="hljs-number">10</span>),   <span class="hljs-comment"># 10T tokens（体量充裕的低质/通用数据源）</span>
-    <span class="hljs-string">&quot;high&quot;</span>: billion(<span class="hljs-number">10</span>),   <span class="hljs-comment"># 10B tokens（体量稀缺的高质量数据源）</span>
-}
-p = {<span class="hljs-string">&quot;low&quot;</span>: <span class="hljs-number">0.5</span>, <span class="hljs-string">&quot;high&quot;</span>: <span class="hljs-number">0.5</span>}  <span class="hljs-comment"># 看似均衡的拍脑袋配比</span>
-train_tokens = trillion(<span class="hljs-number">1</span>)     <span class="hljs-comment"># 总训练预算 1T tokens</span>
-
-low_num_epochs = (p[<span class="hljs-string">&quot;low&quot;</span>] * train_tokens) / source_token_counts[<span class="hljs-string">&quot;low&quot;</span>]    <span class="hljs-comment"># 0.05 轮</span>
-high_num_epochs = (p[<span class="hljs-string">&quot;high&quot;</span>] * train_tokens) / source_token_counts[<span class="hljs-string">&quot;high&quot;</span>] <span class="hljs-comment"># 50.0 轮！</span>
+sources = {<span class="hljs-string">&quot;Wikipedia&quot;</span>, <span class="hljs-string">&quot;CC&quot;</span>, <span class="hljs-string">&quot;GitHub&quot;</span>}
+p = {<span class="hljs-string">&quot;Wikipedia&quot;</span>: <span class="hljs-number">0.3</span>, <span class="hljs-string">&quot;CC&quot;</span>: <span class="hljs-number">0.5</span>, <span class="hljs-string">&quot;GitHub&quot;</span>: <span class="hljs-number">0.2</span>}  <span class="hljs-comment"># One possible data mixture</span>
 </code></pre>
-<p>当 <code>high</code> 源仅占 10B tokens 却分走 50% 的 1T 采样预算时，该数据源将被反复训练 <strong>50 个 Epoch</strong>，极易导致记忆背诵与泛化退化！</p>
-<h3 id="42-unimax带轮次硬上限的均衡采样">4.2 UniMax：带轮次硬上限的均衡采样</h3>
-<p>针对多语言模型语料不均衡问题，<a href="https://arxiv.org/abs/2304.09151">UniMax (arXiv:2304.09151)</a> 提出改进：</p>
+<h3 id="41-基线方法与有限数据源的重复训练陷阱">4.1 基线方法与有限数据源的重复训练陷阱</h3>
+<p>常见的基线配比方案有三类：</p>
 <ul>
-<li>早期工作常采用温度幂律插值 $p(s) \propto \text{num\_tokens}(s)^\alpha$（$\alpha \in [0, 1]$，在均匀采样与比例采样间折中）；</li>
-<li><strong>UniMax 核心思想</strong>：尽可能趋近均匀采样，但对任意数据源的遍历轮次施加<strong>硬上限 $C$</strong>（即对所有源 $s$ 约束 $p(s) \cdot \text{num\_training\_tokens} \le C \cdot \text{num\_tokens}(s)$，如上限设 4 轮），一旦某小语种/数据源触及轮次上限，即将剩余配额分配给其余未触顶的数据源。</li>
+<li><strong>直觉法</strong>（Vibes）：凭经验手动设定 $p(s)$（实践中非常普遍）；</li>
+<li><strong>均匀采样</strong>（Uniform sampling）：对所有数据源等权重采样，$p(s) \propto 1$；</li>
+<li><strong>按规模成比例混合</strong>（Proportional mixing）：按各数据源 token 总量成比例采样，$p(s) \propto \text{num\_tokens}(s)$。</li>
 </ul>
-<h3 id="43-基于回归的自动配比regmix-与-olmix">4.3 基于回归的自动配比：RegMix 与 OLMix</h3>
-<p>为了系统化寻找最优配比，<a href="https://arxiv.org/abs/2407.01492">RegMix (arXiv:2407.01492)</a> 与 <a href="https://arxiv.org/pdf/2602.12237">OLMix (arXiv:2602.12237)</a> 将数据配比转化为类似于 Scaling Laws 的代理优化问题：</p>
-<figure class="book-figure"><img src="../assets/images/regmix.png" alt="RegMix 基于小规模训练与回归代理模型搜寻最优数据配比的流程示意图" loading="lazy" /><figcaption>RegMix 基于小规模训练与回归代理模型搜寻最优数据配比的流程示意图</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/data-mixing-methods.png" alt="不同数据配比方法（RegMix、DoReMi、OLMix 等）在下游评测上的对比" loading="lazy" /><figcaption>不同数据配比方法（RegMix、DoReMi、OLMix 等）在下游评测上的对比</figcaption></figure>
-<p>其核心流程为：</p>
+<p>直觉上应当<strong>提高高质量数据源的权重</strong>，但存在两项关键制约：</p>
 <ol>
-<li>在概率单纯形上定义配比采样分布 $p$（例如 Dirichlet 分布）；</li>
-<li>在小尺度模型上运行一批不同配比实验，训练回归代理模型（如线性回归或梯度提升树 GBDT）拟合“配比向量 $\to$ 目标指标”；</li>
-<li>基于下游基准评测损失定义优化目标（需注意避免对特定评测集过拟合）；</li>
-<li>权衡小尺度代理训练成本与大尺度外推精度。</li>
+<li><strong>保障多样性</strong>：文学、代码、学术论文等不同来源之间不可相互替代，需要维持覆盖广度；</li>
+<li><strong>数据源体积有限</strong>：如果给一个小体量高质量数据源分配过高权重，训练中将不得不反复多轮遍历（epoch over it）。</li>
 </ol>
-<p>这一范式隐含了两大关键前提假设：</p>
-<ul>
-<li><strong>希望 1</strong>：回归代理模型在其极小值点附近足够精准；</li>
-<li><strong>希望 2</strong>：在小尺度模型上搜出的最优数据配比能够无偏迁移到大尺度模型训练中。</li>
-</ul>
-<h3 id="44-尺度依赖陷阱与模拟-epochsimulated-epoching">4.4 尺度依赖陷阱与模拟 Epoch（Simulated Epoching）</h3>
-<p>然而，小尺度向大尺度的迁移至少存在一个致命的<strong>尺度依赖效应</strong>：</p>
-<ul>
-<li>若在小尺度上仅训练 <code>10B</code> tokens，由于总 token 数少，<code>p = {&quot;low&quot;: 0.1, &quot;high&quot;: 0.9}</code> 不会对 <code>10B</code> 体量的 <code>high</code> 源产生多轮重复，因此实验往往偏好把绝大部分权重压在 <code>high</code> 上；</li>
-<li>但若直接将该配比迁移到 <code>1T</code> tokens 的大规模正式训练，<code>high</code> 源将被重复训练 90 轮而彻底过拟合！</li>
-</ul>
-<p>为解决这一错位，<a href="https://arxiv.org/pdf/2501.11747">Simulated Epoching (arXiv:2501.11747)</a> 提出<strong>“让小尺度模拟大尺度的真实环境”</strong>——具体做法是按训练预算缩放比例，对所有数据源进行等比例下采样：</p>
-<pre><code class="hljs language-python">small_run_tokens = billion(<span class="hljs-number">10</span>)
-large_run_tokens = trillion(<span class="hljs-number">1</span>)
-ratio = small_run_tokens / large_run_tokens  <span class="hljs-comment"># 0.01</span>
-
-downsampled_source_token_counts = {
-    s: count * ratio <span class="hljs-keyword">for</span> s, count <span class="hljs-keyword">in</span> source_token_counts.items()
+<p>第二点尤为关键且容易被忽视。来看下面这个数量级示例：</p>
+<pre><code class="hljs language-python">source_token_counts = {
+    <span class="hljs-string">&quot;low&quot;</span>: trillion(<span class="hljs-number">10</span>),  <span class="hljs-comment"># 10T tokens (abundant) @stepover</span>
+    <span class="hljs-string">&quot;high&quot;</span>: billion(<span class="hljs-number">10</span>),  <span class="hljs-comment"># 10B tokens (scarce) @stepover</span>
 }
-<span class="hljs-comment"># 结果: {&#x27;low&#x27;: 100B tokens, &#x27;high&#x27;: 100M tokens}</span>
+p = {<span class="hljs-string">&quot;low&quot;</span>: <span class="hljs-number">0.5</span>, <span class="hljs-string">&quot;high&quot;</span>: <span class="hljs-number">0.5</span>}  <span class="hljs-comment"># Naive data mixture</span>
+train_tokens = trillion(<span class="hljs-number">1</span>)  <span class="hljs-comment"># Train for 1T tokens @stepover</span>
+low_num_epochs = (p[<span class="hljs-string">&quot;low&quot;</span>] * train_tokens) / source_token_counts[<span class="hljs-string">&quot;low&quot;</span>]  <span class="hljs-comment"># @inspect low_num_epochs</span>
+high_num_epochs = (p[<span class="hljs-string">&quot;high&quot;</span>] * train_tokens) / source_token_counts[<span class="hljs-string">&quot;high&quot;</span>]  <span class="hljs-comment"># @inspect high_num_epochs</span>
 </code></pre>
-<p>经过等比例下采样后，在 10B 小尺度试验中一旦对 <code>high</code> 分配过高权重，同样会暴露出多轮 epoch 过拟合导致的验证集恶化，从而迫使优化器自动收敛到更稳健均衡的配比（例如 <code>p = {&quot;low&quot;: 0.7, &quot;high&quot;: 0.3}</code>）。工程实践中，还常配合 <strong>退火阶段（Annealing / Mid-training）</strong>：在预训练最后 5%～10% 的学习率衰减阶段，有意识地将混合权重切换为高比例的数学、代码、百科等稀缺极高质量子集，以极低总轮次完成能力冲刺。</p>
+<p>计算结果表明：<code>low_num_epochs = 0.05</code>，而 <code>high_num_epochs = 50.0</code>——对高质量数据反复训练 <strong>50 个 epoch</strong>，极易导致严重过拟合。</p>
+<h3 id="42-unimax轮次硬上限采样">4.2 UniMax：轮次硬上限采样</h3>
+<p>针对多语言模型中不同语种数据量悬殊的问题，<a href="https://arxiv.org/abs/2304.09151">UniMax（arXiv:2304.09151）</a> 提出改进方案：</p>
+<ul>
+<li><strong>早期方法</strong>：在均匀采样与比例采样之间采用幂律插值，即 $p(s) \propto \text{num\_tokens}(s)^\alpha$（其中 $\alpha \in [0, 1]$）。</li>
+<li><strong>UniMax 思想</strong>：尽可能均匀地采样各数据源，但对任意数据源的训练轮次施加一个<strong>硬上限</strong>（hard cap）$C$。</li>
+<li>具体约束（讲义简记为 $p(s) \cdot \text{num\_training\_tokens} \le C$；按轮次严格展开即对所有数据源 $s$ 满足 $p(s) \cdot \text{num\_training\_tokens} / \text{num\_tokens}(s) \le C$），确保不会在任何稀缺数据源上过度重复。</li>
+</ul>
+<h3 id="43-基于回归的数据配比regression-based-mixing">4.3 基于回归的数据配比（Regression-based Mixing）</h3>
+<p><a href="https://arxiv.org/abs/2407.01492">RegMix（arXiv:2407.01492）</a> 与 <a href="https://arxiv.org/pdf/2602.12237">OLMix（arXiv:2602.12237）</a> 将数据配比建模为回归优化问题：</p>
+<figure class="book-figure"><img src="../assets/images/regmix.png" alt="RegMix 通过小规模模型采样与回归拟合搜寻最优数据配比的流程示意图" loading="lazy" /><figcaption>RegMix 通过小规模模型采样与回归拟合搜寻最优数据配比的流程示意图</figcaption></figure>
+<ul>
+<li>在配比向量 <code>p</code> 上定义采样分布（例如 Dirichlet 分布）；</li>
+<li>选择回归建模方法（例如线性回归或梯度提升树 GBDT）；</li>
+<li>基于下游评测指标定义回归目标（需警惕对特定评测集过拟合）；</li>
+<li>权衡小尺度与大尺度之间的差异（在实验成本与外推精度之间折中）。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/data-mixing-methods.png" alt="不同数据配比方法在多基准评测上的性能对比" loading="lazy" /><figcaption>不同数据配比方法在多基准评测上的性能对比</figcaption></figure>
+<p>这一方法成立依赖于两项核心假设：</p>
+<ul>
+<li><strong>希望 1</strong>：回归代理模型在其极小值点（minimizer）附近依然准确；</li>
+<li><strong>希望 2</strong>：在小尺度上搜寻出的最优数据配比能够有效迁移至大尺度训练。</li>
+</ul>
+<h3 id="44-尺度依赖效应与模拟轮次simulated-epoching">4.4 尺度依赖效应与模拟轮次（Simulated Epoching）</h3>
+<p>然而，小尺度向大尺度的迁移至少面临一个明显的<strong>尺度依赖效应</strong>：</p>
+<pre><code class="hljs language-python">source_token_counts = {
+    <span class="hljs-string">&quot;low&quot;</span>: trillion(<span class="hljs-number">10</span>),  <span class="hljs-comment"># 10T tokens (abundant) @stepover</span>
+    <span class="hljs-string">&quot;high&quot;</span>: billion(<span class="hljs-number">10</span>),  <span class="hljs-comment"># 10B tokens (scarce) @stepover</span>
+}
+<span class="hljs-comment"># If train small models on low token counts:</span>
+p = {<span class="hljs-string">&quot;low&quot;</span>: <span class="hljs-number">0.1</span>, <span class="hljs-string">&quot;high&quot;</span>: <span class="hljs-number">0.9</span>}  <span class="hljs-comment"># More mass on high quality data</span>
+</code></pre>
+<ul>
+<li>在总 token 数较少的小模型实验上，将 90% 权重分配给高质量数据 <code>high</code> 并不会触发多轮重复，因此小尺度优化往往偏向 <code>p = {&quot;low&quot;: 0.1, &quot;high&quot;: 0.9}</code>；</li>
+<li>但如果将同一配比直接用于大尺度（如 1T tokens）正式训练，<code>high</code> 数据源将被反复遍历 90 个 epoch，造成严重过拟合。</li>
+</ul>
+<p>为解决该问题，<a href="https://arxiv.org/pdf/2501.11747">Simulated Epoching（arXiv:2501.11747）</a> 提出了一项贯彻本课程的通用思路：<strong>让小尺度实验在统计特性上忠实模拟大尺度训练</strong>。其具体实现是将所有数据源按训练规模比例同步下采样：</p>
+<pre><code class="hljs language-python">small_run_tokens = billion(<span class="hljs-number">10</span>)  <span class="hljs-comment"># @stepover</span>
+large_run_tokens = trillion(<span class="hljs-number">1</span>)  <span class="hljs-comment"># @stepover</span>
+ratio = small_run_tokens / large_run_tokens  <span class="hljs-comment"># @inspect ratio</span>
+downsampled_source_token_counts = {s: count * ratio <span class="hljs-keyword">for</span> s, count <span class="hljs-keyword">in</span> source_token_counts.items()}  <span class="hljs-comment"># @inspect downsampled_source_token_counts</span>
+</code></pre>
+<p>当小尺度训练预算为 <code>10B</code>、目标大尺度预算为 <code>1T</code> 时，<code>ratio = 0.01</code>，下采样后的数据源规模变为 <code>{'low': 100B, 'high': 100M}</code>：</p>
+<ul>
+<li>在该下采样语料上，凡是过度重复采样 <code>high</code> 的配比都会立刻表现出过拟合恶化；</li>
+<li>因此小尺度优化会自动收敛到一个更均衡的配比，例如：</li>
+</ul>
+<pre><code class="hljs language-python">p = {<span class="hljs-string">&quot;low&quot;</span>: <span class="hljs-number">0.7</span>, <span class="hljs-string">&quot;high&quot;</span>: <span class="hljs-number">0.3</span>}  <span class="hljs-comment"># More mass on high quality data</span>
+</code></pre>
 <blockquote>
-<p><strong>本节小结</strong>：数据配比决定了多领域知识的权重分配；基于小尺度回归建模是求解最优配比的有效手段，但必须通过轮次硬上限或模拟下采样（Simulated Epoching）对重复训练过拟合保持警惕。</p>
+<p><strong>本节小结</strong>：数据配比旨在为不同数据源（如 Wikipedia、通用网页、代码）分配合理权重。基于回归的配比方法在小尺度估计“配比 → 损失”映射并求最优（类似于 Scaling Laws），但在外推到大尺度时必须重点防范重复训练导致的过拟合（可通过轮次硬上限或 Simulated Epoching 解决）。</p>
 </blockquote>
 <hr>
-<h2 id="五后训练与合成数据post-training-amp-synthetic-data">五、后训练与合成数据（Post-training &amp; Synthetic Data）</h2>
-<p>进入中训练（Mid-training）与后训练（SFT / 推理增强）阶段后，构建数据的通用配方可概括为三步：</p>
+<h2 id="五后训练与合成数据post-training-data">五、后训练与合成数据（Post-training Data）</h2>
+<p>进入中训练与后训练（SFT）阶段，数据构建的通用配方包含三步：</p>
 <ol>
-<li><strong>定义环境集合（Environments）</strong>；</li>
-<li><strong>定义任务 / 提示词集合（Tasks / Prompts）</strong>；</li>
-<li><strong>从强教师模型（Teacher）收集高质量响应与交互轨迹</strong>。</li>
+<li><strong>定义一组环境</strong>（environments）；</li>
+<li><strong>定义一组任务或提示词</strong>（tasks / prompts）；</li>
+<li><strong>从强模型（教师模型，teacher）收集响应与交互轨迹</strong>。</li>
 </ol>
-<p>除前文提及的 <strong>phi-1</strong> 教科书级合成编程数据外，<strong>Cosmopedia</strong>（HuggingFace 使用 Mixtral-8x7B 根据网页主题合成的教科书、博客与故事集）也代表了将合成数据引入预/中训练的早期典型实践；而在当代推理与代码智能体前沿，重点已进一步转向多步推理轨迹与软件工程仓库环境。</p>
-<h3 id="51-openthoughts推理合成数据与教师模型选择">5.1 OpenThoughts：推理合成数据与教师模型选择</h3>
-<p><a href="https://arxiv.org/abs/2506.04178">OpenThoughts (arXiv:2506.04178)</a> 构建了 <strong>120 万（1.2M）</strong> 条推理训练样本，采用 <strong>QwQ-32B</strong> 作为教师模型：</p>
+<h3 id="51-openthoughts推理合成数据">5.1 OpenThoughts：推理合成数据</h3>
+<p><a href="https://arxiv.org/abs/2506.04178">OpenThoughts（arXiv:2506.04178）</a> 系统研究了大规模推理 SFT 数据的构建规律：</p>
 <ul>
-<li>题目采集自 <strong>27 个</strong>人工与合成数据源（包括 StackExchange、NuminaMath、Chemistry 等）。</li>
+<li>以 <strong>QwQ-32B</strong> 作为教师模型，共生成 <strong>1.2M</strong> 条训练样本；</li>
+<li>题目来自 <strong>27 个</strong>人工与合成数据源（包括 StackExchange、NuminaMath、Chemistry 等）。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/openthoughts-sources.png" alt="OpenThoughts 数据集涵盖的 27 类人工与合成题目来源分布" loading="lazy" /><figcaption>OpenThoughts 数据集涵盖的 27 类人工与合成题目来源分布</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/openthoughts-pipeline.png" alt="OpenThoughts 合成推理数据构建与筛选管线流程" loading="lazy" /><figcaption>OpenThoughts 合成推理数据构建与筛选管线流程</figcaption></figure>
-<p>OpenThoughts 的系统消融实验揭示了若干反直觉但极为重要的工程规律：</p>
+<figure class="book-figure"><img src="../assets/images/openthoughts-sources.png" alt="OpenThoughts 数据集的 27 类人工与合成题目来源分布" loading="lazy" /><figcaption>OpenThoughts 数据集的 27 类人工与合成题目来源分布</figcaption></figure>
+<p>OpenThoughts 的消融实验给出了若干关键发现：</p>
 <ul>
-<li><strong>每个 Prompt 采样多条回复（如 16 条）</strong> 对提升学生模型性能大有裨益；</li>
-<li><strong>更强的模型并不一定是更好的教师</strong>：实验表明，使用 <strong>QwQ-32B</strong> 作为教师蒸馏出的学生模型，效果优于使用能力更强的 <strong>DeepSeek-R1</strong> 作为教师；</li>
-<li><strong>答案正确性过滤（Answer Filtering）并无明显帮助</strong>（保留推理过程丰富的样本往往比只留校验正确的结果更有效）；</li>
-<li><strong>小而精的高质量源优于大而杂的多样源</strong>：例如专注于优质数学题的 <code>OpenMath-2-Math</code> 表现优于体量更大但混杂的数据源组合。</li>
+<li><strong>单题多采样有效</strong>：为每个 prompt 采样多条回复（例如 <strong>16 条</strong>）能有效提升训练效果；</li>
+<li><strong>更强的模型不一定是更好的教师</strong>：在蒸馏效果上，<strong>QwQ-32B</strong> 是比 <strong>DeepSeek-R1</strong> 更好的教师模型；</li>
+<li><strong>答案正确性过滤并无帮助</strong>（Answer filtering wasn't helpful）；</li>
+<li><strong>小而精的高质量源胜过大而杂的多样源</strong>：例如集中使用高质量数学题集 <code>OpenMath-2-Math</code>，效果优于体量更大但混杂的多样化数据源。</li>
 </ul>
-<h3 id="52-swe-smith在真实代码库中合成-bug-任务">5.2 SWE-smith：在真实代码库中合成 Bug 任务</h3>
-<p><a href="https://arxiv.org/abs/2504.21798">SWE-smith (arXiv:2504.21798)</a> 解决软件工程（SWE）智能体任务稀缺的问题：</p>
-<figure class="book-figure"><img src="../assets/images/swe-smith.png" alt="SWE-smith 基于真实代码仓库自动注入 Bug 生成软件工程任务的流程" loading="lazy" /><figcaption>SWE-smith 基于真实代码仓库自动注入 Bug 生成软件工程任务的流程</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/openthoughts-pipeline.png" alt="OpenThoughts 合成推理数据的收集、生成与构建管线" loading="lazy" /><figcaption>OpenThoughts 合成推理数据的收集、生成与构建管线</figcaption></figure>
+<h3 id="52-swe-smith在真实仓库中半合成软件工程任务">5.2 SWE-smith：在真实仓库中半合成软件工程任务</h3>
+<p><a href="https://arxiv.org/abs/2504.21798">SWE-smith（arXiv:2504.21798）</a> 面向软件工程（SWE）场景提出了半合成任务构造方案：</p>
+<figure class="book-figure"><img src="../assets/images/swe-smith.png" alt="SWE-smith 基于真实代码仓库自动注入 Bug 生成 SWE 任务的管线示意图" loading="lazy" /><figcaption>SWE-smith 基于真实代码仓库自动注入 Bug 生成 SWE 任务的管线示意图</figcaption></figure>
 <ul>
-<li><strong>半合成范式</strong>：给定一个真实开源代码仓库，让语言模型反向<strong>注入 Bug</strong>（破坏现有可通过的单元测试），从而自动构造出可验证的修复任务。</li>
-<li><strong>产出规模</strong>：仅从 <strong>128 个 GitHub 仓库</strong>即批量生成了 <strong>50,000（50K）个 SWE 任务</strong>。</li>
+<li><strong>任务生成机制</strong>：给定真实开源代码仓库，使用语言模型反向构造任务（利用 LM 自动引入 Bug）；</li>
+<li><strong>产出规模</strong>：仅从 <strong>128 个 GitHub 仓库</strong>中就生成了 <strong>50K 个 SWE 任务</strong>。</li>
 </ul>
 <h3 id="53-swe-zero-与-swe-hero无执行反馈的代码世界模型">5.3 SWE-Zero 与 SWE-Hero：无执行反馈的代码世界模型</h3>
-<p><a href="https://arxiv.org/abs/2604.01496">SWE-Zero (arXiv:2604.01496)</a> 直面 SWE 数据合成最大的基础设施痛点：</p>
+<p><a href="https://arxiv.org/abs/2604.01496">SWE-Zero（arXiv:2604.01496）</a> 直面真实软件工程数据构建的基础设施瓶颈：</p>
 <ul>
-<li><strong>环境依赖难题</strong>：与纯数学或算法竞赛题不同，真实 SWE 任务依赖复杂的 Python/系统环境；为数千个仓库分别编译并维护可运行的 Docker 镜像是一场<strong>基础设施噩梦</strong>。</li>
-<li><strong>核心发现</strong>：强代码大模型本身已经内化了代码语义的<strong>“内部世界模型（internal world model）”</strong>，即便不提供真实代码执行反馈，依然能够推理并解决大量 SWE 任务。</li>
+<li>与数学题或算法竞赛不同，SWE 任务伴随沉重的环境依赖；</li>
+<li>为数千个代码仓库分别配置可运行的 Docker 镜像是一场<strong>基础设施噩梦</strong>（infrastructural nightmare）；</li>
+<li><strong>关键观察</strong>：强模型即便在<strong>没有执行反馈</strong>（without execution feedback）的情况下，依然能够解决大量 SWE 任务。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/swezero-noexec.png" alt="强模型在无代码执行反馈条件下的 SWE 任务求解能力验证" loading="lazy" /><figcaption>强模型在无代码执行反馈条件下的 SWE 任务求解能力验证</figcaption></figure>
-<p>基于这一发现，SWE-Zero 构建了如下管线：</p>
+<figure class="book-figure"><img src="../assets/images/swezero-noexec.png" alt="强模型在无代码执行反馈条件下解决 SWE 任务的性能观察" loading="lazy" /><figcaption>强模型在无代码执行反馈条件下解决 SWE 任务的性能观察</figcaption></figure>
+<p>其核心机理在于：强模型内部已经具备了关于代码语义的“<strong>内部世界模型</strong>”（internal &quot;world model&quot; of code semantics）。基于此，研究团队构建了两套数据集：</p>
 <ul>
-<li><strong>SWE-Zero</strong>：采集 <strong>150K GitHub PR</strong>，利用 OpenHands 智能体脚手架生成 <strong>300K 条无需仓库级执行的智能体轨迹</strong>。工程细节上，必须<strong>清除目标节点之后的未来 Git 提交记录</strong>，防止智能体通过查看 commit 历史作弊（即 <strong>“git hacking”</strong>）；教师模型选用 <strong>Qwen3-Coder-480B</strong>，随后仍尝试执行部分轨迹进行后验过滤。</li>
-<li><strong>SWE-Hero</strong>：作为补充，构建了 <strong>13K 条需要真实执行反馈</strong>的硬核智能体轨迹。</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/swezero-prompt.png" alt="SWE-Zero 提示词与防 Git Hacking 仓库环境构造示意图" loading="lazy" /><figcaption>SWE-Zero 提示词与防 Git Hacking 仓库环境构造示意图</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/swezero-results.png" alt="SWE-Zero 与 SWE-Hero 在 SWE-bench 等评测上的性能对比结果" loading="lazy" /><figcaption>SWE-Zero 与 SWE-Hero 在 SWE-bench 等评测上的性能对比结果</figcaption></figure>
-<h3 id="54-swe-rebench-与-swe-zero-12m-trajectories">5.4 SWE-rebench 与 SWE-ZERO-12M-trajectories</h3>
+<li><strong>SWE-Zero</strong>：包含 <strong>300K 条</strong>无需仓库级执行环境的智能体轨迹（agent trajectories）：
 <ul>
-<li><strong><a href="https://arxiv.org/pdf/2505.20411">SWE-rebench (arXiv:2505.20411)</a></strong>：从 GitHub 与 GitHub Archive 提取 <strong>450K PR</strong>，利用 <strong>Qwen 2.5-72B-Instruct</strong> 自动完成依赖环境安装与 PR 质量评估，最终从 <strong>3.4K 个 GitHub 仓库</strong>筛选出 <strong>21K 个可交互 Python SWE 任务</strong>。</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/swe-rebench.png" alt="SWE-rebench 从 GitHub PR 自动化构建交互式 Python 软件工程任务管线" loading="lazy" /><figcaption>SWE-rebench 从 GitHub PR 自动化构建交互式 Python 软件工程任务管线</figcaption></figure>
-<ul>
-<li><strong><a href="https://huggingface.co/datasets/AlienKevin/SWE-ZERO-12M-trajectories">SWE-ZERO-12M-trajectories</a></strong>：将无执行环境轨迹规模进一步推升至 <strong>1200 万（12M）条</strong>：
-<ul>
-<li>任务底池来自 <strong>SWE-rebench-v2</strong>（包含 32K 可执行任务与 120K 不可执行任务）；</li>
-<li>使用极轻量级模型 <code>mini-coder-1.7b</code>（<code>50.4 pass@100</code>）配合 <code>mini-swe-agent</code> 脚手架进行超高吞吐轨迹采样（可参见 <a href="https://huggingface.co/datasets/AlienKevin/SWE-ZERO-12M-trajectories/viewer/default/train?row=5&amp;conversation-viewer=0">数据集会话示例</a>）。</li>
+<li>源自 <strong>150K 个 GitHub PR</strong>；</li>
+<li>采用 <strong>OpenHands</strong> 智能体脚手架，并刻意<strong>移除未来的 git commit 历史</strong>，防止智能体通过翻阅提交记录作弊（即“<strong>git hacking</strong>”）；</li>
+<li>从 <strong>Qwen3-Coder-480B</strong> 蒸馏轨迹，并配合后验过滤（仍尽量尝试执行检验）。</li>
 </ul>
 </li>
+<li><strong>SWE-Hero</strong>：包含 <strong>13K 条</strong>确实需要执行反馈的智能体轨迹。</li>
 </ul>
+<figure class="book-figure"><img src="../assets/images/swezero-prompt.png" alt="SWE-Zero 提示词模板与防 Git Hacking 的仓库隔离机制" loading="lazy" /><figcaption>SWE-Zero 提示词模板与防 Git Hacking 的仓库隔离机制</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/swezero-results.png" alt="SWE-Zero 与 SWE-Hero 在 SWE 评测基准上的结果对比" loading="lazy" /><figcaption>SWE-Zero 与 SWE-Hero 在 SWE 评测基准上的结果对比</figcaption></figure>
+<h3 id="54-swe-rebench-与-swe-zero-12m-trajectories">5.4 SWE-rebench 与 SWE-ZERO-12M-trajectories</h3>
+<h4>SWE-rebench</h4>
+<p><a href="https://arxiv.org/pdf/2505.20411">SWE-rebench（arXiv:2505.20411）</a> 致力于大规模自动化构建可交互的 Python SWE 任务：</p>
+<ul>
+<li>从 <strong>3.4K 个 GitHub 仓库</strong>构建了 <strong>21K 个可交互 Python SWE 任务</strong>；</li>
+<li>原始候选来自 GitHub 与 GitHub Archive 中的 <strong>450K 个 PR</strong>；</li>
+<li>利用 <strong>Qwen 2.5-72B-Instruct</strong> 自动完成依赖安装与 PR 质量评估。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/swe-rebench.png" alt="SWE-rebench 从 GitHub PR 自动化构建可交互 Python SWE 任务的流程" loading="lazy" /><figcaption>SWE-rebench 从 GitHub PR 自动化构建可交互 Python SWE 任务的流程</figcaption></figure>
+<h4>SWE-ZERO-12M-trajectories</h4>
+<p><a href="https://huggingface.co/datasets/AlienKevin/SWE-ZERO-12M-trajectories">SWE-ZERO-12M-trajectories（HuggingFace 数据集）</a> 将 SWE-Zero 范式进一步扩展到千万级轨迹规模：</p>
+<ul>
+<li>将 SWE-Zero 轨迹规模扩大至 <strong>12M 条智能体轨迹</strong>；</li>
+<li>任务底池采用 <strong>SWE-rebench-v2</strong>（包含 <strong>32K 个可执行任务</strong>与 <strong>120K 个不可执行任务</strong>）；</li>
+<li>使用体量极小的模型 <code>mini-coder-1.7b</code>（<code>50.4 pass@100</code>）配合 <code>mini-swe-agent</code> 脚手架进行大规模采样；</li>
+<li>单条对话轨迹可参见 <a href="https://huggingface.co/datasets/AlienKevin/SWE-ZERO-12M-trajectories/viewer/default/train?row=5&amp;conversation-viewer=0">数据集在线示例</a>。</li>
+</ul>
+<blockquote>
+<p><strong>本节小结</strong>：提示词来源涵盖全合成、半合成（真实环境 + 合成任务）与真实数据（GitHub PR）三条路径；响应收集依赖于既强大又“善教”的教师模型；代码环境维护极具工程痛点，最终效果高度依赖大量过滤与细节打磨。</p>
+</blockquote>
 <hr>
 <h2 id="六全讲总结summary">六、全讲总结（Summary）</h2>
 <ul>
-<li><strong>数据过滤（Filtering）</strong>：训练轻量分类器（语言识别、质量打分、毒性识别）刻画“什么是好数据”，在万亿级原始语料中高效泛化抽取高质量子集。</li>
-<li><strong>大规模去重（Deduplication）</strong>：利用非密码学哈希、布隆过滤器与 MinHash + LSH 分段实现近似线性时间 $O(N)$ 的模糊匹配，提升训练效率并消除记忆风险。</li>
-<li><strong>数据配比（Mixing）</strong>：先在小尺度试验不同数据源组合并拟合代理回归（RegMix / OLMix），再借助轮次上限（UniMax）与模拟下采样（Simulated Epoching）安全外推至大尺度训练。</li>
-<li><strong>后训练与合成数据（Post-training &amp; Synthetic Data）</strong>：题目生成涵盖全合成、半合成（真实环境 + 合成任务如 SWE-smith）与真实数据（GitHub PR）三条路径；高质响应依赖强且“善教”的教师模型；代码环境维护极其繁琐，工程成败往往取决于大量细节与严格过滤。</li>
-<li><strong>工程本质</strong>：大量数据工程本质上是领域相关的精细化手艺，离不开持续抽样检视（looking at examples）与反复迭代。</li>
+<li><strong>数据过滤</strong>（Filtering）：训练分类器（语言识别、质量过滤、毒性过滤）刻画“什么是好数据”，在海量原始数据上高效筛选。</li>
+<li><strong>大规模去重</strong>（Deduplication）：通过哈希技术（精确哈希、MinHash 与 LSH）实现可扩展到超大规模语料的模糊匹配。</li>
+<li><strong>多源配比</strong>（Mixing）：在小尺度尝试不同数据组合，并安全外推至大尺度下的最优配比（防范轮次重复过拟合）。</li>
+<li><strong>核心过滤应用</strong>：语言识别（Language identification）、质量过滤（Quality filtering）、毒性过滤（Toxicity filtering）。</li>
+<li><strong>后训练数据</strong>：形态高度贴近下游评测，并广泛引入合成数据与强教师轨迹。</li>
+<li><strong>工程本质</strong>：大量数据工作高度依赖具体领域知识，离不开持续人工抽检样例（looking at examples）与细致打磨。</li>
 </ul>
 </article>
       
@@ -598,7 +628,7 @@ downsampled_source_token_counts = {
         <a class="pager-card next" href="../lec15-post-training-sft-rlhf/"><span class="pager-dir">下一章 (L15) →</span><span class="pager-title">L15 中训练、SFT 与 RLHF/DPO</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一原始数据格式转换transformation">一、原始数据格式转换（Transformation）</a></li><li class="toc-h3"><a href="#11-html-转文本主要场景">1.1 HTML 转文本（主要场景）</a></li><li class="toc-h3"><a href="#12-pdf-解析finepdfs-管线">1.2 PDF 解析：FinePDFs 管线</a></li><li class="toc-h2"><a href="#二基于模型的数据过滤filtering">二、基于模型的数据过滤（Filtering）</a></li><li class="toc-h3"><a href="#21-通用抽象框架与设计诉求">2.1 通用抽象框架与设计诉求</a></li><li class="toc-h3"><a href="#22-典型工业界与学术界过滤实践">2.2 典型工业界与学术界过滤实践</a></li><li class="toc-h3"><a href="#23-过滤阈值的尺度依赖效应scale-dependent-effects">2.3 过滤阈值的尺度依赖效应（Scale-dependent Effects）</a></li><li class="toc-h2"><a href="#三大规模去重deduplication">三、大规模去重（Deduplication）</a></li><li class="toc-h3"><a href="#31-重复数据的类型危害与典型实例">3.1 重复数据的类型、危害与典型实例</a></li><li class="toc-h3"><a href="#32-去重算法的设计空间与线性可扩展要求">3.2 去重算法的设计空间与线性可扩展要求</a></li><li class="toc-h3"><a href="#33-哈希函数与精确去重exact-deduplication">3.3 哈希函数与精确去重（Exact Deduplication）</a></li><li class="toc-h3"><a href="#34-jaccard-相似度与-minhash-近似集合匹配">3.4 Jaccard 相似度与 MinHash 近似集合匹配</a></li><li class="toc-h3"><a href="#35-局部敏感哈希locality-sensitive-hashing-lsh">3.5 局部敏感哈希（Locality Sensitive Hashing, LSH）</a></li><li class="toc-h2"><a href="#四多源数据配比data-mixing">四、多源数据配比（Data Mixing）</a></li><li class="toc-h3"><a href="#41-基线配比方法与有限数据源的-epoching-陷阱">4.1 基线配比方法与有限数据源的 Epoching 陷阱</a></li><li class="toc-h3"><a href="#42-unimax带轮次硬上限的均衡采样">4.2 UniMax：带轮次硬上限的均衡采样</a></li><li class="toc-h3"><a href="#43-基于回归的自动配比regmix-与-olmix">4.3 基于回归的自动配比：RegMix 与 OLMix</a></li><li class="toc-h3"><a href="#44-尺度依赖陷阱与模拟-epochsimulated-epoching">4.4 尺度依赖陷阱与模拟 Epoch（Simulated Epoching）</a></li><li class="toc-h2"><a href="#五后训练与合成数据post-training-amp-synthetic-data">五、后训练与合成数据（Post-training &amp;amp; Synthetic Data）</a></li><li class="toc-h3"><a href="#51-openthoughts推理合成数据与教师模型选择">5.1 OpenThoughts：推理合成数据与教师模型选择</a></li><li class="toc-h3"><a href="#52-swe-smith在真实代码库中合成-bug-任务">5.2 SWE-smith：在真实代码库中合成 Bug 任务</a></li><li class="toc-h3"><a href="#53-swe-zero-与-swe-hero无执行反馈的代码世界模型">5.3 SWE-Zero 与 SWE-Hero：无执行反馈的代码世界模型</a></li><li class="toc-h3"><a href="#54-swe-rebench-与-swe-zero-12m-trajectories">5.4 SWE-rebench 与 SWE-ZERO-12M-trajectories</a></li><li class="toc-h2"><a href="#六全讲总结summary">六、全讲总结（Summary）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一原始数据格式转换transformation">一、原始数据格式转换（Transformation）</a></li><li class="toc-h3"><a href="#11-html-转文本">1.1 HTML 转文本</a></li><li class="toc-h3"><a href="#12-pdf-解析finepdfs">1.2 PDF 解析：FinePDFs</a></li><li class="toc-h2"><a href="#二数据过滤filtering">二、数据过滤（Filtering）</a></li><li class="toc-h3"><a href="#21-算法原语与通用框架">2.1 算法原语与通用框架</a></li><li class="toc-h3"><a href="#22-典型过滤案例">2.2 典型过滤案例</a></li><li class="toc-h3"><a href="#23-过滤阈值的尺度依赖效应scale-dependent-effects">2.3 过滤阈值的尺度依赖效应（Scale-dependent Effects）</a></li><li class="toc-h2"><a href="#三大规模去重deduplication">三、大规模去重（Deduplication）</a></li><li class="toc-h3"><a href="#31-重复类型实例与去重收益">3.1 重复类型、实例与去重收益</a></li><li class="toc-h3"><a href="#32-设计空间与算法挑战">3.2 设计空间与算法挑战</a></li><li class="toc-h3"><a href="#33-哈希函数hash-functions">3.3 哈希函数（Hash Functions）</a></li><li class="toc-h3"><a href="#34-精确去重exact-deduplication">3.4 精确去重（Exact Deduplication）</a></li><li class="toc-h3"><a href="#35-jaccard-相似度与-minhash">3.5 Jaccard 相似度与 MinHash</a></li><li class="toc-h3"><a href="#36-局部敏感哈希locality-sensitive-hashing-lsh">3.6 局部敏感哈希（Locality Sensitive Hashing, LSH）</a></li><li class="toc-h2"><a href="#四多源数据配比data-mixing">四、多源数据配比（Data Mixing）</a></li><li class="toc-h3"><a href="#41-基线方法与有限数据源的重复训练陷阱">4.1 基线方法与有限数据源的重复训练陷阱</a></li><li class="toc-h3"><a href="#42-unimax轮次硬上限采样">4.2 UniMax：轮次硬上限采样</a></li><li class="toc-h3"><a href="#43-基于回归的数据配比regression-based-mixing">4.3 基于回归的数据配比（Regression-based Mixing）</a></li><li class="toc-h3"><a href="#44-尺度依赖效应与模拟轮次simulated-epoching">4.4 尺度依赖效应与模拟轮次（Simulated Epoching）</a></li><li class="toc-h2"><a href="#五后训练与合成数据post-training-data">五、后训练与合成数据（Post-training Data）</a></li><li class="toc-h3"><a href="#51-openthoughts推理合成数据">5.1 OpenThoughts：推理合成数据</a></li><li class="toc-h3"><a href="#52-swe-smith在真实仓库中半合成软件工程任务">5.2 SWE-smith：在真实仓库中半合成软件工程任务</a></li><li class="toc-h3"><a href="#53-swe-zero-与-swe-hero无执行反馈的代码世界模型">5.3 SWE-Zero 与 SWE-Hero：无执行反馈的代码世界模型</a></li><li class="toc-h3"><a href="#54-swe-rebench-与-swe-zero-12m-trajectories">5.4 SWE-rebench 与 SWE-ZERO-12M-trajectories</a></li><li class="toc-h2"><a href="#六全讲总结summary">六、全讲总结（Summary）</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

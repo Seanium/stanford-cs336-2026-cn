@@ -75,804 +75,1145 @@
           <a href="../guide/lec05-gpus-tpus/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲围绕 <strong>GPU 与 TPU 硬件微架构、屋顶线（Roofline）性能模型以及 FlashAttention 的访存优化原理</strong> 展开。课程由浅入深拆解流式多处理器（SM）、Warp 调度、片上存储层次与 DRAM 突发传输机制，并进一步横向对比 Google TPU 的脉动阵列（MXU）设计，最终将低精度计算（含 Blackwell MXFP8 / MXFP4）、算子融合、重计算、合并访存与分块（Tiling）等技术串联起来，完整揭示现代大模型训练与推理在硬件层面的性能本质。</p>
+      <article class="prose"><p>本讲系统剖析 GPU 与 TPU 的底层硬件架构、屋顶线（Roofline）性能模型以及 FlashAttention 的访存优化原理。全文严格对应 Stanford CS336（2026 春季）Lecture 5 全部 55 页讲义，依次拆解 GPU 执行与存储层次、六大性能优化法则（控制流发散、低精度与 MXFP8/MXFP4、算子融合、激活重计算、合并访存、分块与波次量化）以及 FlashAttention 的完整前向设计。</p>
 <hr>
-<h2 id="开篇与课程导论slide-0104">开篇与课程导论（Slide 01–04）</h2>
-<h3 id="slide-01lecture-5-gpus">Slide 01：Lecture 5 — GPUs</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-01.jpg" alt="Slide 01" loading="lazy" /><figcaption>Slide 01</figcaption></figure>
-<p><strong>课程主题</strong>：Stanford CS336 第五讲——GPU 硬件体系结构与高性能计算原理（主讲人：Tatsunori Hashimoto）。本讲上承 Transformer 现代架构与注意力变体，下接 Triton 核函数编写与分布式并行扩展，旨在打通算法张量运算与底层硅片执行之间的鸿沟。</p>
-<hr>
-<h3 id="slide-02课程大纲与核心目标">Slide 02：课程大纲与核心目标</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-02.jpg" alt="Slide 02" loading="lazy" /><figcaption>Slide 02</figcaption></figure>
-<p><strong>核心目标：让 CUDA 与 GPU 不再显得像&quot;黑魔法&quot;（Make CUDA and GPUs less magic）</strong></p>
-<ol>
-<li><strong>理解 GPU 何时会变慢（Understand when GPUs get slow）</strong>：左图（引自 Horace He / <em>thonking.ai</em> 对方阵乘法实测吞吐 <code>TF/s</code> 的剖析）展示了即便是最简单的方阵乘法 $N \times N$，其实际算力随维度 $N$ 的变化也呈现出剧烈的阶梯跳变与锯齿周期。这背后受三大硬件效应支配：
+<h2 id="开篇与课程目标slide-0104">开篇与课程目标（Slide 01–04）</h2>
+<h3 id="slide-01-lecture-5gpus">Slide 01 · Lecture 5：GPUs</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-01.jpg" alt="Slide 01：Lecture 5 GPUs 封面" loading="lazy" /><figcaption>Slide 01：Lecture 5 GPUs 封面</figcaption></figure>
 <ul>
-<li><strong>算术强度（Compute Intensity）</strong>：小矩阵阶段受限于显存带宽，吞吐随 $N$ 爬坡；</li>
-<li><strong>分块对齐（Tiling!）</strong>：维度是否被 8、16、32 等分块边界整除，决定了性能所处的不同水平分层；</li>
-<li><strong>波次量化（Wave Quantization）</strong>：当分块总数刚好超过 GPU 的 SM 总数整数倍时，多出的少量分块会触发额外一轮调度波次，导致定期性能骤降。</li>
+<li><strong>课程编号</strong>：CS336</li>
+<li><strong>讲次与主题</strong>：Lecture 5 — GPUs（图形处理器体系结构与高性能计算）</li>
+<li><strong>主讲人</strong>：Tatsu H（Tatsunori Hashimoto）</li>
+</ul>
+<hr>
+<h3 id="slide-02-课程大纲与核心目标">Slide 02 · 课程大纲与核心目标</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-02.jpg" alt="Slide 02：课程大纲与核心目标" loading="lazy" /><figcaption>Slide 02：课程大纲与核心目标</figcaption></figure>
+<p><strong>核心目标</strong>：消除 CUDA 与 GPU 的神秘感（Make CUDA and GPUs less magic）。</p>
+<p>本页通过左右两张对照图概括本讲要解决的两大核心问题：</p>
+<ol>
+<li><strong>理解 GPU 何时会变慢</strong>（Understand when GPUs get slow，左图引自 <a href="https://www.thonking.ai/p/what-shapes-do-matrix-multiplications">thonking.ai</a>）：
+<ul>
+<li>纵轴为实测算力吞吐（$\text{TF/s}$），横轴为方阵乘法维度（$0$ 至 $4096$，网格间隔为 $128$）。</li>
+<li>图中手写标注了支配 GPU 矩阵乘法性能的三大现象：
+<ul>
+<li><strong>计算强度</strong>（Compute Intensity，粉色上升箭头）：矩阵维度较小时受显存带宽限制，随维度增大吞吐快速爬坡；</li>
+<li><strong>分块效应</strong>（Tiling!，黄色双向箭头）：吞吐曲线分裂为多条离散水平分层，取决于矩阵维度是否对齐分块边界；</li>
+<li><strong>波次量化</strong>（Wave Quantization，绿色圆圈）：局部呈现规律的锯齿状周期跃降。</li>
 </ul>
 </li>
-<li><strong>理解如何构建高速算法（Understand how to make fast algorithms）</strong>：右图（引自 Dao et al., <em>FlashAttention</em>）展示了通过分块（Tiling）与片上 SRAM 计算，将 GPT-2 注意力机制中原本多次往返 HBM 的 Matmul、Mask、Softmax、Dropout 融合为单一 Fused Kernel，从而将耗时从约 $17\text{ ms}$ 压缩至约 $2\text{ ms}$。</li>
+</ul>
+</li>
+<li><strong>理解如何设计高速算法</strong>（Understand how to make fast algorithms，右图引自 Dao et al., <em>FlashAttention</em>）：
+<ul>
+<li>左侧示意图展示 FlashAttention 的双层循环与片上计算流：外循环（Outer Loop）遍历 $K^\top \in \mathbb{R}^{d \times N}$ 与 $V \in \mathbb{R}^{N \times d}$ 的分块并复制至片上 SRAM，内循环（Inner Loop）遍历 $Q \in \mathbb{R}^{N \times d}$ 的分块，在 SRAM 中直接完成局部计算（Compute Block on SRAM），仅将最终结果 $\operatorname{sm}(QK^\top)V \in \mathbb{R}^{N \times d}$ 写回 HBM。</li>
+<li>右侧柱状图对比 GPT-2 注意力机制（Attention on GPT-2）耗时（单位：$\text{ms}$）：标准 PyTorch 实现依次执行 Matmul、Mask、Softmax、Dropout、Matmul，总耗时约 $17\text{ ms}$；FlashAttention 通过单一<strong>融合核函数</strong>（Fused Kernel）将总耗时压缩至约 $2\text{ ms}$。</li>
+</ul>
+</li>
 </ol>
+<hr>
+<h3 id="slide-03-致谢与核心参考资料">Slide 03 · 致谢与核心参考资料</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-03.jpg" alt="Slide 03：致谢与核心参考资料" loading="lazy" /><figcaption>Slide 03：致谢与核心参考资料</figcaption></figure>
+<p>在正式开始之前，本讲内容很大程度上归功于以下几份重要资料：</p>
 <ul>
-<li>参考来源：<a href="https://www.thonking.ai/p/what-shapes-do-matrix-multiplications">What Shapes Do Matrix Multiplications Have?</a>、Dao et al., <em>FlashAttention</em>。</li>
+<li><strong>Horace He 的博客</strong>（Horace He's blog）：图中展示其博客 <em>Thonk From First Principles</em>（“从第一性原理剖析机器学习系统，力求比 ChatGPT 总结更深入”）。</li>
+<li><strong>CUDA Mode 社区</strong>（CUDA Mode group）：图中展示其 YouTube 频道与开源研读社区（<code>github.com/cuda-mode</code>、<code>discord.gg/cudamode</code>）。</li>
+<li><strong>TPU（如今亦涵盖 GPU）扩展指南专著</strong>（TPU (and now GPU) book (!!)）：图中展示 Google DeepMind 团队（Jacob Austin、Sholto Douglas、Roy Frostig、Anselm Levskaya、Charlie Chen、Sharad Vikram、Federico Lebron、Peter Choy、Vinay Ramasesh、Albert Webson、Reiner Pope 等，2025 年 2 月 4 日发布）编著的在线书 <em>How to Scale Your Model: A Systems View of LLMs on TPUs</em>，旨在揭开大规模训练与推理系统的“炼丹”面纱。</li>
+<li><strong>其他参考来源</strong>：<code>https://nichijou.co/</code>、<code>https://jonathan-hui.medium.com/</code>。</li>
 </ul>
 <hr>
-<h3 id="slide-03致谢与核心参考资料">Slide 03：致谢与核心参考资料</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-03.jpg" alt="Slide 03" loading="lazy" /><figcaption>Slide 03</figcaption></figure>
-<p>本讲大量借鉴并整合了社区与工业界最优质的 ML 系统工程资料：</p>
+<h3 id="slide-04-本讲内容组织">Slide 04 · 本讲内容组织</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-04.jpg" alt="Slide 04：本讲三大组成部分" loading="lazy" /><figcaption>Slide 04：本讲三大组成部分</figcaption></figure>
+<p>今日课程分为三个部分：</p>
 <ul>
-<li><strong>Horace He 的技术博客（Thonk From First Principles）</strong>：从第一性原理剖析 ML 系统与 GPU 瓶颈（<code>horace.io</code> / <code>thonking.ai</code>）；</li>
-<li><strong>CUDA Mode 开源社区</strong>：专注于 CUDA 核函数编写与性能剖析的工程研读小组（<code>github.com/cuda-mode</code>）；</li>
-<li><strong>TPU（现已拓展至 GPU）系统扩展专著（<em>How to Scale Your Model: A Systems View of LLMs on TPUs</em>）</strong>：Google DeepMind 团队编著的硬件与分布式训练圣经；</li>
-<li>其他参考来源：<code>https://nichijou.co/</code>、<code>https://jonathan-hui.medium.com/</code>。</li>
+<li><strong>Part 1</strong>：深入 GPU 内部——工作原理与核心硬件组件（GPUs in depth – how they work and important parts）</li>
+<li><strong>Part 2</strong>：理解 GPU 性能（Understanding GPU performance）</li>
+<li><strong>Part 3</strong>：融会贯通——深度拆解 FlashAttention（Putting it together – unpacking FlashAttention）</li>
 </ul>
 <hr>
-<h3 id="slide-04本讲三大组成部分">Slide 04：本讲三大组成部分</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-04.jpg" alt="Slide 04" loading="lazy" /><figcaption>Slide 04</figcaption></figure>
-<p>本讲内容按以下三部分层层递进：</p>
+<h2 id="part-1深入-gpu-与-tpu-硬件微架构slide-0519">Part 1：深入 GPU 与 TPU 硬件微架构（Slide 05–19）</h2>
+<h3 id="slide-05-背景铺垫算力带来可预测的性能提升">Slide 05 · 背景铺垫：算力带来可预测的性能提升</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-05.jpg" alt="Slide 05：算力与语言模型性能的幂律缩放" loading="lazy" /><figcaption>Slide 05：算力与语言模型性能的幂律缩放</figcaption></figure>
+<p>在语言模型训练中，投入更多计算量往往能够带来高度可预测的性能收益（Often times, compute leads to predictable performance gains for language models）。</p>
 <ul>
-<li><strong>Part 1：深入 GPU 内部（GPUs in depth）</strong>——硬件执行单元、存储层次、SIMT 执行模型与 TPU 横向对比；</li>
-<li><strong>Part 2：理解 GPU 性能（Understanding GPU performance）</strong>——Roofline 模型与六大加速核心法则（控制流发散、低精度、算子融合、重计算、合并访存、分块）；</li>
-<li><strong>Part 3：融会贯通（Putting it together）</strong>——利用上述硬件原则完整拆解 FlashAttention。</li>
+<li><strong>图示解析</strong>（引自 Kaplan et al., <em>Neural Scaling Laws</em>）：
+<ul>
+<li>横轴为训练计算量 Compute（单位：$\text{PetaFLOP/s-days}$，对数刻度 $10^{-6}$ 至 $10^4$），纵轴为验证集损失 Validation Loss（$1.5$ 至 $6$），右侧色条表示模型参数量 Parameters（从深紫 $10^5$ 到亮黄 $10^{11}$）。</li>
+<li>所有不同规模模型的训练曲线共同勾勒出一条清晰的幂律下包络线：
+\[L = 2.57 \cdot C^{-0.048}\]</li>
+</ul>
+</li>
+<li><strong>核心结论</strong>：单靠更快的硬件、更高的硬件利用率以及更好的并行化策略，本身就足以持续推动语言模型进步（至少目前如此）。</li>
 </ul>
 <hr>
-<h2 id="part-1gpu-与-tpu-硬件微架构深度剖析slide-0519">Part 1：GPU 与 TPU 硬件微架构深度剖析（Slide 05–19）</h2>
-<h3 id="slide-05背景铺垫算力带来可预测的模型性能提升">Slide 05：背景铺垫——算力带来可预测的模型性能提升</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-05.jpg" alt="Slide 05" loading="lazy" /><figcaption>Slide 05</figcaption></figure>
-<p><strong>算力扩展与可预测收益</strong>：在语言模型预训练中，投入更多有效算力往往能带来高度可预测的性能提升（Kaplan et al., <em>Neural Scaling Laws</em>）。</p>
-<p>图中展示了验证集损失（Validation Loss）与计算量（Compute, $\text{PetaFLOP/s-days}$）之间的幂律包络线：</p>
-<p>\[L(C) = 2.57 \cdot C^{-0.048}\]</p>
-<p>其中不同颜色曲线代表参数量从 $10^5$ 到 $10^{11}$ 的不同规模模型。结论非常明确：<strong>仅仅依靠更快的硬件、更高的硬件利用率（MFU）以及更优秀的并行化策略，本身就能持续驱动模型能力向前演进（至少在当前阶段如此）</strong>。</p>
-<hr>
-<h3 id="slide-06算力增长从何而来早期的登纳德缩放定律dennard-scaling">Slide 06：算力增长从何而来？早期的登纳德缩放定律（Dennard Scaling）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-06.jpg" alt="Slide 06" loading="lazy" /><figcaption>Slide 06</figcaption></figure>
-<p>图中引用了 Hennessy 与 Patterson 2018 年图灵奖演讲的经典图表《42 Years of Processor Data》（数据由 Horowitz 等人与 Karl Rupp 整理）：</p>
+<h3 id="slide-06-算力缩放的由来早期的登纳德缩放定律">Slide 06 · 算力缩放的由来：早期的登纳德缩放定律</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-06.jpg" alt="Slide 06：42年处理器演进数据与登纳德缩放终结" loading="lazy" /><figcaption>Slide 06：42年处理器演进数据与登纳德缩放终结</figcaption></figure>
+<p>我们如何获得持续的算力增长？早期依赖的是<strong>登纳德缩放定律</strong>（Dennard scaling）。</p>
 <ul>
-<li>纵轴（对数坐标）展示了 1970 至 2020 年间<strong>晶体管数量（橙色三角）</strong>、<strong>单线程性能 SpecINT（蓝色圆点）</strong>、<strong>主频 MHz（绿色方块）</strong>、<strong>典型功耗 Watts（红色倒三角）</strong>与<strong>逻辑核心数（黑色菱形）</strong>的演化趋势；</li>
-<li>在 1980–2000 年代，晶体管尺寸缩小伴随着电压与电容等比例下降，使得主频指数级攀升而芯片功耗密度保持恒定，即<strong>登纳德缩放定律（Dennard Scaling）</strong>；</li>
-<li>然而在 2005 年前后（图中标注 <em>End of Dennard Scaling</em> 与 Herb Sutter 名言 <em>&quot;Free Lunch is Over&quot;</em>），受限于漏电流与散热墙，单核主频停滞在 $3\text{–}4\text{ GHz}$ 附近，单线程性能增长随之放缓，处理器被迫转向多核（Multi-core）与阿姆达尔定律（Amdahl's Law）博弈；</li>
-<li><strong>核心问题</strong>：既然传统的频率与单线程缩放已经枯竭，我们该如何喂饱大语言模型对算力永无止境的胃口？</li>
+<li><strong>图示解析</strong>（<em>42 Years of Processor Data</em>，Hennessy 与 Patterson 2018 年图灵奖演讲叠加在 M. Horowitz 等人与 Karl Rupp 整理的 1970–2020 年微处理器数据之上）：
+<ul>
+<li>五条对数坐标趋势线分别追踪：<strong>晶体管数</strong>（Transistors，千个，橙色三角）、<strong>单线程性能</strong>（Single-Thread Performance，$\text{SpecINT} \times 10^3$，蓝色圆点）、<strong>主频</strong>（Frequency，$\text{MHz}$，绿色方块）、<strong>典型功耗</strong>（Typical Power，$\text{Watts}$，红色倒三角）与<strong>逻辑核心数</strong>（Number of Logical Cores，黑色菱形）。</li>
+<li>历史演进阶段划分为 CISC、RISC 与 Multi-core，图中标出了关键里程碑：摩尔定律（Moore's Law）、F. Brooks 的“没有银弹”（No Silver Bullet）、首次可重构浪潮（First Reconfigurable Wave）、Herb Sutter 2005 年宣告“免费午餐结束了”（Free Lunch is Over）、<strong>登纳德缩放终结</strong>（End of Dennard Scaling）、<strong>阿姆达尔定律</strong>（Amdahl's Law）限制以及 Hennessy 与 Patterson 提出的体系结构“新黄金时代”（A New Golden Age）。</li>
+<li>2005 年后，单核主频停滞在数千 $\text{MHz}$ 平台，功耗封顶在百瓦级，单线程性能增长明显趋缓，芯片转向堆叠多核。</li>
+</ul>
+</li>
+<li><strong>核心问题</strong>：1980–2000 年代的传统缩放方式（登纳德缩放）已经枯竭，我们该如何满足大语言模型永无止境的算力胃口？</li>
 </ul>
 <hr>
-<h3 id="slide-07并行计算接棒gpu-在十年间实现超过-1000-倍缩放">Slide 07：并行计算接棒——GPU 在十年间实现超过 1000 倍缩放</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-07.jpg" alt="Slide 07" loading="lazy" /><figcaption>Slide 07</figcaption></figure>
-<p>引自 NVIDIA 首席科学家 Bill Dally 的 HotChips 主题演讲（<em>Single-Chip Inference Performance - 1000X in 10 years</em>）：</p>
+<h3 id="slide-07-并行缩放持续演进gpu-十年千倍跃迁">Slide 07 · 并行缩放持续演进：GPU 十年千倍跃迁</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-07.jpg" alt="Slide 07：GPU单芯片十年千倍推理性能跃迁" loading="lazy" /><figcaption>Slide 07：GPU单芯片十年千倍推理性能跃迁</figcaption></figure>
+<p>基于 GPU 的并行缩放仍在高速演进，在过去 10 年间实现了超过 <strong>1000 倍</strong> 的算力提升（Parallel scaling with GPUs has scaled &gt; 1000x in 10 years）。</p>
 <ul>
-<li><strong>GPU 并行性能的十年千倍跃迁</strong>（以 Int8 TOPS 衡量的单芯片推理峰值）：
+<li><strong>图示解析</strong>（引自 NVIDIA 首席科学家 Bill Dally 的 HotChips 主题演讲，<em>Single-Chip Inference Performance - 1000X in 10 years</em>）：
 <ul>
-<li><code>K20X</code> (2012, Scalar FP32)：$3.94$</li>
+<li><strong>右侧折线图</strong>（横轴为年份 2012–2023，纵轴为 $\text{Int8 TOPS}$）：
+<ul>
+<li><code>K20X</code>（Scalar FP32）：$3.94$</li>
 <li><code>M40</code>：$6.84$</li>
-<li><code>P100</code> (2016, FP16/DP4A)：$21.20$</li>
-<li><code>V100</code> (2017, HMMA Tensor Cores)：$125.00$</li>
-<li><code>Q8000</code> (2019, IMMA Int8 Tensor Cores)：$261.00$</li>
-<li><code>A100</code> (2020, Structured Sparsity)：$1248.00$</li>
-<li><code>H100</code> (2022, FP8 Transformer Engine)：$4000.00$</li>
+<li><code>P100</code>（FP16 / DP4A）：$21.20$</li>
+<li><code>V100</code>（HMMA Tensor Cores）：$125.00$</li>
+<li><code>Q8000</code>（IMMA Int8 Tensor Cores）：$261.00$</li>
+<li><code>A100</code>（Structured Sparsity）：$1248.00$</li>
+<li><code>H100</code>（FP8 Transformer Engine）：$4000.00$</li>
 </ul>
 </li>
-<li><strong>这 $>1000\times$ 算力增益的四大来源拆解</strong>：
+<li><strong>左侧增益来源拆解</strong>（Gains from）：
 <ol>
-<li><strong>数值表示降位宽（Number Representation）</strong>：从 FP32 到 FP16、Int8、TF32、BF16、FP8，贡献约 <strong>$\sim 16\times$</strong>；</li>
-<li><strong>复杂矩阵指令（Complex Instructions）</strong>：DP4、HMMA（半精度矩阵乘加）、IMMA（整数矩阵乘加）等专用指令，贡献约 <strong>$\sim 12.5\times$</strong>；</li>
-<li><strong>半导体工艺微缩（Process）</strong>：从 $28\text{ nm} \to 16\text{ nm} \to 7\text{ nm} \to 5\text{ nm}$，仅贡献约 <strong>$\sim 2.5\times$</strong>；</li>
-<li><strong>结构化稀疏（Sparsity，如 2:4 稀疏）</strong>：贡献约 <strong>$\sim 2\times$</strong>。</li>
+<li><strong>数值表示</strong>（Number Representation）：FP32、FP16、Int8 及 TF32、BF16，贡献约 <strong>$\sim 16\times$</strong>；</li>
+<li><strong>复杂指令</strong>（Complex Instructions）：DP4、HMMA、IMMA 等矩阵/点积指令，贡献约 <strong>$\sim 12.5\times$</strong>；</li>
+<li><strong>半导体工艺</strong>（Process）：$28\text{ nm} \to 16\text{ nm} \to 7\text{ nm} \to 5\text{ nm}$，仅贡献约 <strong>$\sim 2.5\times$</strong>；</li>
+<li><strong>稀疏化</strong>（Sparsity）：贡献约 <strong>$\sim 2\times$</strong>；</li>
+<li>结合模型效率提升，整体增益超过 $1000\times$。</li>
 </ol>
 </li>
-<li><strong>核心论断</strong>：没有 GPU 的并行扩展，就没有大语言模型的规模化演进（<em>There is no LLM scaling without GPU scaling</em>）。</li>
+</ul>
+</li>
+<li><strong>核心论断</strong>：<em>没有 GPU 的规模化演进，就没有大语言模型的规模化演进</em>（There is no LLM scaling without GPU scaling）。</li>
 </ul>
 <hr>
-<h3 id="slide-08gpu-与-cpu-的根本架构差异">Slide 08：GPU 与 CPU 的根本架构差异</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-08.jpg" alt="Slide 08" loading="lazy" /><figcaption>Slide 08</figcaption></figure>
-<p><strong>CPU 面向少数高速线程优化，GPU 面向海量并发线程优化</strong>（引自 NVIDIA CUDA Refresher 博客）：</p>
+<h3 id="slide-08-gpu-与-cpu-的根本架构差异">Slide 08 · GPU 与 CPU 的根本架构差异</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-08.jpg" alt="Slide 08：CPU与GPU芯片面积分配及线程调度对比" loading="lazy" /><figcaption>Slide 08：CPU与GPU芯片面积分配及线程调度对比</figcaption></figure>
+<p>CPU 针对少量高速线程进行优化，而 GPU 针对海量并发线程进行优化（CPUs optimize for a few, fast threads while GPUs optimize for many many threads）。</p>
 <ul>
-<li><strong>晶体管面积分配对比</strong>（左图）：
+<li><strong>芯片晶体管面积对比</strong>（左图）：
 <ul>
-<li><strong>CPU</strong>：将大量硅片面积投入巨大的<strong>控制单元（Control）</strong>（分支预测、乱序执行、投机执行）和大容量<strong>多级缓存（Cache）</strong>，仅保留少数强大的算术逻辑单元（ALU）；</li>
-<li><strong>GPU</strong>：大幅削减分支预测与复杂控制逻辑、缩小单核缓存，将绝大多数芯片面积用于堆叠密密麻麻的小型计算单元（ALU）。</li>
+<li><strong>CPU</strong>：大面积的<strong>控制单元</strong>（Control）与<strong>缓存</strong>（Cache），配少量大型<strong>算术逻辑单元</strong>（ALU）与外部 DRAM。</li>
+<li><strong>GPU</strong>：大量微小计算单元（ALU）密集排布，每排仅配极简的控制逻辑与小缓存，对分支预测、复杂控制与大缓存的支持大幅缩减（Many tiny compute units (ALUs). Much less support for branching (control, cache)）。</li>
 </ul>
 </li>
-<li><strong>时间轴调度对比</strong>（右图）：
+<li><strong>执行延迟与吞吐对比</strong>（右图，图例：绿色 <code>Processing</code> 执行计算、白色 <code>Waiting for data</code> 等待数据、棕色 <code>Ready to be processed</code> 就绪等待调度）：
 <ul>
-<li><strong>CPU（低延迟处理器，Low Latency）</strong>：力求让单个线程 $T_1 \to T_2 \to T_3 \to T_4$ 尽快完成；当某个线程遭遇缓存未命中而等待数据时，依赖大缓存减少停顿；</li>
-<li><strong>GPU（高吞吐处理器，High Throughput）</strong>：每个线程（Warp）在等待显存数据时存在漫长的空白期（白色 <em>Waiting for data</em>），但 GPU 调度器会零开销地瞬间切换至另一组已就绪的线程（棕色 <em>Ready to be processed</em> $\to$ 绿色 <em>Processing</em>），通过海量线程交错隐藏访存延迟，最大化单位时间内处理的数据总量。</li>
+<li><strong>CPU 核心——低延迟处理器</strong>（Low Latency Processor）：针对延迟优化，力求每个线程（$T_1, T_2, T_3, T_4$）尽快独立执行完毕。</li>
+<li><strong>GPU——高吞吐处理器</strong>（High Throughput Processor）：针对总吞吐量（单位时间处理的总数据量）优化。当线程 $T_1$ 等待显存数据时，硬件立刻切走执行 $T_2, T_3, T_4$ 等已就绪线程，以海量并发隐藏访存延迟。</li>
 </ul>
 </li>
+<li><strong>参考来源</strong>：<a href="https://developer.nvidia.com/blog/cuda-refresher-reviewing-the-origins-of-gpu-computing/">CUDA Refresher: Reviewing the Origins of GPU Computing</a>。</li>
 </ul>
 <hr>
-<h3 id="slide-09gpu-的硬件解剖计算执行单元">Slide 09：GPU 的硬件解剖（计算执行单元）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-09.jpg" alt="Slide 09" loading="lazy" /><figcaption>Slide 09</figcaption></figure>
-<p>以 NVIDIA <strong>GA100 完整芯片（128 个 SM）</strong> 为例展示 GPU 计算单元的层次结构：</p>
+<h3 id="slide-09-gpu-硬件剖析执行单元">Slide 09 · GPU 硬件剖析：执行单元</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-09.jpg" alt="Slide 09：GA100流式多处理器SM与全芯片执行单元剖析" loading="lazy" /><figcaption>Slide 09：GA100流式多处理器SM与全芯片执行单元剖析</figcaption></figure>
+<p>本页以 NVIDIA GA100 架构图为例，展示 GPU 执行单元的两级层级结构：</p>
 <ul>
-<li><strong>芯片级（Full GPU）</strong>：整块 GPU 芯片包含大量彼此独立的<strong>流式多处理器（SM, Streaming Multiprocessor）</strong>，不同 SM 并行独立地执行各自被分派的线程块（Blocks / Jobs）。</li>
-<li><strong>SM 内部微架构（左图放大）</strong>：
+<li><strong>右图（GA100 完整 GPU，含 128 个 SM）</strong>：GPU 内部包含大量<strong>流式多处理器</strong>（SM，Streaming Multiprocessors），每个 SM 能够独立执行<strong>线程块</strong>（blocks / jobs）；芯片中部蓝色区域为共享的 L2 缓存，顶部为 PCIe 4.0 主机接口，底部为 NVLink 接口，左右两侧为 HBM2 显存控制器。</li>
+<li><strong>左图（单个 SM 内部放大结构）</strong>：每个 SM 划分为 4 个处理子分区（Sub-partition），每个子分区包含 L0 指令缓存、Warp 调度器（Warp Scheduler，32 线程/周期）、分派单元（Dispatch Unit）、寄存器文件（Register File，$16{,}384 \times 32\text{-bit}$）、大量 INT32/FP32/FP64 计算核心（SP，Streaming Processors）、一个 Tensor Core、多个加载/存储单元（LD/ST）与特殊函数单元（SFU）；底部共享 $192\text{ KB}$ 的 L1 数据缓存/共享内存与纹理单元（Tex）。</li>
+<li><strong>核心总结</strong>：
 <ul>
-<li>顶部为共享的 L1 指令缓存（L1 Instruction Cache）；</li>
-<li>内部通常划分为 4 个对称的处理分区（Sub-partitions / Processing Blocks），每个分区包含：
-<ul>
-<li>L0 指令缓存、<strong>Warp 调度器（Warp Scheduler, 32 threads/clk）</strong>与指令分派单元（Dispatch Unit）；</li>
-<li><strong>寄存器文件（Register File, $16{,}384 \times 32\text{-bit}$）</strong>（即每个 SM 总计 $256\text{ KB}$ 寄存器文件）；</li>
-<li>大量标量/向量<strong>流式处理器（SP, Streaming Processor / CUDA Core）</strong>（包含 INT32、FP32、FP64 单元），并行执行线程；</li>
-<li>专用的 <strong>Tensor Core</strong>（张量核心，用于高速矩阵乘加）；</li>
-<li>加载/存储单元（LD/ST）与特殊函数单元（SFU，负责 <code>sin</code>、<code>cos</code>、<code>exp</code>、<code>rsqrt</code> 等超越函数）。</li>
-</ul>
-</li>
-<li>底部为该 SM 内部所有分区共享的 <strong>192 KB L1 数据缓存 / 共享内存（L1 Data Cache / Shared Memory）</strong> 与纹理单元（Tex）。</li>
+<li>GPU 拥有大量<strong>流式多处理器</strong>（SM），相互独立地执行<strong>线程块</strong>（blocks / jobs）。</li>
+<li>每个 SM 内部进一步包含大量<strong>流式处理器</strong>（SP，Streaming Processor），能够并行执行<strong>线程</strong>（threads）。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h3 id="slide-10gpu-的硬件解剖存储层次与延迟">Slide 10：GPU 的硬件解剖（存储层次与延迟）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-10.jpg" alt="Slide 10" loading="lazy" /><figcaption>Slide 10</figcaption></figure>
-<p><strong>越靠近 SM 的存储越快、越昂贵；越远离 SM 的存储容量越大、延迟越高</strong>：</p>
+<h3 id="slide-10-gpu-硬件剖析存储层次">Slide 10 · GPU 硬件剖析：存储层次</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-10.jpg" alt="Slide 10：GPU存储层次延迟表与GA100芯片晶圆实拍标注" loading="lazy" /><figcaption>Slide 10：GPU存储层次延迟表与GA100芯片晶圆实拍标注</figcaption></figure>
+<p><strong>核心原则</strong>：存储器距离 SM 越近，速度就越快——L1 缓存与共享内存位于 SM <strong>内部</strong>，L2 缓存在芯片晶圆上（on die），而全局显存（Global memory）则是紧邻 GPU 芯片的独立存储颗粒。</p>
 <ul>
-<li><strong>各级存储物理位置</strong>：
-<ul>
-<li><strong>L1 缓存与共享内存（Shared Memory）</strong>：位于每个 SM 芯片内部（片上 SRAM）；</li>
-<li><strong>L2 缓存</strong>：位于 GPU 裸片（Die）中央，由全芯片所有 SM 共享（如 GA100 配备 $48\text{ MB}$ L2 Cache，分为两个 $24\text{ MiB}$ 分区，图中蓝色部分）；</li>
-<li><strong>全局显存（Global Memory / HBM）</strong>：位于 GPU 核心旁边的独立高带宽内存堆叠芯片（图中四周的 HBM2e PHY 与内存控制器，TSMC 7nm GA100 裸片面积约 $826\text{ mm}^2$，含划片道 $836.66\text{ mm}^2$）。左下角展示了板级互联（GPU 核心、紧邻的 VRAM、供电 VRM、PCIe 主板接口、NVLink 互联接口、DPU 与网络接口）。</li>
-</ul>
-</li>
-<li><strong>访存延迟实测表（Table IV: Memory Accesses Latencies, CPI cycles）</strong>：</li>
+<li><strong>左上表格（Table IV：各存储层次访存延迟，单位：时钟周期 CPI）</strong>：</li>
 </ul>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th>存储层级</th>
-<th>访问延迟（时钟周期 cycles）</th>
+<th style="text-align:left">存储类型（Memory type）</th>
+<th style="text-align:center">延迟周期（CPI / cycles）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>全局内存（Global Memory / HBM）</td>
-<td>$290$</td>
+<td style="text-align:left">全局内存（Global memory）</td>
+<td style="text-align:center">290</td>
 </tr>
 <tr>
-<td>L2 缓存（L2 Cache）</td>
-<td>$200$</td>
+<td style="text-align:left">L2 缓存（L2 cache）</td>
+<td style="text-align:center">200</td>
 </tr>
 <tr>
-<td>L1 缓存（L1 Cache）</td>
-<td>$33$</td>
+<td style="text-align:left">L1 缓存（L1 cache）</td>
+<td style="text-align:center">33</td>
 </tr>
 <tr>
-<td>共享内存（Shared Memory, ld/st）</td>
-<td>$23 / 19$</td>
+<td style="text-align:left">共享内存（Shared Memory, ld/st）</td>
+<td style="text-align:center">23 / 19</td>
 </tr>
 </tbody>
 </table></div>
 <ul>
-<li><strong>经济与性能权衡</strong>：片上 SRAM（Shared Memory / Cache）单位容量的造价约为片外 DRAM（Global Memory / HBM）的 <strong>$100\times$</strong>，但访问速度大约快 <strong>$8\times$</strong> 以上（延迟低一个数量级，带宽高一个数量级）。</li>
-</ul>
-<hr>
-<h3 id="slide-11gpu-的软件执行模型threads-blocks-warps">Slide 11：GPU 的软件执行模型（Threads / Blocks / Warps）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-11.jpg" alt="Slide 11" loading="lazy" /><figcaption>Slide 11</figcaption></figure>
-<p>GPU 的并行执行抽象由三大核心实体构成：</p>
-<ol>
-<li><strong>线程（Threads）</strong>：并行执行实际计算任务的基本单元——所有线程执行相同的指令流但处理不同的输入数据，即 <strong>SIMT（Single Instruction, Multiple Threads，单指令多线程）</strong> 模型。</li>
-<li><strong>线程块（Blocks）</strong>：由若干线程组成的逻辑组（例如图中一个 CUDA 程序包含 Block 0..Block 4095，每个 Block 含 $256$ 个线程）。每个 Block 被整体调度并驻留在一个 SM 上运行，Block 内部的所有线程共享同一块片上 Shared Memory 并可同步。</li>
-<li><strong>线程束（Warp）</strong>：硬件调度与执行的最小物理粒度——线程始终以 <strong>32 个连续编号的线程</strong> 为一组构成一个 Warp 同步执行。例如 256 线程的 Block 会被拆分为 8 个 Warp（Warp 0..Warp 7），由 SM 内的 4 个 Warp 调度器在就绪时分派至流水线（INT32/FP32 等核心）执行。</li>
-</ol>
-<hr>
-<h3 id="slide-12gpu-的逻辑内存模型">Slide 12：GPU 的逻辑内存模型</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-12.jpg" alt="Slide 12" loading="lazy" /><figcaption>Slide 12</figcaption></figure>
-<p>在 CUDA 编程模型中，不同存储空间具有严格的作用域与生命周期边界：</p>
+<li><strong>左下插图</strong>：加速卡硬件实物剖面标注，展示 GPU 芯片居中，显存颗粒（VRAM）紧贴 GPU 芯片旁布局，周围分布供电模块（VRM）、DPU、互联接口、网络接口与主板接口。</li>
+<li><strong>右图（NVIDIA GA100 7nm TSMC 晶圆实拍与 Locuza 2021 年 6 月标注）</strong>：
 <ul>
-<li><strong>设备端代码（Device Code）可读写范围</strong>：
-<ul>
-<li><strong>每线程私有（Per-thread）</strong>：<strong>寄存器（Registers）</strong> 与 <strong>本地内存（Local Memory，实质是寄存器溢出到片外 DRAM 的区域）</strong>；</li>
-<li><strong>每线程块共享（Per-block）</strong>：<strong>共享内存（Shared Memory）</strong>，Block 内各线程可通过它高速协作；</li>
-<li><strong>全网格共享（Per-grid）</strong>：<strong>全局内存（Global Memory）</strong>（可读写）与 <strong>常量内存（Constant Memory，设备端只读）</strong>。</li>
+<li>完整配置：<code>8x GPC</code>、<code>64x TPC</code>、<code>128x SM</code>、<code>8192 FP32 Units</code>、<code>4096 FP64 Units</code>、<code>48MB L2 Cache</code>（由中央左右两个 $24\text{ MiB}$ L2 分区组成，每侧含 $24 \times 0.5\text{ MiB} = 12\text{ MiB}$ 上下块）、<code>6144-Bit HBM2(e)</code>（位于芯片上下边缘的 HBM2(e) PHY 与 $3 \times 512\text{-Bit}$ 显存控制器）；晶圆面积含切割道为 $836.66\text{ mm}^2$（不含切割道约 $826\text{ mm}^2$）。</li>
 </ul>
 </li>
-<li><strong>主机端（Host Code）</strong>：负责在 Host 内存与 Device 端的 Global / Constant Memory 之间传输数据。</li>
-<li><strong>核心推论</strong>：每个线程访问自己的寄存器和块内 Shared Memory 极快；但<strong>任何需要跨 Block 传递的信息，都必须写回并读取慢速的 Global Memory</strong>（这意味着跨 Block 通信不仅延迟高，还常伴随着 Kernel 边界同步）。</li>
+<li><strong>底部要点</strong>：SRAM（共享内存/缓存）的单位面积成本比 DRAM（全局显存）昂贵得多（约 <strong>100 倍</strong>），但速度也快了约 <strong>8 倍</strong>（按延迟更是快一个数量级）。</li>
 </ul>
 <hr>
-<h3 id="slide-13支线对比google-tpu-的架构有何不同">Slide 13：支线对比——Google TPU 的架构有何不同？</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-13.jpg" alt="Slide 13" loading="lazy" /><figcaption>Slide 13</figcaption></figure>
-<p>从宏观顶层架构来看，GPU、TPU 及其他现代 AI 加速器非常相似：<strong>核心结构 = 轻量级控制单元 + 高速（大型）矩阵乘法单元 + 高速片上/片外存储</strong>。</p>
-<p>图中展示了 <strong>TPU TensorCore 的抽象架构（引自 <em>How to Scale Your Model</em>）</strong>：</p>
+<h3 id="slide-11-gpu-的执行模型">Slide 11 · GPU 的执行模型</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-11.jpg" alt="Slide 11：CUDA线程、线程块与Warp执行模型示意图" loading="lazy" /><figcaption>Slide 11：CUDA线程、线程块与Warp执行模型示意图</figcaption></figure>
+<p>GPU 的执行模型中有三个核心角色（There are 3 important players in the execution model）：</p>
 <ul>
-<li><strong>标量单元（Scalar Unit）+ SMEM</strong>：充当轻量级控制&quot;CPU&quot;，负责向 VPU 和 MXU 分派指令；</li>
-<li><strong>向量处理单元（VPU, Vector Unit）+ 向量内存（VMEM, Vector Memory）</strong>：执行逐元素（elementwise）向量操作（如激活函数、Softmax 归约），并负责将数据装入 MXU；</li>
-<li><strong>矩阵乘法单元（MXU, Matrix Multiply Unit）</strong>：基于大型脉动阵列（Systolic Array）执行矩阵乘法，是芯片绝对的 FLOP/s 引擎；</li>
-<li><strong>HBM（高带宽内存）</strong>：存储权重、激活值、优化器状态与新批次数据；HBM 带宽决定了数据往返计算单元的速度上限。</li>
+<li><strong>线程</strong>（Threads）：实际并行干活的最小单元——所有线程执行相同的指令，但处理不同的输入数据，即<strong>单指令多线程</strong>（SIMT）。</li>
+<li><strong>线程块</strong>（Blocks）：由一组线程构成的集合。每个线程块被分派到某一个 SM 上运行，并独占该块专属的共享内存（Shared Memory）。</li>
+<li><strong>线程束</strong>（Warp）：线程始终以 32 个连续编号的线程为一组，构成一个 Warp 同步调度执行。</li>
 </ul>
-<p><strong>GPU 与 TPU 的关键设计差异</strong>：</p>
+<p><strong>上方图示流程解析</strong>：</p>
 <ol>
-<li><strong>片间互联方式</strong>：多芯片如何组网（将在并行计算章节详述，TPU 采用 2D/3D Torus ICI 直连，GPU 采用 NVLink + NVSwitch）；</li>
-<li><strong>无 Warp 调度机制（No warps, just blocks）</strong>：TPU 抛弃了 GPU 细粒度多线程与硬件 Warp 上下文切换，改为面向大块数据的静态编译器调度（XLA），由此带来<strong>矩阵乘（matmul）与非矩阵乘（non-matmul）之间截然不同的硅片权衡</strong>：<strong>GPU 拥有大量较小的 SM，而 TPU 拥有极少但规模巨大的 TensorCore（但两者总矩阵乘峰值算力相近）</strong>。</li>
+<li>左侧蓝框表示一个 CUDA 程序（配置为每块 256 个线程，共 <code>Block 0</code> 至 <code>Block 4095</code>），调度器将各个线程块分派（assign to an SM）到芯片上的不同 SM；</li>
+<li>中间黄框展示单个 <code>Block i</code> 被划分为 8 个 Warp（<code>Warp 0</code> 至 <code>Warp 7</code>，每个 Warp 含 32 个线程）；</li>
+<li>右侧展示单个 SM 内的 4 个 Warp 调度器（<code>Warp Scheduler 0</code> 至 <code>3</code>）：当 <code>Warp 1</code> 就绪（ready）时，由 <code>Warp Scheduler 0</code> 将其第 10 条指令发射到下方的 INT32/FP32 执行单元阵列表上并行执行。</li>
 </ol>
 <hr>
-<h3 id="slide-14gpu-vs-tpu-组件与硬件规格对照表">Slide 14：GPU vs TPU 组件与硬件规格对照表</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-14.jpg" alt="Slide 14" loading="lazy" /><figcaption>Slide 14</figcaption></figure>
-<p>本页直接给出了 <strong>NVIDIA H100 与 Google TPU v5p 的微架构组件映射与量化规格对比</strong>（引自 <code>https://jax-ml.github.io/scaling-book/gpus/</code>）：</p>
-<p><strong>组件功能映射表</strong>：</p>
+<h3 id="slide-12-gpu-的存储模型">Slide 12 · GPU 的存储模型</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-12.jpg" alt="Slide 12：CUDA设备端与主机端存储模型层级图" loading="lazy" /><figcaption>Slide 12：CUDA设备端与主机端存储模型层级图</figcaption></figure>
+<p>每个线程都可以访问自己的私有寄存器，以及所在线程块内部的共享内存；而<strong>需要跨线程块传递的信息，则必须通过全局内存进行读写，速度极慢</strong>（Information that goes across blocks need to be read/written to global memory (slow)）。</p>
+<p><strong>图示内容完整译文</strong>：</p>
+<ul>
+<li><strong>设备端代码</strong>（Device code）可以：
+<ul>
+<li>读写每线程私有的<strong>寄存器</strong>（R/W per-thread registers）</li>
+<li>读写每线程私有的<strong>局部内存</strong>（R/W per-thread local memory）</li>
+<li>读写每线程块共享的<strong>共享内存</strong>（R/W per-block shared memory）</li>
+<li>读写整个网格共享的<strong>全局内存</strong>（R/W per-grid global memory）</li>
+<li>只读整个网格共享的<strong>常量内存</strong>（Read only per-grid constant memory）</li>
+</ul>
+</li>
+<li><strong>主机端代码</strong>（Host code）可以：
+<ul>
+<li>在主机（Host）与设备端网格的全局内存、常量内存之间传输数据（Transfer data to/from per grid global and constant memories）。</li>
+</ul>
+</li>
+<li><strong>右侧结构图</strong>：一个网格（Grid）内包含多个线程块（如 <code>Block (0, 0)</code>、<code>Block (0, 1)</code>）；块内线程（如 <code>Thread (0, 0)</code>、<code>Thread (1, 0)</code>）各自拥有独立寄存器，共同读写本块的 <code>Shared Memory</code>，并均可访问底部的 <code>Global Memory</code> 与 <code>Constant Memory</code>。</li>
+</ul>
+<hr>
+<h3 id="slide-13-延伸对比google-tpu-架构概览">Slide 13 · 延伸对比：Google TPU 架构概览</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-13.jpg" alt="Slide 13：TPU TensorCore抽象布局与GPU架构共性差异" loading="lazy" /><figcaption>Slide 13：TPU TensorCore抽象布局与GPU架构共性差异</figcaption></figure>
+<p>从高层架构来看，GPU、TPU 以及众多其他 AI 加速器本质上是相似的（GPUs, TPUs, and many other accelerators are at a high level, similar）。</p>
+<ul>
+<li><strong>图示解析</strong>（<em>Abstract layout of a TPU TensorCore</em>）：
+<ul>
+<li><strong>标量单元</strong>（Scalar Unit）：类似精简 CPU，负责向 VPU 和 MXU 派发指令，连接标量内存（Smem）。</li>
+<li><strong>向量处理单元</strong>（VPU，Vector Unit）：执行逐元素运算（例如激活函数），并负责将数据送入 MXU；直连片上<strong>向量内存</strong>（Vmem，Vector Memory）。</li>
+<li><strong>矩阵乘法单元</strong>（MXU，Matrix Multiply Unit）：专门执行大规模矩阵乘法，是整颗芯片 FLOP/s 算力的核心引擎。</li>
+<li><strong>高带宽显存</strong>（HBM，High Bandwidth Memory）：存放模型权重、激活值、优化器状态及新批次数据等；Vmem 与 HBM 之间的红箭头标示 <strong>HBM 带宽</strong>，决定了数据进出计算单元的速率上限。</li>
+</ul>
+</li>
+<li><strong>右侧对比注解</strong>：GPU 拥有<strong>更多数量</strong>的 SM，而 TPU 拥有<strong>更少数量</strong>的 Tensor Core（TC），但两者具备相近的总体矩阵乘法算力。</li>
+<li><strong>核心共同结构</strong>（Core structure）：轻量级控制单元 + 极快（且庞大）的矩阵乘法单元 + 高速片上与片外存储。</li>
+<li><strong>主要差异</strong>（Differences）：
+<ol>
+<li>加速器之间的互联组网方式不同（将在并行计算一讲中详述）；</li>
+<li>TPU 没有 Warp 概念，仅以粗粒度向量/矩阵块运作——这带来了矩阵乘法与非矩阵乘法算子之间的工程权衡。</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-14-延伸对比gpu-与-tpu-硬件规格对照">Slide 14 · 延伸对比：GPU 与 TPU 硬件规格对照</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-14.jpg" alt="Slide 14：GPU与TPU概念映射表及H100与TPU v5p数量对比" loading="lazy" /><figcaption>Slide 14：GPU与TPU概念映射表及H100与TPU v5p数量对比</figcaption></figure>
+<p>本页引用自 <a href="https://jax-ml.github.io/scaling-book/gpus/">How to Scale Your Model: GPUs</a>，用两张表格给出 GPU（NVIDIA H100）与 TPU（Google TPU v5p）的精确组件映射与规模对照：</p>
+<p><strong>表 1：GPU 与 TPU 架构概念一一映射</strong></p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th>GPU 组件</th>
-<th>TPU 组件</th>
-<th>核心定位</th>
+<th style="text-align:left">GPU 组件</th>
+<th style="text-align:left">TPU 组件</th>
+<th style="text-align:left">功能说明（What is it?）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Streaming Multiprocessor (SM)</td>
-<td>Tensor Core</td>
-<td>包含其余子单元的基础计算核&quot;单元&quot;</td>
+<td style="text-align:left">Streaming Multiprocessor (SM)</td>
+<td style="text-align:left">Tensor Core</td>
+<td style="text-align:left">包含其他计算与存储子单元的核心“计算细胞”</td>
 </tr>
 <tr>
-<td>Warp Scheduler</td>
-<td>VPU (Vector Processing Unit)</td>
-<td>向量/SIMD 算术控制与执行单元</td>
+<td style="text-align:left">Warp Scheduler</td>
+<td style="text-align:left">VPU</td>
+<td style="text-align:left">SIMD 向量算术调度/执行单元</td>
 </tr>
 <tr>
-<td>CUDA Core</td>
-<td>VPU ALU</td>
-<td>通用标量/向量算术逻辑单元（SIMD ALU）</td>
+<td style="text-align:left">CUDA Core</td>
+<td style="text-align:left">VPU ALU</td>
+<td style="text-align:left">SIMD 算术逻辑单元</td>
 </tr>
 <tr>
-<td>SMEM (L1 Cache)</td>
-<td>VMEM</td>
-<td>紧贴计算单元的高速片上缓存/暂存器</td>
+<td style="text-align:left">SMEM (L1 Cache)</td>
+<td style="text-align:left">VMEM</td>
+<td style="text-align:left">高速片上缓存/暂存器内存</td>
 </tr>
 <tr>
-<td>Tensor Core</td>
-<td>MXU (Matrix Multiply Unit)</td>
-<td>专用矩阵乘法加速器</td>
+<td style="text-align:left">Tensor Core</td>
+<td style="text-align:left">MXU</td>
+<td style="text-align:left">专用矩阵乘法单元</td>
 </tr>
 <tr>
-<td>HBM (aka GMEM)</td>
-<td>HBM</td>
-<td>高带宽、大容量的片外主存</td>
+<td style="text-align:left">HBM (aka GMEM)</td>
+<td style="text-align:left">HBM</td>
+<td style="text-align:left">高带宽、大容量的主显存</td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>H100 vs TPU v5p 规模数量对比</strong>：</p>
+<p><strong>表 2：NVIDIA H100 与 TPU v5p 硬件规格数量对比</strong></p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th>GPU / TPU 维度</th>
-<th>H100 规格</th>
-<th>TPU v5p 规格</th>
+<th style="text-align:left">GPU 组件</th>
+<th style="text-align:left">TPU 组件</th>
+<th style="text-align:center">H100 数量/容量</th>
+<th style="text-align:center">TPU v5p 数量/容量</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>SM / Tensor Core 数量</td>
-<td>$132$</td>
-<td>$2$</td>
+<td style="text-align:left">SM（流式多处理器）</td>
+<td style="text-align:left">Tensor Core</td>
+<td style="text-align:center">132</td>
+<td style="text-align:center">2</td>
 </tr>
 <tr>
-<td>Warp Scheduler / VPU slots</td>
-<td>$528$</td>
-<td>$8$</td>
+<td style="text-align:left">Warp Scheduler</td>
+<td style="text-align:left">VPU slots</td>
+<td style="text-align:center">528</td>
+<td style="text-align:center">8</td>
 </tr>
 <tr>
-<td>SMEM (L1 cache) / VMEM 总容量</td>
-<td>$32\text{ MB}$</td>
-<td>$128\text{ MB}$</td>
+<td style="text-align:left">SMEM（L1 缓存）</td>
+<td style="text-align:left">VMEM</td>
+<td style="text-align:center">32 MB</td>
+<td style="text-align:center">128 MB</td>
 </tr>
 <tr>
-<td>Registers / Vector Registers (VRegs)</td>
-<td>$32\text{ MB}$</td>
-<td>$256\text{ kB}$</td>
+<td style="text-align:left">Registers（寄存器）</td>
+<td style="text-align:left">Vector Registers (VRegs)</td>
+<td style="text-align:center">32 MB</td>
+<td style="text-align:center">256 kB</td>
 </tr>
 <tr>
-<td>Tensor Core / MXU 数量</td>
-<td>$528$</td>
-<td>$8$</td>
+<td style="text-align:left">Tensor Core</td>
+<td style="text-align:left">MXU</td>
+<td style="text-align:center">528</td>
+<td style="text-align:center">8</td>
 </tr>
 </tbody>
 </table></div>
+<ul>
+<li><strong>核心结论</strong>：尽管物理拆分粒度迥异（H100 是“细粒度多核心 + 大寄存器文件”，TPU v5p 是“极少大核心 + 超大 VMEM 与巨型脉动阵列 MXU”），其<strong>核心结构</strong>依然是统一的——轻量控制、高速大型矩阵乘单元与高速存储层次。</li>
+</ul>
+<hr>
+<h3 id="slide-15-gpu-模型的三大核心优势">Slide 15 · GPU 模型的三大核心优势</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-15.jpg" alt="Slide 15：GPU架构模型的三大核心优势" loading="lazy" /><figcaption>Slide 15：GPU架构模型的三大核心优势</figcaption></figure>
+<ul>
+<li><strong>易于扩展高负载任务</strong>：只需在硅片上增加更多 SM 即可平滑扩展算力（Easily scales up hard workloads by adding more SMs）。</li>
+<li><strong>得益于 SIMT 模型而相对容易编程</strong>（Easy (?) to program due to the SIMT model）：
+<ul>
+<li>中间示意图展示了 SIMT（1 条指令驱动多个线程）的硬件实现：顶部一个<strong>指令译码器与 Warp 调度器</strong>（Instruction Decoder and Warp Scheduler）向下方一排绿色 CUDA 核心广播同一条指令，每个核心连接各自的私有寄存器（registers），构成独立线程（thread）。开发者只需编写单线程视角的代码即可映射到成千上万个线程。</li>
+</ul>
+</li>
+<li><strong>线程极其轻量，可随时暂停与恢复</strong>（Threads are 'lightweight' and can be stopped and started）：
+<ul>
+<li>底部复用高吞吐调度时间轴图：由于每个线程的状态完整驻留在片上寄存器文件中，Warp 之间切换几乎零开销，可充分利用线程等待数据的空窗期保持计算单元满载。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-16-gpu-作为高速矩阵乘法器的起源">Slide 16 · GPU 作为高速矩阵乘法器的起源</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-16.jpg" alt="Slide 16：2001年利用图形硬件加速矩阵乘法的早期论文节选" loading="lazy" /><figcaption>Slide 16：2001年利用图形硬件加速矩阵乘法的早期论文节选</figcaption></figure>
+<p>在 NVIDIA GPU 的早期阶段，硬件仅提供<strong>可编程着色器</strong>（programmable shaders）。研究人员通过“硬核魔改”图形渲染管线来执行矩阵乘法（Early days of NVIDIA GPUs – programmable shaders. Researchers hacked this to do matmuls）。</p>
+<p><strong>图示文献节选译文</strong>（E. Scott Larsen &amp; David McAllister，北卡罗来纳大学教堂山分校，<em>Fast Matrix Multiplies using Graphics Hardware</em>）：</p>
+<ul>
+<li><strong>实现观察与调优细节</strong>（Implementation）：
+<ul>
+<li><strong>刷新率</strong>（Refresh Rate）：将显示器刷新率调至最低可带来边际性能提升（约 $10\%$）；</li>
+<li><strong>RGBA 打包</strong>（RGBA）：将红、绿、蓝与透明通道设为不同数值，可把 4 个浮点数打包进单个像素中同时计算；</li>
+<li><strong>纹理格式</strong>（Texture Format）：在 OpenGL 中将纹理创建与回读格式从 <code>RGBA</code> 改为 <code>ABGR_EXT</code>，在目标硬件上带来约 $40\%$ 的加速——原因是驱动无需在应用格式与显卡原生格式之间反复重排数据；</li>
+<li><strong>全屏模式</strong>（Full Screen）：全屏运行比窗口化运行具备更高性能；</li>
+<li>其他多项杂项优化带来不足 $1\%$ 的微弱增益。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-17-专用矩阵硬件tensor-core-让矩阵乘法快十倍以上">Slide 17 · 专用矩阵硬件：Tensor Core 让矩阵乘法快十倍以上</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-17.jpg" alt="Slide 17：历代GPU矩阵乘法与非矩阵乘法FLOP/s对比曲线" loading="lazy" /><figcaption>Slide 17：历代GPU矩阵乘法与非矩阵乘法FLOP/s对比曲线</figcaption></figure>
+<p>专用矩阵乘法硬件的出现，使矩阵乘法成为 GPU 上速度极快且地位特殊的运算（New matmul hardware means matmuls are fast and special）。</p>
+<ul>
+<li><strong>图示解析</strong>（<em>Matmul vs. non-matmul FLOPS across GPUs</em>）：
+<ul>
+<li>横轴依次为历代 GPU：<code>K80</code>、<code>M80</code>、<code>P100</code>、<code>V100</code>、<code>A100</code>、<code>H100</code>；纵轴为对数刻度的吞吐量（$\text{TFLOP/s}$，从 $10^1$ 到 $10^3$）。</li>
+<li>在 <code>P100</code> 之前，橙线（<code>matmul</code>）与蓝线（<code>non-matmul</code>）完全重合，徘徊在 $10\text{ TFLOP/s}$ 附近。</li>
+<li>自 <code>V100</code> 引入 Tensor Core 起，橙线陡然跃升至超过 $100\text{ TFLOP/s}$，到 <code>A100</code> 突破 $300\text{ TFLOP/s}$，到 <code>H100</code> 接近 $1000\text{ TFLOP/s}$；同期蓝线（非矩阵乘浮点算力）仅缓慢增长至数十 $\text{TFLOP/s}$。</li>
+</ul>
+</li>
+<li><strong>核心结论</strong>：
+<ul>
+<li><strong>Tensor Core</strong>（最早引入于 Volta/V 系列与 Turing/T 系列）是专为矩阵乘法打造的硬件电路。</li>
+<li><strong>矩阵乘法比其他普通浮点运算快 10 倍以上</strong>（Matmuls are &gt;10x faster than other floating point ops!）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-18-内存墙算力增速远超显存与互联带宽">Slide 18 · 内存墙：算力增速远超显存与互联带宽</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-18.jpg" alt="Slide 18：20年间峰值算力、DRAM带宽与互联带宽增长对比" loading="lazy" /><figcaption>Slide 18：20年间峰值算力、DRAM带宽与互联带宽增长对比</figcaption></figure>
+<p>算力（FLOPs）的扩展速度远远超过内存带宽——如何持续给计算单元“喂饱”数据变得极其困难（FLOPs scale faster than memory – it's hard to keep our compute units fed with data!）。</p>
+<ul>
+<li><strong>图示解析</strong>（<em>Scaling of Peak hardware FLOPS, and Memory/Interconnect Bandwidth</em>，1996–2023 年归一化增长倍数，引自 <a href="https://medium.com/riselab/ai-and-memory-wall-2cb4265cb0b8">RISELab: AI and Memory Wall</a>）：
+<ul>
+<li><strong>硬件峰值算力</strong>（HW FLOPS，黑色散点与灰线，标注 <code>R10000</code>、<code>Pentium II Xeon</code>、<code>Itanium 2</code>、<code>GTX 580</code>、<code>K40</code>、<code>KNL</code>、<code>TPUv3</code>、<code>A100</code>、<code>TPUv4</code>、<code>H100</code>）：<strong>20 年增长 $60{,}000\times$</strong>（每 2 年增长 $3.0\times$）。</li>
+<li><strong>显存带宽</strong>（DRAM BW，绿色散点与绿线，从 <code>GDDR3</code>、<code>GDDR4</code>、<code>GDDR5</code> 到 <code>HBM</code>、<code>HBM2</code>、<code>HBM2E</code>）：<strong>20 年仅增长 $100\times$</strong>（每 2 年增长 $1.6\times$）。</li>
+<li><strong>芯片互联带宽</strong>（Interconnect BW，蓝色散点与蓝线，从 <code>PCIe 1.0a</code>、<code>2.0</code>、<code>3.0</code> 到 <code>NVLink 1.0</code>、<code>PCIe 5.0</code>、<code>NVLink 4.0</code>）：<strong>20 年仅增长 $30\times$</strong>（每 2 年增长 $1.4\times$）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-19-part-1-小结gpu-的本质与工作方式">Slide 19 · Part 1 小结：GPU 的本质与工作方式</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-19.jpg" alt="Slide 19：Part 1 GPU微架构核心要点回顾" loading="lazy" /><figcaption>Slide 19：Part 1 GPU微架构核心要点回顾</figcaption></figure>
+<p>Part 1 的三点核心总结（右侧附对应缩略图：GA100 SM 布局图、算力与带宽剪刀差图、存储延迟表）：</p>
+<ol>
+<li><strong>大规模并行</strong>：GPU 本质上是高度并行的机器——将同一套指令施加到成千上万个工作单元上执行（GPUs are massively parallel – same instructions applied across many workers）。</li>
+<li><strong>算力增速远超内存</strong>：硬件算力（尤其是矩阵乘法算力）的扩张速度大幅领先于内存带宽（Compute (and esp matmuls) have scaled faster than memory）。</li>
+<li><strong>敬畏存储层次</strong>：唯有尊重并顺应片上/片外存储层次结构，算法才能在 GPU 上真正跑得快（We have to respect the memory hierarchy to make things go fast）。</li>
+</ol>
+<hr>
+<h2 id="part-2gpu-性能模型与加速核心法则slide-2049">Part 2：GPU 性能模型与加速核心法则（Slide 20–49）</h2>
+<h3 id="slide-20-part-2-引言在-gpu-上加速机器学习负载">Slide 20 · Part 2 引言：在 GPU 上加速机器学习负载</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-20.jpg" alt="Slide 20：方阵乘法实测FLOP/s曲线展示GPU性能复杂性" loading="lazy" /><figcaption>Slide 20：方阵乘法实测FLOP/s曲线展示GPU性能复杂性</figcaption></figure>
+<p><strong>Part 2：让机器学习负载在 GPU 上高速运行</strong>（Making ML workloads fast on a GPU）。</p>
+<p>即便对于像方阵乘法这样简单的运算，GPU 上的实际性能表现也异常复杂（Performance on a GPU can be complex, even for something as simple as a square matmul）。图中再次展示了方阵乘法在 $N \in [0, 4096]$ 范围内的实测吞吐曲线（$\text{TF/s}$），引出后续对<strong>计算强度</strong>（Compute Intensity）、<strong>分块</strong>（Tiling!）与<strong>波次量化</strong>（Wave Quantization）三大机制的系统拆解。</p>
+<hr>
+<h3 id="slide-21-屋顶线模型与避免内存受限">Slide 21 · 屋顶线模型与避免内存受限</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-21.jpg" alt="Slide 21：CPU与GPU多级存储屋顶线模型示意图" loading="lazy" /><figcaption>Slide 21：CPU与GPU多级存储屋顶线模型示意图</figcaption></figure>
+<p>什么决定了机器学习负载的运行速度？答案是<strong>屋顶线模型</strong>（The roofline model）。</p>
+<ul>
+<li><strong>图示解析</strong>：
+<ul>
+<li>横轴为<strong>操作强度 / 算术强度</strong>（Operational Intensity，单位：$\text{flops/byte}$，对数刻度 $0.01$ 至 $1000$），纵轴为<strong>实测吞吐量</strong>（Throughput，单位：$\text{gflops}$，对数刻度 $1$ 至 $>1000$）。</li>
+<li>倾斜的屋檐代表不同存储层级的<strong>带宽瓶颈</strong>（由高到低依次为：GPU 寄存器 <code>GPU registers</code>、GPU 共享内存 <code>GPU shared memory</code>、GPU 主显存 <code>GPU main memory</code>、CPU 主内存 <code>CPU main memory</code>）；水平的屋顶代表计算单元的<strong>峰值算力上限</strong>（<code>GPU ALU throughput</code> 与 <code>CPU ALU throughput</code>）。</li>
+<li><strong>蓝色菱形</strong>（Dense matrix multiply，稠密矩阵乘法）位于高算术强度区（约 $1000\text{ flops/byte}$），触顶算力天花板，属于<strong>计算受限</strong>（Compute bound）；</li>
+<li><strong>蓝色圆点</strong>（Sparse matrix multiply，稀疏矩阵乘法）位于低算术强度区（约 $0.5\text{ flops/byte}$），被压在显存/内存带宽斜坡之下，属于<strong>内存受限</strong>（Memory bound）。</li>
+</ul>
+</li>
+<li><strong>本节核心主线</strong>：<strong>我们如何避免陷入内存受限？</strong>（Key to this section: how do we avoid being memory bound?）</li>
+</ul>
+<hr>
+<h3 id="slide-22-gpu-性能优化的六大核心抓手">Slide 22 · GPU 性能优化的六大核心抓手</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-22.jpg" alt="Slide 22：GPU加速六大核心技术清单" loading="lazy" /><figcaption>Slide 22：GPU加速六大核心技术清单</figcaption></figure>
+<p>如何让 GPU 跑得更快？本讲依次介绍六项关键技术：</p>
+<ol>
+<li><strong>控制流发散</strong>（Control divergence，注：并非内存瓶颈，而是 SIMT 执行模型瓶颈）</li>
+<li><strong>低精度计算</strong>（Low precision computation）</li>
+<li><strong>算子融合</strong>（Operator fusion）</li>
+<li><strong>重计算</strong>（Recomputation）</li>
+<li><strong>合并访存</strong>（Coalescing memory）</li>
+<li><strong>分块计算</strong>（Tiling）</li>
+</ol>
+<hr>
+<h3 id="slide-23-控制流发散非内存瓶颈">Slide 23 · 控制流发散（非内存瓶颈）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-23.jpg" alt="Slide 23：SIMT架构与Warp内分支发散串行化执行示意" loading="lazy" /><figcaption>Slide 23：SIMT架构与Warp内分支发散串行化执行示意</figcaption></figure>
+<p>GPU 采用 SIMT 执行模型——同一个 Warp 中的所有线程必须同步执行相同的指令（GPUs operate in a SIMT model – every thread in a warp is executing the same instruction）。</p>
+<p>虽然代码里完全可以写条件分支，但受限于执行模型，分支会带来显著的性能开销（Conditionals are fine, but lead to significant overhead from the execution model）。</p>
+<p><strong>底部代码示例</strong>：</p>
+<pre><code class="hljs">if (threadIdx.x &lt; 4) {
+    A;
+    B;
+} else {
+    X;
+    Y;
+}
+Z;
+</code></pre>
+<p><strong>右侧时间轴解析</strong>：当同一个 Warp 中既有满足 <code>threadIdx.x &lt; 4</code> 的线程，又有不满足该条件的线程时，Warp 发生<strong>发散</strong>（diverge）：硬件必须将两个分支<strong>串行执行</strong>——先屏蔽其余线程执行下半组的 <code>A;</code>、<code>B;</code>（与此同时另一半线程闲置），再切换掩码执行上半组的 <code>X;</code>、<code>Y;</code>（下半组闲置），最后在 <code>Z;</code> 处重新汇合（reconverge），导致有效计算吞吐直接腰斩。</p>
+<hr>
+<h3 id="slide-24-技巧-1低精度计算">Slide 24 · 技巧 1：低精度计算</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-24.jpg" alt="Slide 24：低精度数值表示推动GPU十年算力暴涨" loading="lazy" /><figcaption>Slide 24：低精度数值表示推动GPU十年算力暴涨</figcaption></figure>
+<p><strong>技巧 1：低精度计算</strong>（Trick 1: Low precision computation）。</p>
+<p>核心直觉非常朴素：<strong>只要每个数值占用的比特更少，需要搬运的比特总数也就更少</strong>（If you have fewer bits, you have fewer bits to move）。</p>
+<p>图中再次回扣 Bill Dally 的 HotChips 统计图表，突出“数值表示（FP32 $\to$ FP16 / BF16 / Int8 / FP8）”这一项单独贡献了约 $16\times$ 的算力提升，是过去十年单芯片推理吞吐暴增 $1000\times$ 的最大单一推动力。</p>
+<hr>
+<h3 id="slide-25-低精度如何改善算术强度">Slide 25 · 低精度如何改善算术强度</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-25.jpg" alt="Slide 25：ReLU算子在FP32与FP16下的访存与算术强度对比" loading="lazy" /><figcaption>Slide 25：ReLU算子在FP32与FP16下的访存与算术强度对比</figcaption></figure>
+<p><strong>示例</strong>：对长度为 $n$ 的向量执行逐元素 ReLU 运算，$x = \max(0, x)$。</p>
+<ul>
+<li><strong>Float 32 情形</strong>：
+<ul>
+<li><strong>内存访问</strong>：每个元素 1 次读（$x$）、1 次写（当 $x < 0$ 或写回结果时），FP32 每次访存占 $4\text{ bytes}$，共 $8\text{ bytes}$；</li>
+<li><strong>计算操作</strong>：1 次比较运算，记为 $1\text{ FLOP}$；</li>
+<li><strong>强度</strong>（原讲义以字节/算力比衡量）：$8\text{ bytes / FLOP}$（等价于算术强度 $0.125\text{ FLOP/byte}$）。</li>
+</ul>
+</li>
+<li><strong>Float 16 情形</strong>：
+<ul>
+<li><strong>内存访问</strong>：同样为 1 次读、1 次写，FP16 每次访存仅占 $2\text{ bytes}$，共 $4\text{ bytes}$；</li>
+<li><strong>计算操作</strong>：1 次比较运算，记为 $1\text{ FLOP}$；</li>
+<li><strong>强度</strong>：$4\text{ bytes / FLOP}$（等价于算术强度翻倍至 $0.25\text{ FLOP/byte}$）。</li>
+</ul>
+</li>
+</ul>
+<p>在内存带宽受限的逐元素算子中，仅将精度从 FP32 降至 FP16，就能直接把数据搬运量减半、吞吐翻倍。</p>
+<hr>
+<h3 id="slide-26-低精度与混合精度驱动高速矩阵乘法">Slide 26 · 低精度与混合精度驱动高速矩阵乘法</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-26.jpg" alt="Slide 26：Tensor Core混合精度乘加单元与不同算子精度需求分类" loading="lazy" /><figcaption>Slide 26：Tensor Core混合精度乘加单元与不同算子精度需求分类</figcaption></figure>
+<p>现代 GPU 上的大量运算都通过低精度或<strong>混合精度</strong>（low / mixed precision）获得加速（引自 <a href="https://nvlabs.github.io/eccv2020-mixed-precision-tutorial/files/dusan_stosic-training-neural-networks-with-tensor-cores.pdf">ECCV 2020 Mixed Precision Tutorial</a>）。</p>
+<ul>
+<li><strong>左图（Tensor Core 硬件数据流）</strong>：接收两个 16 位输入（<code>16-bit input</code>），乘法器产出全精度乘积（<code>Full precision product</code>），随后连同其他乘积项一并送入 <strong>FP32 累加器</strong>（<code>Sum with FP32 accumulator</code>）求和，最终输出高精度 <code>FP32</code> 结果，兼顾速度与数值稳定性。</li>
+<li><strong>右图（各类深度学习算子的精度需求分类）</strong>：
+<ul>
+<li><strong>可使用 16 位存储的算子</strong>（FP16 / BF16）：
+<ul>
+<li>矩阵乘法（Matrix multiplications）</li>
+<li>大多数逐点算子（如 <code>relu</code>、<code>tanh</code>、<code>add</code>、<code>sub</code>、<code>mul</code>）</li>
+</ul>
+</li>
+<li><strong>需要更高精度的算子</strong>（FP32 / FP16）：
+<ul>
+<li>将极小数值累加到极大求和结果中易引发舍入误差（Rounding errors）</li>
+<li>归约算子（Reduction operations，如 <code>sum</code>、<code>softmax</code>、<code>normalization</code>）</li>
+</ul>
+</li>
+<li><strong>需要更大动态范围的算子</strong>（FP32 / BF16）：
+<ul>
+<li>输出幅值远大于输入幅值（$|f(x)| \gg |x|$）的逐点算子（如 <code>exp</code>、<code>log</code>、<code>pow</code>）</li>
+<li>损失函数（Loss functions）</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-27-低精度前沿fp8-与-blackwell-mxfp8">Slide 27 · 低精度前沿：FP8 与 Blackwell MXFP8</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-27.jpg" alt="Slide 27：FP16/BF16/FP8位宽对比及Blackwell MXFP8微缩放架构" loading="lazy" /><figcaption>Slide 27：FP16/BF16/FP8位宽对比及Blackwell MXFP8微缩放架构</figcaption></figure>
+<p>极低精度浮点格式（FP8）在指数位（动态范围）与尾数位（数值精度）之间存在不同权衡：</p>
+<ul>
+<li><strong>左上（四种浮点格式表示同一数值的位宽对比）</strong>：
+<ul>
+<li><code>FP16</code>（1 符号位 + 5 指数位 + 10 尾数位）：<code>0 | 01101 | 1001010011</code> $= 0.395264$</li>
+<li><code>BF16</code>（1 符号位 + 8 指数位 + 7 尾数位）：<code>0 | 01111101 | 1001010</code> $= 0.394531$</li>
+<li><code>FP8 E4M3</code>（1 符号位 + 4 指数位 + 3 尾数位）：<code>0 | 0101 | 101</code> $= 0.40625$</li>
+<li><code>FP8 E5M2</code>（1 符号位 + 5 指数位 + 2 尾数位）：<code>0 | 01101 | 10</code> $= 0.375$</li>
+</ul>
+</li>
+<li><strong>右上（常规 FP8 与 Blackwell MXFP8 的多缩放因子对比）</strong>：
+<ul>
+<li>常规 <strong>FP8</strong> 对整个张量只共享 1 个 FP32 缩放因子（Scaling factor）；</li>
+<li>Blackwell 引入的 <strong>MXFP8</strong>（Microscaling FP8）将张量切分为细粒度微块（图中以不同颜色标示每组元素），为每组独立配备一个 <code>E8M0</code> 缩放因子。</li>
+</ul>
+</li>
+<li><strong>左下（MXFP8 的核心工程特性）</strong>：
+<ul>
+<li>由于拥有密集的局部缩放因子来吸收动态范围变化，元素本身可以直接采用尾数更多的 <strong>E4M3</strong> 格式；</li>
+<li>缩放因子本身为 FP8 的纯指数格式 <strong>E8M0</strong>，每 <strong>32 个元素</strong>共享 1 个缩放因子；</li>
+<li><strong>矩阵转置变得不再平凡</strong>（Transposes are now nontrivial!）：如右下前向/反向数据流图所示，由于缩放因子绑定在特定的 32 元素连续分组方向上，前向传播（<code>fwd</code>）需要按行（<code>rowwise</code>）转换权重与激活，而反向传播求输入梯度（<code>dgrad</code>）与权重梯度（<code>wgrad</code>）时，权重、激活与梯度则必须分别沿行或沿列（<code>columnwise</code>）重新量化转置。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-28-mxfp8-工程训练实践">Slide 28 · MXFP8 工程训练实践</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-28.jpg" alt="Slide 28：Transformer块中BF16与MXFP8混合训练数据流图" loading="lazy" /><figcaption>Slide 28：Transformer块中BF16与MXFP8混合训练数据流图</figcaption></figure>
+<p>引自 <a href="https://arxiv.org/html/2506.08027v2">arXiv:2506.08027v2</a>，展示实际大规模训练中 MXFP8 的落地方式。需要特别注意：<strong>并非所有权重和算子都使用 MXFP8，且反向传播所需的转置矩阵必须单独重新量化</strong>（Notice – not all weights in MXFP8, transposes also separately quantized）。</p>
+<ul>
+<li><strong>上半图（Transformer Block 精度划分）</strong>：
+<ul>
+<li>绿色模块采用 <strong>MXFP8</strong> 计算：线性投影层 <code>Q</code>、<code>K</code>、<code>V</code>、注意力输出投影 <code>Projection</code>、MLP 中的 <code>FC1</code> 与 <code>FC2</code>（共享底部绿色 <code>Weights</code>）；</li>
+<li>白色模块保留 <strong>BF16</strong> 精度：<code>Layer Norm</code>、注意力批量矩阵乘 <code>BMM 1</code>、<code>Softmax</code>、<code>BMM 2</code>、残差加法 <code>Add</code> 以及非线性激活函数 <code>Act Func</code>。</li>
+</ul>
+</li>
+<li><strong>下半图（单层线性算子前向与反向的三路量化流水线）</strong>：
+<ul>
+<li><strong>前向传播</strong>（<code>FPROP</code>）：<code>Weight</code>（BF16）经 <code>quantize</code> 转为 MXFP8，<code>Activation</code>（BF16）经 <code>quantize</code> 转为 MXFP8，两者相乘后输出 BF16 传给下一层（<code>To next layer</code>）。</li>
+<li><strong>输入梯度</strong>（<code>DGRAD</code>）：<code>Weight</code>（BF16）需经过 <strong><code>transpose &amp; quantize</code></strong> 转为 MXFP8，与经过 <code>quantize</code> 的 <code>Gradient</code>（BF16 $\to$ MXFP8）相乘，输出 BF16 梯度继续反传。</li>
+<li><strong>权重梯度</strong>（<code>WGRAD</code>）：<code>Activation</code>（BF16）与 <code>Gradient</code>（BF16）<strong>两者均需经过 <code>transpose &amp; quantize</code></strong> 转为 MXFP8 后相乘，结果以 <strong>FP32</strong> 输出并送往优化器更新主权重（<code>To optimizer for master-weights update</code>）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-29-低精度前沿mxfp4-的全部可表示数值">Slide 29 · 低精度前沿：MXFP4 的全部可表示数值</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-29.jpg" alt="Slide 29：MXFP4 E2M1全部16种4比特编码与对应实数值" loading="lazy" /><figcaption>Slide 29：MXFP4 E2M1全部16种4比特编码与对应实数值</figcaption></figure>
+<p>极低精度进一步推向 4 比特浮点格式（讲义标题标注 <code>MXFP4..</code>）。下表列出图中展示的 1 位符号 + 2 位指数 + 1 位尾数（E2M1）<strong>全部 16 种</strong>可表示数值：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">正数编码（<code>sign | exp | mantissa</code>）</th>
+<th style="text-align:center">数值</th>
+<th style="text-align:center">负数编码（<code>sign | exp | mantissa</code>）</th>
+<th style="text-align:center">数值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center"><code>0 | 00 | 0</code></td>
+<td style="text-align:center">$0.0$</td>
+<td style="text-align:center"><code>1 | 00 | 0</code></td>
+<td style="text-align:center">$-0.0$</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>0 | 00 | 1</code></td>
+<td style="text-align:center">$0.5$</td>
+<td style="text-align:center"><code>1 | 00 | 1</code></td>
+<td style="text-align:center">$-0.5$</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>0 | 01 | 0</code></td>
+<td style="text-align:center">$1.0$</td>
+<td style="text-align:center"><code>1 | 01 | 0</code></td>
+<td style="text-align:center">$-1.0$</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>0 | 01 | 1</code></td>
+<td style="text-align:center">$1.5$</td>
+<td style="text-align:center"><code>1 | 01 | 1</code></td>
+<td style="text-align:center">$-1.5$</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>0 | 10 | 0</code></td>
+<td style="text-align:center">$2.0$</td>
+<td style="text-align:center"><code>1 | 10 | 0</code></td>
+<td style="text-align:center">$-2.0$</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>0 | 10 | 1</code></td>
+<td style="text-align:center">$3.0$</td>
+<td style="text-align:center"><code>1 | 10 | 1</code></td>
+<td style="text-align:center">$-3.0$</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>0 | 11 | 0</code></td>
+<td style="text-align:center">$4.0$</td>
+<td style="text-align:center"><code>1 | 11 | 0</code></td>
+<td style="text-align:center">$-4.0$</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>0 | 11 | 1</code></td>
+<td style="text-align:center">$6.0$</td>
+<td style="text-align:center"><code>1 | 11 | 1</code></td>
+<td style="text-align:center">$-6.0$</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>底部要点</strong>：这 16 个离散值就是该 4 比特格式能表示的全部数值！为了保留精度，需配合更细粒度的块缩放——每 <strong>16 个元素</strong>共享 1 个 <strong>E4M3</strong> 缩放因子（1 per 16 scaling, E4M3 scaling factors；对应 Blackwell NVFP4 方案）。</li>
+</ul>
+<hr>
+<h3 id="slide-30-技巧-2算子融合与工厂仓库类比">Slide 30 · 技巧 2：算子融合与工厂仓库类比</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-30.jpg" alt="Slide 30：仓库与工厂类比说明算力扩张与显存带宽失衡" loading="lazy" /><figcaption>Slide 30：仓库与工厂类比说明算力扩张与显存带宽失衡</figcaption></figure>
+<p><strong>技巧 2：算子融合</strong>（Trick 2: Operator fusion）。</p>
+<p>可以将 GPU 想象成一座加工厂：原材料从<strong>仓库</strong>（Memory，显存）通过传送带运出，送到<strong>工厂</strong>（Compute，计算单元）完成加工后再运回仓库（引自 <a href="https://horace.io/brrr_intro.html">Horace He: Making Deep Learning Go Brrrr From First Principles</a>）。</p>
+<ul>
+<li><strong>左右手绘图对比</strong>：
+<ul>
+<li>左图：早期硬件中，工厂（Compute）规模较小，仓库运送原材料的速率勉强跟得上加工需求（6 格工位中有 5 格满载，1 格空闲）。</li>
+<li>右图（底部箭头标注 <em>Compute scales up, memory doesn't</em>）：随着硬件演进，工厂面积翻倍扩建（12 格工位），但仓库到工厂的道路宽度几乎没有变宽，导致新增的半座工厂几乎全部闲置（5 格空闲），系统严重受限于数据搬运。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-31-通过算子融合最小化显存访存">Slide 31 · 通过算子融合最小化显存访存</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-31.jpg" alt="Slide 31：未融合算子往返搬运与融合核函数单次搬运对比" loading="lazy" /><figcaption>Slide 31：未融合算子往返搬运与融合核函数单次搬运对比</figcaption></figure>
+<p>如果我们需要对数据连续执行多个操作，每做一步就把半成品运回仓库再运回来，显然非常愚蠢（What if we have to do many operations? Shipping back and forth is somewhat silly）。</p>
+<ul>
+<li><strong>左图——朴素未融合实现</strong>（Naïve / non-fused）：
+<ul>
+<li>读入方块 $\to$ 加工成三角 $\to$ 写回显存；</li>
+<li>再读出三角 $\to$ 加工成圆圈 $\to$ 写回显存；</li>
+<li>再读出圆圈 $\to$ 加工成竖条 $\to$ 写回显存。</li>
+<li>总计产生 <strong>3 次读 + 3 次写</strong>显存往返。</li>
+</ul>
+</li>
+<li><strong>右图——融合核函数</strong>（Fused kernel）：
+<ul>
+<li>一次性从显存读入方块，直接在计算单元的片上寄存器内连续完成“方块 $\to$ 三角 $\to$ 圆圈 $\to$ 竖条”全部变换，最后仅将最终结果写回显存。</li>
+<li>总计仅 <strong>1 次读 + 1 次写</strong>，彻底省去所有中间张量的显存往返。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-32-算子融合案例正弦平方加余弦平方">Slide 32 · 算子融合案例：正弦平方加余弦平方</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-32.jpg" alt="Slide 32：sin²x + cos²x的FX Graph IR与计算图示意" loading="lazy" /><figcaption>Slide 32：sin²x + cos²x的FX Graph IR与计算图示意</figcaption></figure>
+<p>朴素地计算 $\sin^2 x + \cos^2 x$ 会依次启动 <strong>5 个独立的 CUDA 核函数</strong>，反复在显存与计算单元之间来回搬运中间结果（引自 <a href="https://towardsdatascience.com/how-pytorch-2-0-accelerates-deep-learning-with-operator-fusion-and-cpu-gpu-code-generation-35132a85bd26">Towards Data Science: PyTorch 2.0 Operator Fusion</a>）。</p>
+<p><strong>左图（PyTorch FX Graph IR 完整代码）</strong>：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">GraphModule</span>(torch.nn.Module):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">self, x : torch.Tensor</span>):
+        <span class="hljs-comment"># File: /tmp/ipykernel_2583/1502985755.py:2, code:</span>
+        sin = torch.sin(x)
+        pow_1 = sin ** <span class="hljs-number">2</span>;  sin = <span class="hljs-literal">None</span>
+        cos = torch.cos(x);  x = <span class="hljs-literal">None</span>
+        pow_2 = cos ** <span class="hljs-number">2</span>;  cos = <span class="hljs-literal">None</span>
+        add = pow_1 + pow_2;  pow_1 = pow_2 = <span class="hljs-literal">None</span>
+        <span class="hljs-keyword">return</span> (add,)
+</code></pre>
+<p><strong>右图（Graphviz 计算图）</strong>：输入占位节点 <code>%x</code> 分叉进入 <code>%sin</code>（<code>torch.sin</code>）与 <code>%cos</code>（<code>torch.cos</code>），随后各自进入 <code>%pow_1</code> 与 <code>%pow_2</code>（<code>_operator.pow(..., 2)</code>），最终在 <code>%add</code>（<code>_operator.add</code>）处汇合并输出到 <code>%output</code>，共对应 5 次独立核函数调用。</p>
+<hr>
+<h3 id="slide-33-torchinductor-自动算子融合效果">Slide 33 · TorchInductor 自动算子融合效果</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-33.jpg" alt="Slide 33：TorchInductor将5个逐点算子自动融合为单一核函数" loading="lazy" /><figcaption>Slide 33：TorchInductor将5个逐点算子自动融合为单一核函数</figcaption></figure>
+<p>上述全部 5 个逐点操作（pointwise operations）可以完全融合进<strong>单个 CUDA 核函数调用</strong>（a single CUDA kernel call）中。像这类相对“简单”的逐点算子融合，现代深度学习编译器（如 <code>torch.compile</code> 及其后端 <code>TorchInductor</code>）已经能够全自动完成。</p>
+<p><strong>图示对比</strong>：</p>
+<ul>
+<li><strong>左侧（Before Operator Fusion）</strong>：红框圈出融合前的 5 个离散算子节点（<code>sin</code>、<code>cos</code>、<code>pow_1</code>、<code>pow_2</code>、<code>add</code>），彼此通过全局显存传递张量。</li>
+<li><strong>右侧（TorchInductor Operator Fusion）</strong>：编译器自动将红框内全部节点折叠为单一橙色融合算子节点（<code>fused_...</code>），输入只需读取一次，中间结果全部驻留寄存器，计算完毕直接写回 <code>%output</code>。</li>
+</ul>
+<hr>
+<h3 id="slide-34-技巧-3激活重计算与反向传播机制">Slide 34 · 技巧 3：激活重计算与反向传播机制</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-34.jpg" alt="Slide 34：CS221反向传播计算图与前向激活、局部雅可比定义" loading="lazy" /><figcaption>Slide 34：CS221反向传播计算图与前向激活、局部雅可比定义</figcaption></figure>
+<p><strong>技巧 3：重计算</strong>（Trick 3: recomputation）。</p>
+<p>在标准反向传播中，我们需要在前向阶段保存所有中间<strong>激活值</strong>（图中黄色标注），以便反向阶段结合局部<strong>雅可比导数</strong>（图中绿色标注）计算梯度（图示引自 Stanford CS221）。</p>
+<ul>
+<li><strong>计算图示例</strong>：损失函数为 $\operatorname{Loss}(x, y, \mathbf{w}) = (\mathbf{w} \cdot \phi(x) - y)^2$，给定参数 $\mathbf{w} = [3, 1]$、特征 $\phi(x) = [1, 2]$、标签 $y = 2$：
+<ul>
+<li><strong>前向值（黄色）</strong>：从叶节点到根节点依次算出 $\text{score} = 5$、$\text{residual} = 3$、$\text{loss} = 9$；</li>
+<li><strong>局部导数（绿色边权）</strong>：$\frac{\partial \text{loss}}{\partial \text{residual}} = 2(\text{residual}) = 6$、$\frac{\partial \text{residual}}{\partial \text{score}} = 1$、$\frac{\partial \text{score}}{\partial \mathbf{w}} = \phi(x) = [1, 2]$；</li>
+<li><strong>反向梯度（紫色）</strong>：从根节点回传至叶节点，依次得到 $1 \to 6 \to 6 \to \nabla_{\mathbf{w}}\operatorname{Loss}(x, y, \mathbf{w}) = [6, 12]$。</li>
+</ul>
+</li>
+<li><strong>定义框</strong>：
+<ul>
+<li>前向（Forward）：$f_i$ 是以节点 $i$ 为根的子表达式求值结果；</li>
+<li>反向（Backward）：$g_i = \frac{\partial \text{loss}}{\partial f_i}$ 表示 $f_i$ 对最终损失的影响程度。</li>
+</ul>
+</li>
+<li><strong>反向传播算法框</strong>：
+<ul>
+<li>前向过程（Forward pass）：从叶到根依次计算每个 $f_i$；</li>
+<li>反向过程（Backward pass）：从根到叶依次计算每个 $g_i$。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-35-保存与读取中间激活的高昂访存代价">Slide 35 · 保存与读取中间激活的高昂访存代价</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-35.jpg" alt="Slide 35：三层Sigmoid堆叠保存中间激活导致的8次显存读写" loading="lazy" /><figcaption>Slide 35：三层Sigmoid堆叠保存中间激活导致的8次显存读写</figcaption></figure>
+<p>保存并在反向传播时重新读取中间激活值，代价往往极其昂贵（Storing (and retrieving) activations can be expensive!）。</p>
+<p>假设我们将 <strong>3 个 <code>sigmoid</code> 算子</strong>纵向堆叠在一起（引自 <a href="https://dev-discuss.pytorch.org/t/min-cut-optimal-recomputation-i-e-activation-checkpointing-with-aotautograd/467">PyTorch Dev Discuss: Min-Cut Optimal Recomputation / AOTAutograd</a>）：</p>
+<ul>
+<li><strong>传统前向过程</strong>（Old Fwd pass）：
+<ul>
+<li>读入输入 <code>x</code>（1 次显存读）；</li>
+<li>除输出 <code>out</code> 外，还必须将中间激活 <code>s2</code> 与 <code>s1</code> 写入显存以备反向使用（共 <strong>3 次显存写</strong>）。</li>
+</ul>
+</li>
+<li><strong>传统反向过程</strong>（Old Bwd pass）：
+<ul>
+<li>必须从显存读回 <code>s2</code>、<code>s1</code> 以及上游梯度 <code>dout</code>（共 <strong>3 次显存读</strong>）；</li>
+<li>算出输入梯度 <code>dx</code> 并写回显存（1 次显存写）。</li>
+</ul>
+</li>
+<li><strong>性能评估</strong>：前后向合计产生 <strong>8 次显存读写</strong>（4 读 + 4 写），而每个 <code>sigmoid</code> 的计算量微乎其微，算术强度极低，性能非常糟糕。</li>
+</ul>
+<hr>
+<h3 id="slide-36-丢弃激活并重计算以算力换显存带宽">Slide 36 · 丢弃激活并重计算：以算力换显存带宽</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-36.jpg" alt="Slide 36：激活重计算将显存读写次数从8次降至5次" loading="lazy" /><figcaption>Slide 36：激活重计算将显存读写次数从8次降至5次</figcaption></figure>
+<p><strong>直接丢弃中间激活，在反向传播时重新计算它们！</strong>（Throw away the activations, re-compute them!）</p>
+<p>在 GPU 算力充裕、显存带宽紧缺的现实约束下，“浪费”一部分计算去重算激活反而可能是全局最优策略——本例中显存访问总量直接缩减至原来的 <strong>$5/8$</strong>（引自同上 PyTorch AOTAutograd 讨论）：</p>
+<ul>
+<li><strong>新前向过程</strong>（New Fwd pass）：
+<ul>
+<li>仅读入 <code>x</code>（1 次显存读），连续算完三层 <code>sigmoid</code> 后只写回最终结果 <code>out</code>（1 次显存写），不保存 <code>s1</code>、<code>s2</code>。</li>
+</ul>
+</li>
+<li><strong>新反向过程</strong>（New Bwd pass）：
+<ul>
+<li>仅读入原始输入 <code>x</code> 与上游梯度 <code>dout</code>（<strong>2 次显存读</strong>），在片上寄存器内现场重算三层 <code>sigmoid</code> 激活并立刻馈入 <code>Original Backward graph</code>，最终写回 <code>dx</code>（1 次显存写）。</li>
+</ul>
+</li>
+<li><strong>访存对比</strong>：总显存读写次数从 $4 + 4 = 8$ 次降至 $2 + 3 = 5$ 次（即原来的 $5/8$），在显著节约显存容量的同时，反而<strong>加快了端到端运行速度</strong>。</li>
+</ul>
+<hr>
+<h3 id="slide-37-技巧-4合并访存与-dram-突发传输模式">Slide 37 · 技巧 4：合并访存与 DRAM 突发传输模式</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-37.jpg" alt="Slide 37：DRAM突发传输区间与行拷贝至敏感放大器原理" loading="lazy" /><figcaption>Slide 37：DRAM突发传输区间与行拷贝至敏感放大器原理</figcaption></figure>
+<p><strong>技巧（？）4：合并访存与 DRAM</strong>（Trick (?) 4: Memory coalescing and DRAM）。</p>
+<p><strong>核心物理机制</strong>：DRAM（全局显存）以<strong>突发模式</strong>（burst mode）读取——每次读取都会一次性返回一大段连续字节（each read gives you many bytes!）。</p>
+<ul>
+<li><strong>主图要点</strong>（引自 CSDN 博客图示）：
+<ul>
+<li>整个地址空间被划分为若干连续的<strong>突发区间</strong>（Burst section，图中用黄、红、蓝、绿四色示意 16 字节空间中的 4 个 4 字节突发区间：<code>0–3</code>、<code>4–7</code>、<code>8–11</code>、<code>12–15</code>）。</li>
+<li>每当处理器访问某一地址时，<strong>同一突发区间内的所有其他地址数据也会一并送往处理器</strong>。</li>
+<li>教学示例为 16 字节地址空间与 4 字节突发区间；在实际 GPU 系统中，地址空间至少 4 GB 以上，突发区间（事务粒度）通常为 <strong>128 字节或更大</strong>。</li>
+</ul>
+</li>
+<li><strong>左下硬件原理图</strong>（引自 <a href="https://www.youtube.com/watch?v=9BjVUmaXaCQ">YouTube DRAM 机制讲解</a>）：
+<ul>
+<li>突发模式源于 DRAM 芯片内部物理结构：行地址译码器（Row Address Decoder）每次必须将整行电容单元缓慢拷贝到下方的<strong>敏感放大器</strong>（Sense Amplifier / 行缓冲）中，再通过列多路选择器（Column Multiplexer）连续高速吐出数据。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-38-warp-级内存合并机制">Slide 38 · Warp 级内存合并机制</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-38.jpg" alt="Slide 38：Warp内连续线程命中同一突发区间的合并加载示意" loading="lazy" /><figcaption>Slide 38：Warp内连续线程命中同一突发区间的合并加载示意</figcaption></figure>
+<p>如果同一个 Warp 中的所有线程所访问的内存地址恰好落在同一个突发区间内，那么这次内存访问就是<strong>合并访存</strong>（Memory accesses are coalesced if all the threads (in a warp) fall within the same burst）。</p>
+<ul>
+<li><strong>主图解析</strong>：
+<ul>
+<li>线程 $T_0, T_1, T_2, T_3$ 同时分别加载地址 <code>0, 1, 2, 3</code>（全部落在黄色突发区间），或同时加载地址 <code>8, 9, 10, 11</code>（全部落在蓝色突发区间）。</li>
+<li>图注原文：<strong>当一个 Warp 中的所有线程共同执行一条加载指令时，只要所有被访问的地址都落入同一个突发区间，硬件只需发起一次 DRAM 请求，此时的访存即为完全合并的</strong>（only one DRAM request will be made and the access is fully coalesced）。</li>
+</ul>
+</li>
+<li><strong>底部提示</strong>（Reminder）：回顾 Warp 是线程块内 32 个连续编号、步调一致执行的线程集合——它们的内存访问请求也是<strong>同步一并发起</strong>的。</li>
+</ul>
+<hr>
+<h3 id="slide-39-矩阵乘法中的行主序合并访存分析">Slide 39 · 矩阵乘法中的行主序合并访存分析</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-39.jpg" alt="Slide 39：行主序矩阵沿行遍历非合并与沿列遍历合并对比" loading="lazy" /><figcaption>Slide 39：行主序矩阵沿行遍历非合并与沿列遍历合并对比</figcaption></figure>
+<p>对于<strong>行主序</strong>（row-major）存储的矩阵，<strong>沿着行方向前进的相邻线程无法实现合并访存</strong>（For row-major matrices – threads that move along rows are not coalesced）。</p>
+<ul>
+<li><strong>左侧 <code>(A)</code> 非合并访问</strong>（<code>not coalesced</code>，矩阵 <code>d_M</code>）：
+<ul>
+<li><code>Thread 1</code> 与 <code>Thread 2</code> 各自负责矩阵中相邻的两行并水平向右推进。在任意同一迭代步，相邻线程访问的是同一列、不同行的元素，它们在行主序一维内存中彼此相隔一整行跨度（<code>WIDTH</code>），落在完全不同的突发区间。</li>
+<li><strong>右侧详细展开图</strong>印证了这一点：<code>Load iteration 0</code> 时，$T_0$ 读 $M_{0,0}$、$T_1$ 读 $M_{1,0}$、$T_2$ 读 $M_{2,0}$、$T_3$ 读 $M_{3,0}$，4 个线程跨过了黄、红、蓝、绿全部 4 个突发区间——相当于<strong>每一步都被迫把整个矩阵向量白白读了一遍</strong>（Note how the second diagram reads the entire vector at each step!）。</li>
+</ul>
+</li>
+<li><strong>中间 <code>(B)</code> 合并访问</strong>（<code>coalesced</code>，矩阵 <code>d_N</code>）：
+<ul>
+<li>相邻线程各自负责相邻的两列并垂直向下推进。在任意同一迭代步，相邻线程读取的是<strong>同一行中相邻列</strong>的元素，在行主序内存中紧密相邻，恰好落入同一突发区间，实现完全合并加载。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-40-技巧-5核心分块计算与朴素矩阵乘法瓶颈">Slide 40 · 技巧 5（核心）：分块计算与朴素矩阵乘法瓶颈</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-40.jpg" alt="Slide 40：朴素矩阵乘法线程访存顺序与重复非合并读取分析" loading="lazy" /><figcaption>Slide 40：朴素矩阵乘法线程访存顺序与重复非合并读取分析</figcaption></figure>
+<p><strong>技巧 5（压轴大招）：分块计算</strong>（Trick 5 (the big one): tiling）。</p>
+<p><strong>分块</strong>（Tiling）的核心思想是对线程进行分组并编排执行顺序，从而将全局显存的访问量压至最低（Tiling is the idea of grouping and ordering threads to minimize global memory access）。</p>
+<p>回到矩阵乘法 $P = M \times N$ 的朴素实现（假设 4 个线程 $\text{thread}_{0,0}, \text{thread}_{0,1}, \text{thread}_{1,0}, \text{thread}_{1,1}$ 分别计算输出子块 $P_{0,0}, P_{0,1}, P_{1,0}, P_{1,1}$）：</p>
+<p><strong>右侧访存顺序表</strong>（Access order $\rightarrow$）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">线程</th>
+<th style="text-align:center">第 1 步</th>
+<th style="text-align:center">第 2 步</th>
+<th style="text-align:center">第 3 步</th>
+<th style="text-align:center">第 4 步</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>thread(0,0)</code></td>
+<td style="text-align:center"><strong>$M_{0,0}$</strong> $\cdot N_{0,0}$</td>
+<td style="text-align:center">$M_{0,1} \cdot$ <strong>$N_{1,0}$</strong></td>
+<td style="text-align:center">$M_{0,2} \cdot N_{2,0}$</td>
+<td style="text-align:center">$M_{0,3} \cdot N_{3,0}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>thread(0,1)</code></td>
+<td style="text-align:center"><strong>$M_{0,0}$</strong> $\cdot N_{0,1}$</td>
+<td style="text-align:center">$M_{0,1} \cdot N_{1,1}$</td>
+<td style="text-align:center">$M_{0,2} \cdot N_{2,1}$</td>
+<td style="text-align:center">$M_{0,3} \cdot N_{3,1}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>thread(1,0)</code></td>
+<td style="text-align:center">$M_{1,0} \cdot N_{0,0}$</td>
+<td style="text-align:center">$M_{1,1} \cdot$ <strong>$N_{1,0}$</strong></td>
+<td style="text-align:center">$M_{1,2} \cdot N_{2,0}$</td>
+<td style="text-align:center">$M_{1,3} \cdot N_{3,0}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>thread(1,1)</code></td>
+<td style="text-align:center">$M_{1,0} \cdot N_{0,1}$</td>
+<td style="text-align:center">$M_{1,1} \cdot N_{1,1}$</td>
+<td style="text-align:center">$M_{1,2} \cdot N_{2,1}$</td>
+<td style="text-align:center">$M_{1,3} \cdot N_{3,1}$</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>暴露的两大问题</strong>：内存访问不仅<strong>未合并</strong>，而且存在大量<strong>重复读取</strong>（例如红框标出的 $M_{0,0}$ 被第 0 行所有输出线程重复读取，蓝框标出的 $N_{1,0}$ 被第 0 列所有输出线程重复读取）。</li>
+</ul>
+<hr>
+<h3 id="slide-41-分块计算利用共享内存缓存与复用数据">Slide 41 · 分块计算：利用共享内存缓存与复用数据</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-41.jpg" alt="Slide 41：分阶段将矩阵子块加载至共享内存并累加部分和" loading="lazy" /><figcaption>Slide 41：分阶段将矩阵子块加载至共享内存并累加部分和</figcaption></figure>
+<p><strong>分块的核心做法</strong>：把大矩阵切分成更小的<strong>子块</strong>（tiles），成块加载进高速片上<strong>共享内存</strong>（Shared Memory，SHM）中反复复用（Cut up the matrix into smaller 'tiles', and load this into shared memory）。</p>
+<p><strong>分阶段计算矩阵乘法</strong>（Compute the matrix multiply in 'phases'，以图中 $2 \times 2$ 分块计算 $P$ 左上角 $2 \times 2$ 子块为例）：</p>
+<ol>
+<li>将 $M_{0,0}$ 子块（含 $M_{0,0}, M_{0,1}, M_{1,0}, M_{1,1}$）和 $N_{0,0}$ 子块（含 $N_{0,0}, N_{0,1}, N_{1,0}, N_{1,1}$）加载进共享内存（SHM）；</li>
+<li>在共享内存内计算并累加输出 $P$ 对应位置的部分和（完成第一个分块阶段）；</li>
+<li>将下一对子块 $M_{0,0}$ 与 $N_{2,0}$ 加载进共享内存（注：原讲义此处笔误写为 $M_{0,0}$，实际为该行右侧相邻子块 $M_{0,2}$）；</li>
+<li>依此类推，循环累加完所有阶段即可得到最终的 $P$ 子块。</li>
+</ol>
+<ul>
+<li><strong>两大核心优势</strong>（Advantages）：
+<ol>
+<li>原本反复冲击慢速全局显存的重复读取，如今全部命中高速<strong>共享内存</strong>；</li>
+<li>线程块内的线程可以协同按行连续加载子块，使全局显存读取实现<strong>完全合并访存</strong>。</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-42-分块计算的访存复杂度分析">Slide 42 · 分块计算的访存复杂度分析</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-42.jpg" alt="Slide 42：矩阵规模N与分块尺寸T的全局显存访存次数推导" loading="lazy" /><figcaption>Slide 42：矩阵规模N与分块尺寸T的全局显存访存次数推导</figcaption></figure>
+<p>假设两个 $N \times N$ 矩阵 $A$ 与 $B$ 相乘得到 $C$，采用尺寸为 $T \times T$ 的分块（tile size $T$，matrix size $N$）：</p>
+<ul>
+<li><strong>图示图例</strong>：
+<ul>
+<li>浅紫色：外层分块循环覆盖的整条带（Outer loop over tiles）；深紫色：外层循环当前正在处理的子块（Current tile in outer loop）；</li>
+<li>浅绿色：内层元素循环（Inner loop over elements）；亮绿色：内层循环当前计算的元素（Current element in inner loop）；</li>
+<li>橙色：输出矩阵 $C$ 中正在累加的临时结果分块（Temporary result tile）。</li>
+</ul>
+</li>
+<li><strong>访存定量对比</strong>：
+<ul>
+<li><strong>未分块矩阵乘法</strong>（Non-tiled matrix multiply）：每个输入元素必须从全局显存中被读取 <strong>$N$ 次</strong>；</li>
+<li><strong>分块矩阵乘法</strong>（Tiled matrix multiply）：每个输入元素仅从全局显存中被读取 <strong>$\frac{N}{T}$ 次</strong>，然后在共享内存的每个分块内部被复用读取 $T$ 次。</li>
+<li><strong>结论</strong>：全局显存访存量严格降低了 <strong>$T$ 倍</strong>（a factor of $T$ reduction in global memory access）！</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-43-分块的工程复杂性-1维度不可整除与块量化">Slide 43 · 分块的工程复杂性 1：维度不可整除与块量化</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-43.jpg" alt="Slide 43：矩阵维度256与257在128x128分块下的块量化浪费对比" loading="lazy" /><figcaption>Slide 43：矩阵维度256与257在128x128分块下的块量化浪费对比</figcaption></figure>
+<p>在实际工程中，<strong>分块尺寸可能无法整除矩阵维度，从而导致硬件利用率大幅下降</strong>（Tile sizes may not divide the matrix size and lead to low utilization，引自 <a href="https://docs.nvidia.com/deeplearning/performance/dl-performance-matrix-multiplication/index.html#tile-quant">NVIDIA DL Performance Guide: Tile Quantization</a>）。</p>
+<ul>
+<li><strong>图示解析</strong>（Figure 6：采用 $128 \times 128$ 线程块分块的示例）：
+<ul>
+<li><strong>(a) 最佳情形</strong>（$256 \times 256$）：矩阵维度恰好被 $128$ 整除，仅需启动 $2 \times 2 = 4$ 个满载线程块；</li>
+<li><strong>(b) 较差情形</strong>（$256 \times 257$）：宽度仅增加了 1 列，却因<strong>块量化</strong>（Tile Quantization）被迫启动 $2 \times 3 = 6$ 个线程块——其中多出的 2 个线程块绝大部分算力都在空转浪费（每块 128 列中仅 1 列有效）。</li>
+</ul>
+</li>
+<li><strong>决定分块尺寸的三大因素</strong>（Factors affecting tile sizes）：
+<ul>
+<li>合并内存访问要求（Coalesced memory access）；</li>
+<li>共享内存容量上限（Shared memory size）；</li>
+<li>矩阵维度的可整除性（Divisibility of the matrix dim）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-44-分块的工程复杂性-2内存对齐与填充">Slide 44 · 分块的工程复杂性 2：内存对齐与填充</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-44.jpg" alt="Slide 44：对齐布局与未对齐布局对DRAM突发读取的影响" loading="lazy" /><figcaption>Slide 44：对齐布局与未对齐布局对DRAM突发读取的影响</figcaption></figure>
+<p>根据矩阵的具体维度，<strong>合并访存有时甚至在物理上变得不可能实现，必须依靠维度填充来解决</strong>（Coalesced accesses may be impossible depending on the dimension of the matrix.. have to do padding，引自 <a href="https://www.thonking.ai/p/what-shapes-do-matrix-multiplications">thonking.ai</a>）。</p>
+<ul>
+<li><strong>原理与图示解析</strong>：
+<ul>
+<li>显存数据按连续的<strong>突发区间</strong>（Burst section）批量交付；</li>
+<li><strong>左图——对齐布局</strong>（Aligned Layout）：当突发区间边界恰好与矩阵行/分块边界对齐时，加载一个分块干脆利落（标注 <code>One Nice Tile :)</code>），带宽利用率极高；</li>
+<li><strong>右图——未对齐布局</strong>（Unaligned Layout）：当矩阵每行元素数不是突发粒度的整数倍时，下一行起始位置发生错位（图中不同颜色条带代表各行，斜线阴影区代表跨界读取的无效字节），原本一次能取完的分块裂变成跨多个突发区间的糟糕访存（标注 <code>Two Bad Tiles :(</code>），迫使核函数回退到低效的细粒度加载路径。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-45-融会贯通为什么更大的矩阵反而算得更快">Slide 45 · 融会贯通：为什么更大的矩阵反而算得更快？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-45.jpg" alt="Slide 45：Andrej Karpathy关于nanoGPT词表扩充至50304提速25%的推文" loading="lazy" /><figcaption>Slide 45：Andrej Karpathy关于nanoGPT词表扩充至50304提速25%的推文</figcaption></figure>
+<p>下面用前面学到的全部硬件知识，破解一个著名的工程谜题（本节内容均取材自 <a href="https://www.thonking.ai/p/what-shapes-do-matrix-multiplications">thonking.ai</a>）：<strong>为什么把矩阵变大，计算速度反而变得更快？</strong>（Why is it <em>faster</em> to have bigger matrices?）</p>
+<p><strong>图中 Andrej Karpathy 推文原文译文</strong>（2023 年 2 月 3 日，120 万浏览）：</p>
 <blockquote>
-<p>注：尽管 H100 的 SM 与 Tensor Core 数量在&quot;个数&quot;上远多于 TPU v5p，但 TPU 的单个 MXU（$128 \times 128$ 脉动阵列）体积庞大且 VMEM 充裕（$128\text{ MB}$ 显式可控片上内存），两者最终都遵循&quot;轻量控制 + 大型矩阵乘 + 高速内存&quot;的共同设计哲学。</p>
+<p>“迄今为止对 nanoGPT 最戏剧性的一项优化（带来约 $25\%$ 加速），仅仅是把词表大小从 <code>50257</code> 增加到 <code>50304</code>（最接近的 64 的倍数）。虽然这多算了一些无用的维度，但它让底层走上了一条线程占用率（occupancy）高得多的核函数执行路径。务必小心你的 2 的幂次倍数！”</p>
 </blockquote>
 <hr>
-<h3 id="slide-15gpu-模型的核心优势">Slide 15：GPU 模型的核心优势</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-15.jpg" alt="Slide 15" loading="lazy" /><figcaption>Slide 15</figcaption></figure>
-<p>尽管 TPU 面向规整矩阵运算极为纯粹，GPU 模型凭借以下三大特性在通用性与生态上占据统治地位：</p>
+<h3 id="slide-46-矩阵乘法性能之谜拆解">Slide 46 · 矩阵乘法性能之谜拆解</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-46.jpg" alt="Slide 46：方阵乘法实测吞吐曲线三大效应标注回放" loading="lazy" /><figcaption>Slide 46：方阵乘法实测吞吐曲线三大效应标注回放</figcaption></figure>
+<p>再次回到这幅方阵乘法实测算力图（$N \times N$ 矩阵乘法在 $N \in [0, 4096]$ 间的实测 $\text{TF/s}$）。</p>
+<p>如今我们已经理解了其中相当一部分规律——左侧的爬坡源于<strong>计算强度</strong>（Compute Intensity），中间的阶梯分层源于<strong>分块与对齐</strong>（Tiling!），下面我们把镜头拉近，逐一拆解“分块分层”与右侧绿色圆圈标出的<strong>波次量化</strong>（Wave Quantization）。</p>
+<hr>
+<h3 id="slide-47-谜底一分块与内存对齐决定性能分层">Slide 47 · 谜底一：分块与内存对齐决定性能分层</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-47.jpg" alt="Slide 47：按维度能否被K=2/8/16/32整除着色的方阵乘法吞吐分层图" loading="lazy" /><figcaption>Slide 47：按维度能否被K=2/8/16/32整除着色的方阵乘法吞吐分层图</figcaption></figure>
+<p><strong>第一部分：分块效应通过内存对齐产生巨大影响</strong>（Tiling has a major impact through alignment）。</p>
+<ul>
+<li><strong>左图解析</strong>（<em>FLOPs achieved for square matmuls, color coded by whether a shape is divisible by K</em>，横轴 $N$ 为 $N \times N \mathbin{@} N \times N$ 矩阵乘法维度，纵轴为 $\text{TF/s}$）：
+<ul>
+<li><strong>紫色点</strong>（$N$ 能被 $K = 32$ 整除）与<strong>红色点</strong>（$K = 16$）：稳居最顶层性能带（接近 $250\text{ TF/s}$）；</li>
+<li><strong>绿色点</strong>（$K = 8$）：位于次高层性能带（约 $180\text{–}240\text{ TF/s}$）；</li>
+<li><strong>橙色点</strong>（$K = 2$）：骤降至中低层性能带（约 $100\text{–}150\text{ TF/s}$）；</li>
+<li><strong>蓝色点</strong>（奇数维度，甚至不能被 $2$ 整除）：跌落至最底层性能带（仅约 $70\text{–}90\text{ TF/s}$），性能与最优对齐相差超过 <strong>3 倍</strong>！</li>
+</ul>
+</li>
+<li><strong>右图对照</strong>：正是因为能否被 2 的幂次整除直接决定了加载路径落入<strong>对齐布局</strong>（<code>One Nice Tile :)</code>）还是<strong>未对齐布局</strong>（<code>Two Bad Tiles :(</code>），从而使 cuBLAS 在不同对齐粒度下切换至吞吐天差地别的核函数实现。</li>
+</ul>
+<hr>
+<h3 id="slide-48-谜底二波次量化导致周期性性能骤降">Slide 48 · 谜底二：波次量化导致周期性性能骤降</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-48.jpg" alt="Slide 48：矩阵维度从1792增至1793触发A100波次量化的局部放大图与计算" loading="lazy" /><figcaption>Slide 48：矩阵维度从1792增至1793触发A100波次量化的局部放大图与计算</figcaption></figure>
+<p><strong>第二部分：波次量化</strong>（Part 2: wave quantization）——每一条分层曲线上那些极具规律的周期性锯齿跃降是怎么回事？</p>
+<ul>
+<li><strong>左图局部放大</strong>：在横轴 <code>1536</code> 与 <code>2048</code> 之间，精确地在维度从 <strong>$1792$ 变为 $1793$</strong> 时，橙线与蓝线的吞吐量同时发生断崖式暴跌。</li>
+<li><strong>数学根因</strong>：
+<ul>
+<li>假设核函数采用 $256 \times 128$ 的输出分块尺寸（Tile size）：</li>
+<li>当矩阵维度为 $1792 \times 1792$ 时，总共需要执行的输出分块数为：
+\[\frac{1792}{256} \times \frac{1792}{128} = 7 \times 14 = 98\text{ 个分块}\]</li>
+<li>当维度仅仅增加 1 变成 $1793 \times 1793$ 时，两个方向都必须向上取整各多切出一块，总分块数瞬间跳升至：
+\[8 \times 15 = 120\text{ 个分块}\]</li>
+<li><strong>一颗 NVIDIA A100 只有 108 个 SM，因此无法在一个波次内同时执行全部 120 个分块</strong>（An A100 has 108 SMs, so it cannot execute all 120）。前 98 块可以在 <strong>1 个波次</strong>内由 108 个 SM 一次性消化；而 120 块不得不拆成 <strong>2 个波次</strong>（第一波跑 108 块，第二波只剩 12 块，其余 96 个 SM 全程空等），耗时近乎翻倍，有效算力瞬间腰斩！</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-49-part-2-小结机器学习负载的-gpu-加速方法论">Slide 49 · Part 2 小结：机器学习负载的 GPU 加速方法论</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-49.jpg" alt="Slide 49：Part 2 机器学习负载GPU加速三大维度归纳" loading="lazy" /><figcaption>Slide 49：Part 2 机器学习负载GPU加速三大维度归纳</figcaption></figure>
+<p>Part 2 的核心优化手段可归纳为三大支柱（右侧附合并访存、分块矩阵乘与激活重计算三张示意图）：</p>
 <ol>
-<li><strong>极佳的可扩展性</strong>：通过向芯片上增加更多相互独立的 SM，就能直接对高难度并行负载实现性能扩展；</li>
-<li><strong>SIMT 编程模型相对&quot;直观&quot;（Easy (?) to program）</strong>：开发者只需以单个线程（Thread）的视角编写标量逻辑（配合指令解码器与 Warp 调度器映射到多个 CUDA Core 与对应寄存器），硬件自动完成数据并行分发；</li>
-<li><strong>线程极其&quot;轻量级&quot;（Lightweight）</strong>：所有活跃 Warp 的上下文（寄存器状态）均常驻片上寄存器文件中，硬件可以零代价地随时暂停等待内存的线程、瞬间切换至其他就绪线程执行，完美隐藏长访存延迟。</li>
+<li><strong>减少显存访问次数</strong>（Reduce memory accesses）：
+<ul>
+<li><strong>合并访存</strong>（Coalescing）</li>
+<li><strong>算子融合</strong>（Fusion）</li>
+</ul>
+</li>
+<li><strong>将数据搬移至高速共享内存复用</strong>（Move memory to shared memory）：
+<ul>
+<li><strong>分块计算</strong>（Tiling）</li>
+</ul>
+</li>
+<li><strong>以计算或精度换取更低的显存访问量</strong>（Trade memory for compute/accuracy）：
+<ul>
+<li><strong>低精度量化</strong>（Quantization）</li>
+<li><strong>激活重计算</strong>（Recomputation）</li>
+</ul>
+</li>
 </ol>
 <hr>
-<h3 id="slide-16历史渊源早期-gpu-作为矩阵乘法加速器">Slide 16：历史渊源——早期 GPU 作为矩阵乘法加速器</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-16.jpg" alt="Slide 16" loading="lazy" /><figcaption>Slide 16</figcaption></figure>
-<p>在 CUDA 和深度学习兴起之前，早期 NVIDIA GPU 仅提供面向图形渲染的可编程着色器（Programmable Shaders）。研究者们为了利用 GPU 做科学计算，不得不以各种&quot;黑客式（hack）&quot;手段将矩阵乘法伪装成图形渲染流程。</p>
-<p>图中展示了 E. Scott Larsen 与 David McAllister（UNC Chapel Hill）的经典论文 <em>Fast Matrix Multiplies using Graphics Hardware</em> 实现细节：</p>
+<h2 id="part-3综合实战解构-flashattentionslide-5055">Part 3：综合实战——解构 FlashAttention（Slide 50–55）</h2>
+<h3 id="slide-50-part-3-引言flashattention-的加速效果与核心思路">Slide 50 · Part 3 引言：FlashAttention 的加速效果与核心思路</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-50.jpg" alt="Slide 50：FlashAttention耗时对比表、块大小影响曲线及论文核心方法摘录" loading="lazy" /><figcaption>Slide 50：FlashAttention耗时对比表、块大小影响曲线及论文核心方法摘录</figcaption></figure>
+<p><strong>Part 3：运用已学知识彻底理解 FlashAttention</strong>（Using what we know to understand Flash Attention）。</p>
+<p>FlashAttention（Dao et al.）极大地加速了注意力机制计算——它究竟是如何做到的？</p>
 <ul>
-<li><strong>Refresh Rate</strong>：把显示器刷新率调到最低以减少开销，竟能换来约 $10\%$ 的边缘性能提升；</li>
-<li><strong>RGBA</strong>：将 4 个浮点数打包进单个像素的 R/G/B/A 通道并行计算；</li>
-<li><strong>Texture Format</strong>：在 OpenGL 中将纹理格式从 <code>RGBA</code> 改为硬件原生 <code>ABGR_EXT</code>，避免驱动层反复做数据格式重排，带来约 $40\%$ 的巨大提速；</li>
-<li><strong>Full Screen</strong>：全屏渲染比窗口模式更快。</li>
+<li><strong>左图（GPT-2 注意力耗时柱状图）</strong>：标准 PyTorch 依次执行 Matmul、Mask、Softmax、Dropout、Matmul 耗时约 $17\text{ ms}$；FlashAttention 融合核函数仅耗时约 $2\text{ ms}$。</li>
+<li><strong>中间核心性能对比表</strong>：</li>
 </ul>
-<p>这段历史说明：<strong>现代 GPU 的矩阵乘统治力并非与生俱来，而是软件需求倒逼硬件不断演进的结果</strong>。</p>
-<hr>
-<h3 id="slide-17专用矩阵硬件登场矩阵乘法变得极快且特殊">Slide 17：专用矩阵硬件登场——矩阵乘法变得极快且特殊</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-17.jpg" alt="Slide 17" loading="lazy" /><figcaption>Slide 17</figcaption></figure>
-<p>自 Volta（V100）和 Turing 系列起，NVIDIA 引入了<strong>张量核心（Tensor Cores）</strong>——专门用于执行矩阵乘加运算的专用硬件电路。</p>
-<p>图中对比了从 <code>K80</code>、<code>M80</code>、<code>P100</code> 到 <code>V100</code>、<code>A100</code>、<code>H100</code> 的 <strong>矩阵乘（matmul, 橙线）与非矩阵乘（non-matmul, 蓝线）TFLOP/s 演进曲线（对数坐标）</strong>：</p>
-<ul>
-<li>在 <code>P100</code> 之前，两者处于同一水平（约 $10\text{ TFLOP/s}$）；</li>
-<li>从 <code>V100</code>（$>100\text{ TFLOP/s}$）、<code>A100</code>（$\sim 312\text{ TFLOP/s}$）到 <code>H100</code>（$\sim 989\text{ TFLOP/s}$），Tensor Core 的矩阵乘算力呈陡峭上升；而普通 FP32/非矩阵乘算力（如 <code>exp</code>、<code>layernorm</code>、逐元素操作）在 <code>H100</code> 上仅约 $60\text{ TFLOP/s}$；</li>
-<li><strong>核心结论</strong>：<strong>现代 GPU 上矩阵乘法比普通浮点运算快 $10\times$ 以上！</strong> 这决定了现代模型与核函数优化的核心法则：尽量把工作转化成 Tensor Core 友好的矩阵乘，避免被非矩阵乘算子拖慢（即所谓的 <em>Amdahl's Law for non-matmul ops</em>）。</li>
-</ul>
-<hr>
-<h3 id="slide-18算力扩展速度远超内存扩展速度内存墙">Slide 18：算力扩展速度远超内存扩展速度（内存墙）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-18.jpg" alt="Slide 18" loading="lazy" /><figcaption>Slide 18</figcaption></figure>
-<p>引自 RISELab 经典分析 <em>AI and Memory Wall</em>（<code>medium.com/riselab/ai-and-memory-wall-2cb4265cb0b8</code>）：</p>
-<p>图中以 1996 年为基准，绘制了过去 20 多年间三大硬件指标的归一化缩放曲线：</p>
-<ul>
-<li><strong>硬件峰值算力（HW FLOPS）</strong>：20 年增长 <strong>$60{,}000\times$</strong>（每两年 <strong>$3.0\times$</strong>），覆盖从 R10000、GTX 580、K40、KNL、TPUv3、A100、TPUv4 到 H100；</li>
-<li><strong>片外显存带宽（DRAM BW）</strong>：20 年仅增长 <strong>$100\times$</strong>（每两年 <strong>$1.6\times$</strong>），从 GDDR3/4/5 到 HBM/HBM2/HBM2E；</li>
-<li><strong>芯片间互联带宽（Interconnect BW）</strong>：20 年仅增长 <strong>$30\times$</strong>（每两年 <strong>$1.4\times$</strong>），从 PCIe 1.0a–5.0 到 NVLink 1.0–4.0。</li>
-</ul>
-<p><strong>核心矛盾</strong>：算力增长速度比内存带宽快出几个数量级——<strong>最难的不是算得快，而是如何以足够快的速度把数据喂给计算单元！</strong></p>
-<hr>
-<h3 id="slide-19part-1-小结gpu-的本质与工作法则">Slide 19：Part 1 小结——GPU 的本质与工作法则</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-19.jpg" alt="Slide 19" loading="lazy" /><figcaption>Slide 19</figcaption></figure>
-<ol>
-<li><strong>大规模并行</strong>：GPU 采用 SIMT 架构，将相同的指令广播到海量工作线程并行执行；</li>
-<li><strong>算力与内存的严重剪刀差</strong>：算力（尤其是专用矩阵乘 Tensor Core）的增长速度远超显存和互联带宽；</li>
-<li><strong>敬畏存储层次</strong>：想要程序跑得快，必须顺应存储层次结构（寄存器 $\to$ Shared Memory / L1 $\to$ L2 $\to$ HBM），尽量减少低速全局访存。</li>
-</ol>
-<hr>
-<h2 id="part-2理解-gpu-性能与优化原则slide-2049">Part 2：理解 GPU 性能与优化原则（Slide 20–49）</h2>
-<h3 id="slide-20part-2-引言gpu-上的性能远比直觉复杂">Slide 20：Part 2 引言——GPU 上的性能远比直觉复杂</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-20.jpg" alt="Slide 20" loading="lazy" /><figcaption>Slide 20</figcaption></figure>
-<p>即便是像<strong>方阵乘法（$N \times N$ @ $N \times N$）</strong>这样最基础的运算，在 GPU 上的实测性能曲线也充满了令人费解的现象：</p>
-<ul>
-<li>在 $N < 512$ 的左侧区域，吞吐随尺寸增长缓慢爬升（受<strong>算术强度 Compute Intensity</strong> 限制）；</li>
-<li>在 $N > 1024$ 之后，数据点竟分裂成多条截然不同的水平带宽层级（受<strong>分块对齐 Tiling</strong> 影响）；</li>
-<li>而在同一层级内部，曲线又呈现出周期性的锯齿上升与突然跌落（受<strong>波次量化 Wave Quantization</strong> 影响）。</li>
-</ul>
-<p>Part 2 将逐一揭开这些现象背后的底层硬件机理。</p>
-<hr>
-<h3 id="slide-21什么决定了-ml-负载的运行速度屋顶线roofline模型">Slide 21：什么决定了 ML 负载的运行速度？——屋顶线（Roofline）模型</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-21.jpg" alt="Slide 21" loading="lazy" /><figcaption>Slide 21</figcaption></figure>
-<p><strong>屋顶线模型（Roofline Model）</strong> 将任意算子在硬件上的可执行吞吐上限表示为两个物理边界的最小值：</p>
-<p>\[\text{Attainable Throughput} = \min\big(\text{Peak Compute},\; \text{Operational Intensity} \times \text{Memory Bandwidth}\big)\]</p>
-<ul>
-<li><strong>横轴</strong>：<strong>算术强度（Operational Intensity, $\text{FLOPs/byte}$）</strong>——每从内存搬运 1 字节数据，能执行多少次浮点运算；</li>
-<li><strong>纵轴</strong>：<strong>计算吞吐（Throughput, $\text{GFLOP/s}$ 或 $\text{TFLOP/s}$）</strong>；</li>
-<li><strong>斜坡区（Memory-Bound，访存受限）</strong>：左侧斜线由不同存储层级的带宽决定（自下而上依次为 CPU 主存 &lt; GPU 主存/HBM &lt; GPU 共享内存 &lt; GPU 寄存器）。例如<strong>稀疏矩阵乘（蓝色圆点）</strong>算术强度较低（$< 1\text{ FLOP/byte}$），落在斜坡下方，性能完全卡在内存带宽上；</li>
-<li><strong>平顶区（Compute-Bound，计算受限）</strong>：右侧水平线由 ALU / Tensor Core 峰值算力决定。例如<strong>密集大矩阵乘（蓝色菱形）</strong>算术强度极高（$\sim 1000\text{ FLOP/byte}$），越过了脊点（Ridge Point），能够触及计算天花板。</li>
-</ul>
-<p><strong>Part 2 的核心问题：我们如何避免落入 Memory-Bound 区域？</strong></p>
-<hr>
-<h3 id="slide-22让-gpu-飞起来的六大核心手段">Slide 22：让 GPU 飞起来的六大核心手段</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-22.jpg" alt="Slide 22" loading="lazy" /><figcaption>Slide 22</figcaption></figure>
-<p>本节将依次剖析决定 GPU 实际性能的 6 个关键维度：</p>
-<ol>
-<li><strong>控制流发散（Control divergence）</strong>（属于执行效率问题，而非访存瓶颈）；</li>
-<li><strong>低精度计算（Low precision computation）</strong>；</li>
-<li><strong>算子融合（Operator fusion）</strong>；</li>
-<li><strong>重计算（Recomputation）</strong>；</li>
-<li><strong>合并访存（Coalescing memory）</strong>；</li>
-<li><strong>分块（Tiling）</strong>。</li>
-</ol>
-<hr>
-<h3 id="slide-23控制流发散control-divergence">Slide 23：控制流发散（Control Divergence）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-23.jpg" alt="Slide 23" loading="lazy" /><figcaption>Slide 23</figcaption></figure>
-<p>由于 GPU 采用 SIMT 执行模型，<strong>同一个 Warp 内的 32 个线程在每个时钟周期必须执行同一条指令</strong>。</p>
-<ul>
-<li>当代码中出现依赖线程 ID 或数据的条件分支（例如 <code>if (threadIdx.x &lt; 4) { A; B; } else { X; Y; } Z;</code>）时，硬件虽然允许条件分支存在，但必须将两个分支<strong>串行执行（Serialize）</strong>：
-<ul>
-<li>第一阶段激活满足 <code>if</code> 的线程执行 <code>A;</code>（其余线程被屏蔽掩码静默空闲）；</li>
-<li>第二阶段切换掩码激活 <code>else</code> 线程执行 <code>X;</code>；</li>
-<li>接着同样串行完成 <code>B;</code> 与 <code>Y;</code>；</li>
-<li>直至分支重新汇聚（Reconverge）才共同执行 <code>Z;</code>。</li>
-</ul>
-</li>
-<li><strong>性能代价</strong>：Warp 内只要发生线程分歧，有效计算吞吐直接打对折甚至降至 $1/32$。在编写自定义 CUDA/Triton 核函数时，应尽量以 Warp（32 线程）为粒度对齐条件判断或使用无分支算术掩码。</li>
-</ul>
-<hr>
-<h3 id="slide-24技巧-1低精度计算low-precision-computation">Slide 24：技巧 1——低精度计算（Low Precision Computation）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-24.jpg" alt="Slide 24" loading="lazy" /><figcaption>Slide 24</figcaption></figure>
-<p>回顾 Bill Dally 的十年千倍加速分解图（Slide 07），其中单靠<strong>数值格式降位宽</strong>就贡献了约 $16\times$ 的提升。</p>
-<p><strong>核心直觉：如果你用更少的比特表示数据，你需要搬运的比特数就更少（If you have fewer bits, you have fewer bits to move）</strong>——这同时直接缓解了内存带宽压力并成倍提升了专用低精度矩阵乘法电路的密度与吞吐。</p>
-<hr>
-<h3 id="slide-25低精度直接改善算术强度以-relu-为例">Slide 25：低精度直接改善算术强度（以 ReLU 为例）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-25.jpg" alt="Slide 25" loading="lazy" /><figcaption>Slide 25</figcaption></figure>
-<p>考虑对长度为 $n$ 的向量执行逐元素 $\text{ReLU}(x) = \max(0, x)$ 运算（倒数意义下的字节/FLOP 消耗分析）：</p>
-<ul>
-<li><strong>Float32（FP32）情形</strong>：
-<ul>
-<li>内存访问：1 次读（$x$）+ 1 次写（输出），每个元素 $4\text{ bytes}$，共读写 $8\text{ bytes}$；</li>
-<li>计算操作：1 次比较操作，记作 $1\text{ FLOP}$；</li>
-<li>访存强度比：<strong>$8\text{ bytes / FLOP}$</strong>（即算术强度 $0.125\text{ FLOP/byte}$）。</li>
-</ul>
-</li>
-<li><strong>Float16（FP16）情形</strong>：
-<ul>
-<li>内存访问：1 次读 + 1 次写，每个元素 $2\text{ bytes}$，共读写 $4\text{ bytes}$；</li>
-<li>计算操作：同样是 $1\text{ FLOP}$；</li>
-<li>访存强度比：<strong>$4\text{ bytes / FLOP}$</strong>（算术强度翻倍至 $0.25\text{ FLOP/byte}$）。</li>
-</ul>
-</li>
-</ul>
-<p>因此，即便在纯粹 Memory-Bound 的逐元素算子上，将精度从 FP32 降至 FP16 也能因为减半数据搬运量而直接获得近 $2\times$ 的加速。</p>
-<hr>
-<h3 id="slide-26混合精度与低精度驱动高速矩阵乘法">Slide 26：混合精度与低精度驱动高速矩阵乘法</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-26.jpg" alt="Slide 26" loading="lazy" /><figcaption>Slide 26</figcaption></figure>
-<p>现代 GPU 上的大量深度学习算子都通过<strong>低精度存储 + 混合精度累加（Mixed Precision）</strong>在 Tensor Core 上加速（引自 NVIDIA ECCV 2020 混合精度教程）：</p>
-<ul>
-<li><strong>Tensor Core 混合精度数据流</strong>（左图）：两个 <strong>16-bit 输入</strong>送入乘法器产生全精度中间乘积，随后在 <strong>FP32 累加器（FP32 Accumulator）</strong>中不断累加多个乘积，最终以 FP32（或降回 BF16/FP16）输出。这样可以兼顾 16-bit 访存带宽优势与 32-bit 累加数值稳定性。</li>
-<li><strong>不同算子的精度需求分类</strong>（右图）：
-<ul>
-<li><strong>可使用 16-bit 存储/计算的算子（FP16/BF16）</strong>：矩阵乘法（Matmul）以及绝大多数逐元素操作（<code>relu</code>、<code>tanh</code>、<code>add</code>、<code>sub</code>、<code>mul</code>）；</li>
-<li><strong>需要更高精度（Precision，尾数位）的算子（FP32/FP16）</strong>：将小数值累加到大和上会产生舍入误差（大数吃小数），如归约操作（<code>sum</code>、<code>softmax</code>、<code>normalization</code>）；</li>
-<li><strong>需要更大动态范围（Range，指数位）的算子（FP32/BF16）</strong>：满足 $|f(x)| \gg |x|$ 的逐元素运算（<code>exp</code>、<code>log</code>、<code>pow</code>）以及损失函数（Loss functions）。</li>
-</ul>
-</li>
-</ul>
-<hr>
-<h3 id="slide-27低精度前沿fp8-与-blackwell-的-mxfp8微缩块浮点">Slide 27：低精度前沿——FP8 与 Blackwell 的 MXFP8（微缩块浮点）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-27.jpg" alt="Slide 27" loading="lazy" /><figcaption>Slide 27</figcaption></figure>
-<p>当精度进一步下探至 8-bit（FP8）时，指数（Exponent）与尾数（Mantissa）的权衡变得极为苛刻：</p>
-<ul>
-<li><strong>浮点位宽对比</strong>（左图）：
-<ul>
-<li><code>FP16</code>：1 符号位 + 5 指数位 + 10 尾数位（精度高但动态范围有限）；</li>
-<li><code>BF16</code>：1 符号位 + 8 指数位 + 7 尾数位（动态范围与 FP32 相同）；</li>
-<li><code>FP8 E4M3</code>：1 符号 + 4 指数 + 3 尾数（精度相对较高，适合前向激活与权重）；</li>
-<li><code>FP8 E5M2</code>：1 符号 + 5 指数 + 2 尾数（动态范围大，传统 FP8 训练中常用于梯度）。</li>
-</ul>
-</li>
-<li><strong>Blackwell 架构的多缩放因子微缩格式 MXFP8</strong>（右图）：
-<ul>
-<li>传统 Per-tensor FP8 对整张矩阵仅使用 1 个 FP32 缩放因子（Scaling factor），极易受单个离群值（Outlier）挤压导致其余数值下溢；</li>
-<li><strong>MXFP8</strong> 为每 <strong>32 个连续元素</strong> 分配 1 个独立的缩放因子，且缩放因子本身采用 8-bit 纯指数格式 <strong>E8M0</strong>（即 $2^k$ 幂次缩放）；</li>
-<li>由于拥有细粒度的每 32 元素缩放因子，MXFP8 得以全程使用尾数更丰富的 <strong>E4M3</strong> 格式；</li>
-<li><strong>关键工程难题：转置不再平凡（Transposes are now nontrivial）！</strong> 因为前向计算按行（rowwise）每 32 个元素共享 1 个缩放因子，而反向传播计算权重梯度（<code>wgrad</code>）或数据梯度（<code>dgrad</code>）时需要矩阵转置并按列（columnwise）做点积——原先按行分组的缩放因子在转置后不再与内积方向对齐，必须重新按列分组量化！</li>
-</ul>
-</li>
-</ul>
-<hr>
-<h3 id="slide-28mxfp8-混合精度训练的工程实战流">Slide 28：MXFP8 混合精度训练的工程实战流</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-28.jpg" alt="Slide 28" loading="lazy" /><figcaption>Slide 28</figcaption></figure>
-<p>引自 Blackwell MXFP8 预训练实证研究（<code>arxiv.org/html/2506.08027v2</code>）：</p>
-<ul>
-<li><strong>Transformer 块内的精度异构分布</strong>（上图）：
-<ul>
-<li><strong>绿色（MXFP8）</strong>：仅计算最密集的线性投影层（$Q, K, V$ 投影、Attention Output <code>Projection</code>、MLP <code>FC1</code> 与 <code>FC2</code>）使用 MXFP8；</li>
-<li><strong>白色（BF16）</strong>：LayerNorm、BMM1（$QK^\top$）、Softmax、BMM2（$PV$）、残差加法 <code>Add</code> 以及激活函数 <code>Act Func</code> 仍保留在 BF16。</li>
-</ul>
-</li>
-<li><strong>前向与反向中独立的量化与转置管线</strong>（下图）：
-<ul>
-<li><strong>前向 <code>FPROP</code></strong>：Weight 和 Activation 各自从 BF16 <code>quantize</code> 为 MXFP8 送入 <code>FPROP</code>，输出 BF16 到下一层；</li>
-<li><strong>数据梯度 <code>DGRAD</code></strong>：上游 Gradient 经 <code>quantize</code> 转为 MXFP8，Weight 需单独执行 <strong><code>transpose &amp; quantize</code></strong>（按列缩放）转为 MXFP8，算出 BF16 梯度；</li>
-<li><strong>权重梯度 <code>WGRAD</code></strong>：Activation 与 Gradient 各自都需要执行 <strong><code>transpose &amp; quantize</code></strong> 转为 MXFP8 后送入 <code>WGRAD</code>，并以 FP32 精度输出送往优化器更新 Master Weights。</li>
-</ul>
-</li>
-</ul>
-<hr>
-<h3 id="slide-29低精度前沿mxfp44-bit-微缩浮点">Slide 29：低精度前沿——MXFP4（4-bit 微缩浮点）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-29.jpg" alt="Slide 29" loading="lazy" /><figcaption>Slide 29</figcaption></figure>
-<p>进一步推向极限的 <strong>MXFP4（E2M1 格式：1 位符号 + 2 位指数 + 1 位尾数）</strong>：</p>
-<ul>
-<li>4 个比特总共只能编码 <strong>16 个离散数值</strong>：
-<ul>
-<li>正数：$0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0$；</li>
-<li>负数：$-0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0$。</li>
-</ul>
-</li>
-<li>为了让如此稀疏的 16 个离散刻度仍能逼近神经网络权重与激活分布，MXFP4（NVFP4）采用更细的分组粒度：<strong>每 16 个元素共享 1 个缩放因子</strong>，且缩放因子使用更高精度的 <strong>E4M3</strong> 格式。</li>
-</ul>
-<hr>
-<h3 id="slide-30技巧-2算子融合operator-fusion">Slide 30：技巧 2——算子融合（Operator Fusion）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-30.jpg" alt="Slide 30" loading="lazy" /><figcaption>Slide 30</figcaption></figure>
-<p>引自 Horace He 经典博文 <em>Making Deep Learning Go Brrrr From First Principles</em>（<code>horace.io/brrr_intro.html</code>）：</p>
-<p><strong>工厂与仓库类比</strong>：把 GPU 的计算单元想象成一座工厂（Compute），把显存 HBM 想象成远处的仓库（Memory），数据总线则是连接两者的传送带。</p>
-<ul>
-<li>当硬件升级时（从左图到右图），工厂规模（算力）成倍扩建（双倍烟囱与车间），但传送带宽度（显存带宽）几乎没有变宽；</li>
-<li>结果导致新增的工厂车间只能空转等待原料运来——这就是算力扩展而内存带宽滞后带来的系统瓶颈。</li>
-</ul>
-<hr>
-<h3 id="slide-31通过算子融合最小化显存往返">Slide 31：通过算子融合最小化显存往返</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-31.jpg" alt="Slide 31" loading="lazy" /><figcaption>Slide 31</figcaption></figure>
-<p>如果连续执行多个计算步骤（例如先算正方形变换 $\to$ 三角形 $\to$ 圆形 $\to$ 矩形）：</p>
-<ul>
-<li><strong>朴素（非融合，Naïve non-fused）执行</strong>（左图）：每个算子作为独立的 CUDA Kernel 启动。每完成一步，中间结果就必须通过狭窄的内存总线写回全局显存，下一个 Kernel 再重新从全局显存读入。大量带宽被白白浪费在无意义的中间张量往返搬运上；</li>
-<li><strong>融合核函数（Fused kernel）</strong>（右图）：将多个连续操作合并进同一个 Kernel 中，输入只需从全局显存读入片上寄存器/SRAM 一次，所有中间步骤全部在片上直接串联完成，最后仅将最终结果写回全局显存一次。</li>
-</ul>
-<hr>
-<h3 id="slide-32算子融合案例计算-sin2-x-cos2-x">Slide 32：算子融合案例——计算 $\sin^2 x + \cos^2 x$</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-32.jpg" alt="Slide 32" loading="lazy" /><figcaption>Slide 32</figcaption></figure>
-<p>以 PyTorch 中计算 <code>sin(x)**2 + cos(x)**2</code> 为例（引自 PyTorch 2.0 算子融合解析文章）：</p>
-<p>在 PyTorch FX Graph IR 与 GraphViz 可视化计算图中，该表达式被拆解为 5 个独立的逐点节点：</p>
-<ol>
-<li><code>sin = torch.sin(x)</code></li>
-<li><code>pow_1 = sin ** 2</code></li>
-<li><code>cos = torch.cos(x)</code></li>
-<li><code>pow_2 = cos ** 2</code></li>
-<li><code>add = pow_1 + pow_2</code></li>
-</ol>
-<p>若不进行算子融合（Eager 模式），这会触发 <strong>5 次独立的 CUDA Kernel 启动</strong>，伴随着大量冗余的中间数组显存读写以及 Kernel Launch 开销。</p>
-<hr>
-<h3 id="slide-33编译器自动融合示例torchcompile-torchinductor">Slide 33：编译器自动融合示例（<code>torch.compile</code> / TorchInductor）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-33.jpg" alt="Slide 33" loading="lazy" /><figcaption>Slide 33</figcaption></figure>
-<p>如图所示，在融合前（<em>Before Operator Fusion<em>）红框内包含 5 个独立算子；经过 <strong>TorchInductor</strong> 优化后（</em>TorchInductor Operator Fusion</em>），所有 5 个逐点（pointwise）操作被自动合并为单个融合节点（Single CUDA Kernel Call）。</p>
-<p>像这类规整的逐元素算子融合，现代编译器（如 <code>torch.compile</code>）已经能够全自动完成代码生成；而像注意力机制那样跨矩阵乘与 Softmax 归约的复杂融合，则仍需算法与系统级重构（即 Part 3 的 FlashAttention）。</p>
-<hr>
-<h3 id="slide-34技巧-3重计算recomputation">Slide 34：技巧 3——重计算（Recomputation）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-34.jpg" alt="Slide 34" loading="lazy" /><figcaption>Slide 34</figcaption></figure>
-<p>回顾反向传播算法（引自 Stanford CS221）：</p>
-<ul>
-<li><strong>前向传播（Forward pass）</strong>：从叶节点到根节点依次计算并<strong>存储各个中间激活值 $f_i$（黄色标注）</strong>，例如 $\text{Loss}(x, y, \mathbf{w}) = (\mathbf{w} \cdot \phi(x) - y)^2$ 中的 <code>score = 5</code>、<code>residual = 3</code>、<code>loss = 9</code>；</li>
-<li><strong>反向传播（Backward pass）</strong>：从根节点到叶节点，利用<strong>已存储的前向激活值</strong>与各步局部雅可比（绿色标注，如 $2(\text{residual})$）按链式法则计算梯度 $g_i = \frac{\partial \text{loss}}{\partial f_i}$。</li>
-</ul>
-<hr>
-<h3 id="slide-35存储与读取中间激活值的巨大访存代价">Slide 35：存储与读取中间激活值的巨大访存代价</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-35.jpg" alt="Slide 35" loading="lazy" /><figcaption>Slide 35</figcaption></figure>
-<p>假设我们将 3 层 <code>sigmoid</code> 串联堆叠（引自 PyTorch AOTAutograd 最小割最优重计算讨论贴）：</p>
-<ul>
-<li><strong>传统前向过程（Old Fwd pass）</strong>：读入 <code>x</code>（<strong>1 mem read</strong>），为了给反向传播使用，必须把每层中间激活 <code>s2</code>、<code>s1</code> 以及最终输出 <code>out</code> 全部写回显存（<strong>3 mem writes</strong>）；</li>
-<li><strong>传统反向过程（Old Bwd pass）</strong>：为了计算梯度，反向图必须从显存重新读回 <code>s2</code>、<code>s1</code> 和 <code>dout</code>（<strong>3 mem reads</strong>），再写出 <code>dx</code>（<strong>1 mem write</strong>）；</li>
-<li><strong>总代价</strong>：整个前反向过程共消耗 <strong>8 次显存读写</strong>，而 Sigmoid 本身计算量极小，导致算术强度极其低下，性能严重受制于显存带宽。</li>
-</ul>
-<hr>
-<h3 id="slide-36丢弃激活值并在反向时重算它们">Slide 36：丢弃激活值并在反向时重算它们！</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-36.jpg" alt="Slide 36" loading="lazy" /><figcaption>Slide 36</figcaption></figure>
-<p>与其把廉价算出来的中间激活写入昂贵的显存再读出来，不如直接<strong>丢弃中间激活，并在反向传播时原地重新计算</strong>（即激活检查点 / Activation Checkpointing 与算子融合的结合）：</p>
-<ul>
-<li><strong>新前向过程（New Fwd pass）</strong>：仅从显存读取 <code>x</code>（<strong>1 mem read</strong>），在片上连续算完 3 次 sigmoid，只写出最终 <code>out</code>（<strong>1 mem write</strong>）；</li>
-<li><strong>新反向过程（New Bwd pass）</strong>：只需读入原始输入 <code>x</code> 与上游梯度 <code>dout</code>（<strong>2 mem reads</strong>），在片上寄存器/SRAM 内瞬间重算出 <code>s2</code>、<code>s1</code> 并直接馈送给反向图，最后写出 <code>dx</code>（<strong>1 mem write</strong>）；</li>
-<li><strong>总代价</strong>：显存读写次数从 8 次下降至 <strong>5 次（减少至原来的 $5/8$）</strong>，同时省去了全部中间激活的显存占用！在算力过剩而带宽稀缺的现代 GPU 上，&quot;扔掉算力换访存&quot;往往反而是运行速度更快的全局最优解。</li>
-</ul>
-<hr>
-<h3 id="slide-37技巧4合并访存与-dram-突发模式">Slide 37：技巧（？）4——合并访存与 DRAM 突发模式</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-37.jpg" alt="Slide 37" loading="lazy" /><figcaption>Slide 37</figcaption></figure>
-<p>要写出高效的 GPU 核函数，必须理解片外 <strong>DRAM（全局显存）的物理读取机制</strong>：</p>
-<ul>
-<li><strong>突发模式（Burst Mode）</strong>：DRAM 并非每次只读取单个字节，整个地址空间被划分为连续的<strong>突发段（Burst Sections）</strong>（图中简化示例为 4 字节一段；<strong>实际现代 GPU 硬件中突发段 / 缓存行粒度通常为 $128\text{ bytes}$ 或更大</strong>）。只要访问其中一个位置，同一突发段内的所有字节都会被一并送往处理器；</li>
-<li><strong>物理根源</strong>（左下角 DRAM 阵列结构图）：DRAM 内部先通过行地址译码器选中整行存储电容，耗费较长延迟将整行电荷拷贝到<strong>读出放大器（Sense Amplifier）</strong>中，随后列多路复用器就能顺势高速连续输出该行内的相邻数据。因此&quot;顺手多读相邻字节&quot;几乎是免费的，而随机跨行跳跃读取则会浪费掉大部分突发带宽。</li>
-</ul>
-<hr>
-<h3 id="slide-38合并访存memory-coalescing">Slide 38：合并访存（Memory Coalescing）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-38.jpg" alt="Slide 38" loading="lazy" /><figcaption>Slide 38</figcaption></figure>
-<p><strong>定义：如果一个 Warp 内的所有线程访问的内存地址恰好落在同一个 DRAM 突发段内，那么这些访存请求就会被硬件合并（Coalesced）为单次 DRAM 事务。</strong></p>
-<ul>
-<li>图中展示了 <code>T0, T1, T2, T3</code> 四个连续线程同时读取连续地址 <code>0, 1, 2, 3</code>（或 <code>8, 9, 10, 11</code>），它们完全落入同一个 Burst Section，硬件仅需发出 1 次 DRAM 请求即可服务全部线程；</li>
-<li><strong>回顾执行模型</strong>：Warp 由 32 个连续编号的线程组成且在硬件上同时执行同一条访存指令，因此确保相邻线程读取相邻内存地址（即 <code>threadIdx.x</code> 对应最内层连续维度）是释放 HBM 峰值带宽的前提。</li>
-</ul>
-<hr>
-<h3 id="slide-39矩阵乘法中的合并访存方向">Slide 39：矩阵乘法中的合并访存方向</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-39.jpg" alt="Slide 39" loading="lazy" /><figcaption>Slide 39</figcaption></figure>
-<p>对于按<strong>行优先（Row-major）</strong>存储的矩阵（即同一行的元素在内存中连续排列）：</p>
-<ul>
-<li><strong>未合并访存（图 A, not coalesced）</strong>：如果让不同线程负责不同行、且每个线程沿行方向步进，那么在同一步迭代中，<code>Thread 1</code> 和 <code>Thread 2</code> 访问的是不同行的元素（例如 $M_{0,0}$ 和 $M_{1,0}$），它们在物理内存中相距一整行的跨度（Stride = Width），落在完全不同的 Burst Section 中，导致每次迭代都要发出大量分散请求；</li>
-<li><strong>合并访存（图 B, coalesced）</strong>：如果让 <code>T0, T1, T2, T3</code> 对应连续列或在同一迭代内读取同一行连续内存向量（右图展示了 <code>Load iteration 0</code> 时 <code>T0..T3</code> 各自读取 <code>M_{0,0}, M_{1,0}, ...</code> 若按列存储，或者在行优先下连续线程读取同一行 <code>M_{0,0..0,3}</code>），使得同一步中整个 Warp 读取一整段连续向量，即可实现 100% 合并访存。</li>
-</ul>
-<hr>
-<h3 id="slide-40技巧-5重头戏分块tiling">Slide 40：技巧 5（重头戏）——分块（Tiling）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-40.jpg" alt="Slide 40" loading="lazy" /><figcaption>Slide 40</figcaption></figure>
-<p><strong>分块（Tiling）的核心思想：对线程进行分组与排序，利用片上共享内存复用数据，从而最小化全局显存访问次数。</strong></p>
-<p>回到朴素矩阵乘法 $P = M \times N$：</p>
-<ul>
-<li>计算 $P_{0,0}, P_{0,1}, P_{1,0}, P_{1,1}$ 的 4 个线程按右图访问顺序读取全局显存；</li>
-<li>可以清楚地看到两个严重低效之处：
-<ol>
-<li><strong>访存未合并</strong>（如沿 $M$ 的某列或跨行跳读）；</li>
-<li><strong>极度冗余的重复读取</strong>：<code>thread_{0,0}</code> 和 <code>thread_{0,1}</code> 都要从慢速全局显存读取 $M_{0,0}$；<code>thread_{0,0}</code> 和 <code>thread_{1,0}</code> 都要重复读取 $N_{1,0}$。对于 $N \times N$ 矩阵，这种重复读取会被放大 $N$ 倍！</li>
-</ol>
-</li>
-</ul>
-<hr>
-<h3 id="slide-41分块策略在共享内存中存储并复用数据">Slide 41：分块策略——在共享内存中存储并复用数据</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-41.jpg" alt="Slide 41" loading="lazy" /><figcaption>Slide 41</figcaption></figure>
-<p>将大矩阵切分为若干个尺寸较小的<strong>分块（Tiles）</strong>，并按&quot;阶段（Phases）&quot;把分块载入 SM 内部的共享内存（SHM）：</p>
-<ol>
-<li><strong>阶段 1</strong>：线程块协作将子块 $M_{0,0}$ 和 $N_{0,0}$ 从全局显存<strong>合并读取</strong>并写入 Shared Memory；</li>
-<li><strong>阶段 2</strong>：块内线程在极快的 Shared Memory 上完成该分块对部分和 $P$ 的乘加计算；</li>
-<li><strong>阶段 3</strong>：推进到下一个沿 $K$ 维度的子块，载入 $M_{0,1}$（或如图所示下一阶段块）与 $N_{2,0}$ 到 SHM 继续累加；</li>
-<li>如此循环直至累加完整个内积维度。</li>
-</ol>
-<p><strong>两大核心收益</strong>：</p>
-<ol>
-<li>原本需要反复前往全局显存的重复读取，现在全部转化为访问高速片上 <strong>Shared Memory</strong>；</li>
-<li>线程块在协作搬运 Tile 数据时可以自由重排线程映射，确保对全局显存的读取完全满足<strong>合并访存</strong>。</li>
-</ol>
-<hr>
-<h3 id="slide-42分块的数学收益推导">Slide 42：分块的数学收益推导</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-42.jpg" alt="Slide 42" loading="lazy" /><figcaption>Slide 42</figcaption></figure>
-<p>考虑两个 $N \times N$ 方阵相乘 $C = A \cdot B$，假设采用大小为 $T \times T$ 的正方形 Tile：</p>
-<ul>
-<li><strong>非分块（Non-tiled）矩阵乘</strong>：输出矩阵有 $N^2$ 个元素，每个元素需要读入一行 $N$ 个 $A$ 元素和一列 $N$ 个 $B$ 元素，因此<strong>每个输入元素都要从全局显存被重复读取 $N$ 次</strong>（总访存量 $2N^3$）；</li>
-<li><strong>分块（Tiled）矩阵乘</strong>：在共享内存的保护下，每个输入元素只需从全局显存被读取 <strong>$\frac{N}{T}$ 次</strong>（因为外层循环每切换一个 $T \times T$ 输出块组，输入块仅加载 1 次，块内复用 $T$ 次！）；</li>
-<li><strong>加速效果</strong>：<strong>全局显存访问总量直接下降了 $T$ 倍！</strong> 算术强度从受限的 $O(1)$ 直接提升为 $O(T)$，从而轻易越过 Roofline 脊点。</li>
-</ul>
-<hr>
-<h3 id="slide-43分块的现实复杂性-1分块量化tile-quantization">Slide 43：分块的现实复杂性 1——分块量化（Tile Quantization）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-43.jpg" alt="Slide 43" loading="lazy" /><figcaption>Slide 43</figcaption></figure>
-<p>现实中的矩阵尺寸并不总是能被分块大小整除，这会导致严重的利用率损失（引自 NVIDIA 深度学习矩阵乘法性能指南）：</p>
-<ul>
-<li>图中展示使用 $128 \times 128$ 的线程块分块（Thread Block Tiles）：
-<ul>
-<li><strong>(a) 最佳情形（$256 \times 256$）</strong>：维度恰好被 $128$ 整除，启动 $2 \times 2 = 4$ 个线程块，利用率 $100\%$；</li>
-<li><strong>(b) 恶劣情形（$256 \times 257$）</strong>：列数仅仅多出 1 列，迫使调度器启动 $2 \times 3 = 6$ 个线程块，其中多出来的 2 个线程块几乎把绝大部分计算资源浪费在无用填充边缘上！</li>
-</ul>
-</li>
-<li><strong>制约 Tile 尺寸选择的三要素</strong>：
-<ol>
-<li>必须能支持<strong>合并访存（Coalesced memory access）</strong>；</li>
-<li>受限于 SM 内有限的 <strong>Shared Memory 容量</strong>；</li>
-<li>需要尽可能满足<strong>矩阵维度的整除性（Divisibility）</strong>。</li>
-</ol>
-</li>
-</ul>
-<hr>
-<h3 id="slide-44分块的现实复杂性-2内存对齐memory-alignment">Slide 44：分块的现实复杂性 2——内存对齐（Memory Alignment）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-44.jpg" alt="Slide 44" loading="lazy" /><figcaption>Slide 44</figcaption></figure>
-<p>由于 DRAM 总是以突发段（Burst Sections / 缓存行）为单位传输数据，<strong>分块能否高效读取还取决于矩阵行宽是否与突发边界对齐</strong>：</p>
-<ul>
-<li><strong>对齐布局（Aligned Layout）</strong>：如果矩阵每行长度是突发段/对齐颗粒度的整数倍，那么切出的 Tile 刚好完整覆盖整齐的突发段（<em>&quot;One Nice Tile :)&quot;</em>），零浪费；</li>
-<li><strong>非对齐布局（Unaligned Layout）</strong>：如果行宽未对齐，Tile 的边界就会撕裂多个突发段（<em>&quot;Two Bad Tiles :(&quot;</em>），不仅无法实现完美合并访存，硬件还被迫额外搬运跨界突发段里的无关字节；</li>
-<li><strong>工程对策</strong>：如果矩阵维度无法对齐，往往需要在底层做<strong>填充（Padding）</strong>！</li>
-</ul>
-<hr>
-<h3 id="slide-45综合案例揭开一个著名的quot矩阵神秘加速quot现象">Slide 45：综合案例——揭开一个著名的&quot;矩阵神秘加速&quot;现象</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-45.jpg" alt="Slide 45" loading="lazy" /><figcaption>Slide 45</figcaption></figure>
-<p>2023 年 2 月，Andrej Karpathy 在开发 <code>nanoGPT</code> 时发布了一条广为流传的推文：</p>
-<blockquote>
-<p><em>&quot;到目前为止，对 nanoGPT 最戏剧性的加速优化（约 $\sim 25\%$ 提速），仅仅是把词表大小（vocab size）从 <code>50257</code> 增加到 <code>50304</code>（最接近的 64 的倍数）。这虽然增加了无用的计算维度，却让内核走上了占用率高得多的另一条执行路径。务必小心你的 2 的幂次倍数。&quot;</em></p>
-</blockquote>
-<p><strong>为什么矩阵变大了，算得反而更快了？</strong></p>
-<hr>
-<h3 id="slide-46重温方阵乘法实测曲线之谜">Slide 46：重温方阵乘法实测曲线之谜</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-46.jpg" alt="Slide 46" loading="lazy" /><figcaption>Slide 46</figcaption></figure>
-<p>回到开篇的方阵乘法实测图（引自 <code>thonking.ai/p/what-shapes-do-matrix-multiplications</code>），利用 Part 2 已经学到的知识，我们可以把图中的三大特征拆解得一清二楚：</p>
-<ol>
-<li><strong>粉色箭头（Compute Intensity）</strong>：小尺寸区间由内存带宽向计算上限过渡；</li>
-<li><strong>黄色双向箭头（Tiling!）</strong>：为什么存在多条平行的性能带？</li>
-<li><strong>绿色圆圈（Wave Quantization）</strong>：为什么每条带内部会出现周期性的锯齿跳水？</li>
-</ol>
-<hr>
-<h3 id="slide-47揭秘第一部分分块与对齐tiling-amp-alignment">Slide 47：揭秘第一部分——分块与对齐（Tiling &amp; Alignment）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-47.jpg" alt="Slide 47" loading="lazy" /><figcaption>Slide 47</figcaption></figure>
-<p>左图将不同矩阵尺寸 $N$ 按照<strong>能否被 $K \in \{2, 8, 16, 32\}$ 整除</strong>进行了着色标注：</p>
-<ul>
-<li>蓝色底线（$K=2$ 仅能被 2 整除或奇数）：只能落入最慢、未对齐的通用回退路径（$<100\text{ TF/s}$）；</li>
-<li>橙色带（$K=8$）：性能抬升至 $100\text{–}150\text{ TF/s}$ 区间；</li>
-<li>绿色带（$K=16$）：跃升至 $180\text{–}240\text{ TF/s}$；</li>
-<li>紫色顶部点阵（$K=32$）：完整满足对齐与向量化指令（如 <code>128-bit</code> / Tensor Core 对齐要求），得以跑出最高的 $>250\text{ TF/s}$ 性能！</li>
-</ul>
-<p>右图直观呼应了这背后的物理原因：只有对齐的尺寸才能触发 <em>&quot;One Nice Tile&quot;</em>，避免 <em>&quot;Two Bad Tiles&quot;</em> 引起的缓存行分裂与回退核函数（如 <code>nanoGPT</code> 中把 <code>50257</code> 补齐到 <code>50304</code> 使其成为 64 的倍数，正是跨过了 Tensor Core 最优对齐门槛）。</p>
-<hr>
-<h3 id="slide-48揭秘第二部分波次量化wave-quantization">Slide 48：揭秘第二部分——波次量化（Wave Quantization）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-48.jpg" alt="Slide 48" loading="lazy" /><figcaption>Slide 48</figcaption></figure>
-<p>为什么同一条曲线每隔固定区间就会发生一次性能断崖下跌（例如图中恰好发生在矩阵大小从 <code>1792</code> 变为 <code>1793</code> 的瞬间）？</p>
-<p><strong>定量计算（以配备 108 个 SM 的 A100 为例，选用 $256 \times 128$ 的输出 Tile）</strong>：</p>
-<ul>
-<li>当矩阵大小为 <strong>$1792 \times 1792$</strong> 时，切分出的 Tile 总数为：</li>
-</ul>
-<p>\[\frac{1792}{256} \times \frac{1792}{128} = 7 \times 14 = 98\text{ tiles}\]</p>
-<p>由于 $98 \le 108$，A100 的 108 个 SM 可以在 <strong>1 个执行波次（1 Wave）</strong> 内同时装下并算完所有 98 个 Tile；</p>
-<ul>
-<li>当矩阵大小仅仅增加 1 变成 <strong>$1793 \times 1793$</strong> 时，Tile 总数骤增至：</li>
-</ul>
-<p>\[\lceil 1793/256 \rceil \times \lceil 1793/128 \rceil = 8 \times 15 = 120\text{ tiles}\]</p>
-<p>由于 $120 > 108$，A100 无法在 1 个波次内执行完所有 120 个分块！前 108 个分块占用第一波次，剩下的 <strong>12 个分块被迫开启第二个完整波次</strong>（期间 96 个 SM 处于完全闲置状态！），导致整体耗时瞬间接近翻倍、吞吐腰斩。</p>
-<hr>
-<h3 id="slide-49part-2-小结gpu-性能优化三大纲领">Slide 49：Part 2 小结——GPU 性能优化三大纲领</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-49.jpg" alt="Slide 49" loading="lazy" /><figcaption>Slide 49</figcaption></figure>
-<p>让深度学习负载在 GPU 上高速运行的全部秘诀，可浓缩为三大原则：</p>
-<ol>
-<li><strong>减少显存访问次数</strong>：<strong>合并访存（Coalescing）</strong> + <strong>算子融合（Fusion）</strong>；</li>
-<li><strong>将数据保留在片上共享内存</strong>：<strong>分块（Tiling）</strong>；</li>
-<li><strong>以计算或可控精度换取访存带宽</strong>：<strong>量化（Quantization）</strong> + <strong>重计算（Recomputation）</strong>。</li>
-</ol>
-<hr>
-<h2 id="part-3融会贯通解剖-flashattentionslide-5055">Part 3：融会贯通——解剖 FlashAttention（Slide 50–55）</h2>
-<h3 id="slide-50part-3-引言flashattention-如何加速注意力计算">Slide 50：Part 3 引言——FlashAttention 如何加速注意力计算？</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-50.jpg" alt="Slide 50" loading="lazy" /><figcaption>Slide 50</figcaption></figure>
-<p>FlashAttention（Dao et al.）对注意力机制实现了数倍端到端加速，其数据对比令人震撼（GPT-2 注意力实测）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th>指标</th>
-<th>标准 PyTorch Attention</th>
-<th>FlashAttention</th>
+<th style="text-align:left">指标（Attention）</th>
+<th style="text-align:center">标准实现（Standard）</th>
+<th style="text-align:center">FlashAttention</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>总计算量（GFLOPs）</td>
-<td>$66.6$</td>
-<td><strong>$75.2$（反而略高！）</strong></td>
+<td style="text-align:left">计算量（GFLOPs）</td>
+<td style="text-align:center">$66.6$</td>
+<td style="text-align:center">$75.2$</td>
 </tr>
 <tr>
-<td>HBM 显存读写量（GB）</td>
-<td>$40.3$</td>
-<td><strong>$4.4$（暴降近 $10\times$！）</strong></td>
+<td style="text-align:left">HBM 读写总量（HBM R/W, GB）</td>
+<td style="text-align:center">$40.3$</td>
+<td style="text-align:center">$4.4$</td>
 </tr>
 <tr>
-<td>运行耗时（ms）</td>
-<td>$41.7$</td>
-<td><strong>$7.3$（提速 $5.7\times$！）</strong></td>
+<td style="text-align:left">运行耗时（Runtime, ms）</td>
+<td style="text-align:center">$41.7$</td>
+<td style="text-align:center">$7.3$</td>
 </tr>
 </tbody>
 </table></div>
+<p>注意一个极为反直觉的亮点：FlashAttention 的<strong>实际浮点计算量反而更高</strong>（$75.2$ vs $66.6\text{ GFLOPs}$，源于反向重计算与缩放开销），但因为将慢速 <strong>HBM 读写量砍掉了近 90%</strong>（从 $40.3\text{ GB}$ 降至 $4.4\text{ GB}$），总运行时间骤降近 <strong>6 倍</strong>（$41.7\text{ ms} \to 7.3\text{ ms}$）！</p>
 <ul>
-<li>左图柱状图：PyTorch 实现中 <code>Matmul</code> 本身耗时很少，绝大部分时间消耗在 <code>Mask</code>、<code>Softmax</code>、<code>Dropout</code> 多次读写 HBM 上；FlashAttention 将它们融合为单一 Fused Kernel；</li>
-<li>右图（Block Size 影响）：随着片上 SRAM 分块尺寸从 64 增至 256/512，HBM 访问量持续下降，前向耗时随之下探并趋稳；</li>
-<li><strong>论文原话揭示核心技术</strong>：<em>&quot;We apply two established techniques (<strong>tiling</strong>, <strong>recomputation</strong>) to overcome the technical challenge of computing exact attention in sub-quadratic HBM accesses.&quot;</em>——<strong>分块 + 重计算，以略微增加 FLOPs 为代价，换取 HBM 访存的量级骤降！</strong></li>
+<li><strong>右图（块大小的影响，Effect of Block Size）</strong>：横轴为 Block Size（$64, 128, 256, 512$），左纵轴（绿线）为 HBM 访问量（$\text{GB}$），右纵轴（蓝线）为前向运行时间（$\text{ms}$）。随分块尺寸增大，HBM 读写量单调大幅下降，前向耗时随之显著降低并在 $256$ 以上趋于平缓。</li>
+<li><strong>底部论文核心技术摘录</strong>（Technique from paper）：
+<blockquote>
+<p>“我们应用了两项成熟技术（<strong>分块 Tiling、重计算 Recomputation</strong>），克服了在亚二次级 HBM 访存复杂度下计算精确注意力的技术挑战。我们在 Algorithm 1 中描述了这一方法。”</p>
+</blockquote>
+</li>
 </ul>
 <hr>
-<h3 id="slide-51回顾标准注意力计算流程">Slide 51：回顾标准注意力计算流程</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-51.jpg" alt="Slide 51" loading="lazy" /><figcaption>Slide 51</figcaption></figure>
-<p>标准自注意力计算可看作 <strong>夹杂着 Softmax 的 3 步核心张量投影与乘积</strong>：</p>
-<ol>
-<li>计算 $Q = X W_Q$、$K = X W_K$、$V = X W_V$（图中简写为 $XQ$、$K^\top X^\top$、$XV$）；</li>
-<li>计算注意力得分矩阵 $S = QK^\top \in \mathbb{R}^{n \times n}$（若是多头则为多组 $n \times n$ 矩阵）；</li>
-<li>对得分矩阵做行级 $\text{softmax}(S)$ 并与 $V$ 相乘得到输出 $O \in \mathbb{R}^{n \times d}$。</li>
-</ol>
-<p><strong>性能死穴</strong>：传统实现必须将维度为 $n \times n$ 的庞大中间矩阵 $S$ 和概率矩阵 $P = \text{softmax}(S)$ 完整<strong>物化（Materialize）在 HBM 显存中</strong>，造成 $\Theta(n^2)$ 级别的 HBM 读写风暴。</p>
-<hr>
-<h3 id="slide-52flashattention-分块第一步对-qkv-矩阵乘进行分块">Slide 52：FlashAttention 分块第一步——对 QKV 矩阵乘进行分块</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-52.jpg" alt="Slide 52" loading="lazy" /><figcaption>Slide 52</figcaption></figure>
-<p>左图展示了标准 GPU 机器的三级存储金字塔（A100 规格）：</p>
+<h3 id="slide-51-标准注意力计算流程回顾">Slide 51 · 标准注意力计算流程回顾</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-51.jpg" alt="Slide 51：多头注意力三次矩阵乘法与中间Softmax流程图" loading="lazy" /><figcaption>Slide 51：多头注意力三次矩阵乘法与中间Softmax流程图</figcaption></figure>
+<p><strong>注意力计算回顾</strong>：本质上是 3 组矩阵运算（涉及 $K, Q, V$），中间夹着一个逐行 Softmax（Attention computation: 3 matrix multiplies (K, Q, V) with a softmax in between）。</p>
 <ul>
-<li><strong>GPU 片上 SRAM</strong>：$19\text{ TB/s}$ 带宽，容量仅 $20\text{ MB}$；</li>
-<li><strong>GPU 片外 HBM</strong>：$1.5\text{ TB/s}$ 带宽，容量 $40\text{ GB}$；</li>
-<li><strong>主机端主存（CPU DRAM）</strong>：$12.8\text{ GB/s}$ 带宽，容量 $>1\text{ TB}$。</li>
-</ul>
-<p>右图是 FlashAttention 论文 Figure 1：外层循环遍历 $K^\top, V$ 的分块并载入 SRAM，内层循环遍历 $Q$ 的分块并载入 SRAM（注：FlashAttention-2 调换了内外层循环顺序以进一步减少对输出 $O$ 的 HBM 读写），整个 $QK^\top$ 与 $\text{softmax}(\cdot)V$ 的计算块都在高速 <strong>SRAM</strong> 上完成，最终只把结果写回 HBM。</p>
-<p><strong>关键难点</strong>：矩阵乘法的分块很容易理解（因为加法具有结合律），<strong>但夹在中间的 Softmax 需要整行的全局最大值与全局求和归一化，怎么分块计算？</strong></p>
-<hr>
-<h3 id="slide-53flashattention-分块第二步增量式在线softmax">Slide 53：FlashAttention 分块第二步——增量式（在线）Softmax</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-53.jpg" alt="Slide 53" loading="lazy" /><figcaption>Slide 53</figcaption></figure>
-<p>这一关键数学突破来自 Milakov &amp; Gimelshein (2018) 的 <strong>Online Softmax（在线归一化计算）</strong>：</p>
-<ul>
-<li><strong>传统安全 Softmax（Normal / Safe Softmax, Algorithm 2）</strong>：为了防止 $\exp(x_i)$ 数值溢出，需要先减去整行最大值 $m_V = \max_{k=1}^V x_k$，因此必须对整行进行 <strong>3 遍遍历（3-pass）</strong>：
+<li><strong>图示张量流转</strong>（以 3 个注意力头为例）：
 <ol>
-<li>第 1 遍扫描整行求全局最大值 $m_V$；</li>
-<li>第 2 遍扫描整行累加归一化分母 $d_V = \sum_{j=1}^V e^{x_j - m_V}$；</li>
-<li>第 3 遍扫描整行输出 $y_i = \frac{e^{x_i - m_V}}{d_V}$。</li>
+<li>将查询投影 $XQ$ 与键投影转置 $K^\top X^\top$ 相乘，生成 3 组全对全注意力得分矩阵：$XQ K^\top X^\top \in \mathbb{R}^{3 \times n \times n}$（标注 <code>3 sets of all pairs of attention scores!</code>）；</li>
+<li>对该 $n \times n$ 得分矩阵施加逐行 $\operatorname{softmax}$，再与值投影 $XV$ 相乘，经输出混合矩阵 $P$（<code>mix</code>）投影后，得到最终输出 $\text{output} \in \mathbb{R}^{n \times d}$。</li>
 </ol>
 </li>
-<li><strong>在线 Softmax（Online Softmax, Algorithm 3）</strong>：通过<strong>动态追踪当前所见局部最大值，并利用指数缩并求和（Telescoping sum / Rescaling）消除依赖</strong>，将第 1、2 遍合并为单遍流式更新：
-<ul>
-<li>初始化 $m_0 \gets -\infty, \; d_0 \gets 0$；</li>
-<li>遍历分块或元素 $j = 1 \dots V$：
-\[m_j \gets \max(m_{j-1}, x_j)\]
-\[d_j \gets d_{j-1} \cdot e^{m_{j-1} - m_j} + e^{x_j - m_j}\]</li>
-</ul>
-</li>
-<li>当新来的数据块刷新了最大值 $m_j > m_{j-1}$ 时，只需给历史累积和 $d_{j-1}$ 乘上修正系数 $e^{m_{j-1} - m_j}$ 即可保证数学上<strong>完全精确等价</strong>——这使得 Softmax 可以彻底做到<strong>逐块（Tile-by-tile）独立计算</strong>！</li>
+<li><strong>瓶颈所在</strong>：标准实现必须把庞大的 $n \times n$ 得分矩阵和 Softmax 概率矩阵完整写出到慢速 HBM，再反复读回，导致显存占用与访存带宽均呈序列长度平方级 $O(n^2)$ 爆炸。</li>
 </ul>
 <hr>
-<h3 id="slide-54融会贯通flashattention-前向传播全流程">Slide 54：融会贯通——FlashAttention 前向传播全流程</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-54.jpg" alt="Slide 54" loading="lazy" /><figcaption>Slide 54</figcaption></figure>
-<p>将前两部分的所有硬件技巧整合到一起，便构成了 <strong>FlashAttention（Dao et al., 2022/2023）的前向计算流程</strong>：</p>
-<p>图中蓝色虚线框代表存储在慢速 <strong>HBM</strong> 中的张量（仅 $Q, K, V$ 和最终 $O$），橙色虚线框代表完全在片上 <strong>SRAM</strong> 中计算、<strong>绝不物化回 HBM</strong> 的中间结果：</p>
-<ol>
-<li><strong>按块计算内积得分（Tiling）</strong>：在 SRAM 内将 $Q$ 块与 $K^{(1)}, K^{(2)}$ 块相乘得到局部得分 $S^{(1)} = Q(K^{(1)})^\top$ 与 $S^{(2)} = Q(K^{(2)})^\top$；</li>
-<li><strong>融合指数算子（Operator Fusion）</strong>：直接在 SRAM 寄存器内对局部得分执行减去局部最大值后的 $\exp$ 运算，得到未归一化权重 $A^{(1)} = \exp(S^{(1)})$（含局部最大值偏移）并累加局部和 $l^{(1)}$；</li>
-<li><strong>基于在线缩并求和的逐块输出重缩放（Online Softmax + Output Rescaling）</strong>：
+<h3 id="slide-52-分块第一部分kqv-矩阵乘法的-sram-分块">Slide 52 · 分块第一部分：KQV 矩阵乘法的 SRAM 分块</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-52.jpg" alt="Slide 52：GPU存储金字塔带宽容量参数与FlashAttention分块数据流" loading="lazy" /><figcaption>Slide 52：GPU存储金字塔带宽容量参数与FlashAttention分块数据流</figcaption></figure>
+<p>论文中的 Figure 1，<strong>本质上就是针对 KQV 矩阵乘法的标准分块</strong>（This figure 1 from the paper is literally just tiling for a KQV matrix multiply..）。</p>
 <ul>
-<li>算完第 1 块 $V^{(1)}$ 时，暂定输出 $O^{(1)} = \frac{A^{(1)}}{l^{(1)}} \cdot V^{(1)}$；</li>
-<li>算完第 2 块 $V^{(2)}$ 并更新分母 $l^{(2)} = l^{(1)}\text{（经最大值修正）} + \sum_i \exp(S^{(2)})_i$ 后，直接对旧输出进行重缩放并与新块累加：
-\[O^{(2)} = \frac{l^{(1)}}{l^{(2)}} O^{(1)} + \frac{A^{(2)}}{l^{(2)}} \cdot V^{(2)}\]
-（若最大值发生更新，同时在分子乘以对应的 $e^{m^{(1)} - m^{(2)}}$ 校正项）。</li>
+<li><strong>左图（GPU 存储层次金字塔：带宽与容量）</strong>：
+<ul>
+<li>塔尖 <strong>GPU SRAM</strong>：带宽 <strong>$19\text{ TB/s}$</strong>，容量 <strong>$20\text{ MB}$</strong>（A100 典型值）；</li>
+<li>中层 <strong>GPU HBM</strong>：带宽 <strong>$1.5\text{ TB/s}$</strong>，容量 <strong>$40\text{ GB}$</strong>；</li>
+<li>底层 <strong>主内存（CPU DRAM）</strong>：带宽 <strong>$12.8\text{ GB/s}$</strong>，容量 <strong>$>1\text{ TB}$</strong>。</li>
+<li>片上 SRAM 带宽比 HBM 高出一个数量级以上，但容量小三个数量级。</li>
 </ul>
 </li>
+<li><strong>右图（FlashAttention 分块循环图）</strong>：
+<ul>
+<li>外层循环（Outer Loop）沿列分块加载 $K^\top \in \mathbb{R}^{d \times N}$ 与 $V \in \mathbb{R}^{N \times d}$ 到片上 SRAM；</li>
+<li>内层循环（Inner Loop）沿行分块加载 $Q \in \mathbb{R}^{N \times d}$ 到 SRAM，在 SRAM 内局部计算（Compute Block on SRAM），绝不把完整的 $N \times N$ 矩阵 $QK^\top$ 物化回 HBM，只将最终输出 $\operatorname{sm}(QK^\top)V \in \mathbb{R}^{N \times d}$ 写回 HBM。</li>
+</ul>
+</li>
+<li><strong>关键难题</strong>：矩阵乘法本身天然适合分块累加，<strong>但夹在中间的 Softmax 怎么办？</strong>（But what do we do about the softmax?）因为 Softmax 的分母依赖整行所有元素！</li>
+</ul>
+<hr>
+<h3 id="slide-53-分块第二部分online-softmax-增量计算">Slide 53 · 分块第二部分：Online Softmax 增量计算</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-53.jpg" alt="Slide 53：传统三遍安全Softmax与两遍Online Softmax算法对比" loading="lazy" /><figcaption>Slide 53：传统三遍安全Softmax与两遍Online Softmax算法对比</figcaption></figure>
+<p>解决 Softmax 分块依赖的关键工具来自 Milakov &amp; Gimelshein（2018，原讲义拼作 Mikailov and Gimelshein 2018）提出的<strong>在线 Softmax</strong>（Online softmax）。</p>
+<p><strong>左侧：普通安全 Softmax</strong>（Normal softmax）</p>
+<p>为防止指数运算上溢，主流深度学习框架（如 TensorFlow、PyTorch）统一采用减去整行最大值的安全形式：</p>
+<p>\[y_i = \frac{e^{x_i - \max_{k=1}^V x_k}}{\sum_{j=1}^V e^{x_j - \max_{k=1}^V x_k}} \qquad (2)\]</p>
+<p>对应 <strong>Algorithm 2（Safe softmax）</strong>，需要对输入向量执行 <strong>3 遍完整遍历</strong>：</p>
+<pre><code class="hljs language-text">Algorithm 2 Safe softmax
+1: m_0 &lt;- -infinity
+2: for k &lt;- 1, V do
+3:     m_k &lt;- max(m_{k-1}, x_k)
+4: end for
+5: d_0 &lt;- 0
+6: for j &lt;- 1, V do
+7:     d_j &lt;- d_{j-1} + exp(x_j - m_V)
+8: end for
+9: for i &lt;- 1, V do
+10:    y_i &lt;- exp(x_i - m_V) / d_V
+11: end for
+</code></pre>
+<p><strong>右侧：在线 Softmax</strong>（Online softmax）</p>
+<p>对应 <strong>Algorithm 3（Safe softmax with online normalizer calculation）</strong>，将前两遍循环合二为一：</p>
+<pre><code class="hljs language-text">Algorithm 3 Safe softmax with online normalizer calculation
+1: m_0 &lt;- -infinity
+2: d_0 &lt;- 0
+3: for j &lt;- 1, V do
+4:     m_j &lt;- max(m_{j-1}, x_j)
+5:     d_j &lt;- d_{j-1} * exp(m_{j-1} - m_j) + exp(x_j - m_j)
+6: end for
+7: for i &lt;- 1, V do
+8:     y_i &lt;- exp(x_i - m_V) / d_V
+9: end for
+</code></pre>
+<ul>
+<li><strong>核心数学原理</strong>：持续追踪当前所见的最大值 $m_j$，每次最大值更新时用修正因子 $e^{m_{j-1} - m_j}$ 对历史归一化分母 $d_{j-1}$ 构造<strong>缩并求和</strong>（telescoping sum）。当整行扫描完毕，所有历史指数项的基准都自动对齐至全局最大值 $m_V$。<strong>这一技巧使得 Softmax 得以逐块增量计算</strong>（This lets you compute the softmax tile-by-tile）！</li>
+</ul>
+<hr>
+<h3 id="slide-54-融会贯通flashattention-前向传播完整流程">Slide 54 · 融会贯通：FlashAttention 前向传播完整流程</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-54.jpg" alt="Slide 54：FlashAttention前向传播SRAM分块计算与输出重缩放图解" loading="lazy" /><figcaption>Slide 54：FlashAttention前向传播SRAM分块计算与输出重缩放图解</figcaption></figure>
+<p>综合上述全部组件，我们便完整读懂了 FlashAttention（Dao, 2023 / FlashAttention-2 示意图）的前向传播机制：</p>
+<ul>
+<li><strong>图示解析</strong>（蓝色虚线填充框 = 存储在 HBM 中；橙色虚线空心框 = 仅在片上 SRAM 中计算，<strong>绝不物化至 HBM</strong>）：
+<ul>
+<li>输入 $Q$ 与分块后的 $(K^{(1)})^\top, (K^{(2)})^\top$、$V^{(1)}, V^{(2)}$ 存放于 HBM。</li>
+<li><strong>第一块</strong>（在 SRAM 中）：计算局部内积 $S^{(1)} = Q(K^{(1)})^\top$，融合求指数得 $A^{(1)} = \exp(S^{(1)})$（实际工程中减去当前块最大值以保证数值稳定），累加局部分母 $l^{(1)} = \sum_i \exp(S^{(1)})_i$，并得出暂定输出：
+\[O^{(1)} = \frac{A^{(1)}}{l^{(1)}} \cdot V^{(1)}\]</li>
+<li><strong>第二块</strong>（在 SRAM 中）：计算 $S^{(2)} = Q(K^{(2)})^\top$ 与 $A^{(2)} = \exp(S^{(2)})$，增量更新分母 $l^{(2)} = l^{(1)} + \sum_i \exp(S^{(2)})_i$（若最大值更新则乘以对应指数重缩放系数），随后直接对先前暂定输出 $O^{(1)}$ 进行<strong>分母校正重缩放</strong>（Rescaling to correct denominator）并加上新块贡献：
+\[O^{(2)} = \frac{l^{(1)}}{l^{(2)}} O^{(1)} + \frac{A^{(2)}}{l^{(2)}} \cdot V^{(2)}\]</li>
+</ul>
+</li>
+<li><strong>三大核心技巧汇聚</strong>（From Dao 2023, we see）：
+<ol>
+<li><strong>按块计算内积得分</strong> $S$（Tile-wise computation of the inner products, $S$）；</li>
+<li><strong>融合指数算子</strong>（Fusion of the exponential operator）；</li>
+<li><strong>利用在线缩并求和技巧逐块计算 Softmax</strong>（Tile-wise computation of the softmax via the online, telescoping sum trick）。</li>
 </ol>
-<ul>
-<li><strong>反向传播提示</strong>：虽然本讲未展开反向传播推导，但 FlashAttention 在反向传播中直接丢弃了巨大的 $N \times N$ 矩阵 $S$ 与 $P$，仅在 HBM 中保存长度仅为 $N$ 的逐行统计量 $(m, l)$，并在反向核函数内<strong>在片上 SRAM 中逐块重计算（Recomputation）</strong> $S_{ij}$ 与 $P_{ij}$，彻底消除了注意力层的二次显存瓶颈。</li>
+</li>
+<li><strong>关于反向传播的补充</strong>：本讲不展开推导反向传播，但原理一脉相承——前向不保存 $N \times N$ 注意力矩阵，反向阶段在片上 SRAM 中<strong>逐块重计算</strong>（recompute tile-by-tile）。</li>
 </ul>
 <hr>
-<h3 id="slide-55全讲总结">Slide 55：全讲总结</h3>
-<figure class="book-figure"><img src="../assets/slides/lec05/slide-55.jpg" alt="Slide 55" loading="lazy" /><figcaption>Slide 55</figcaption></figure>
+<h3 id="slide-55-全讲核心总结">Slide 55 · 全讲核心总结</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-55.jpg" alt="Slide 55：Lecture 5全讲核心要点总结" loading="lazy" /><figcaption>Slide 55：Lecture 5全讲核心要点总结</figcaption></figure>
+<p>全讲三条纲领性结论（右侧附全讲三幅标志性插图：Matmul vs. non-matmul 算力差、算力与内存带宽剪刀差、FlashAttention 存储金字塔与分块图）：</p>
 <ol>
-<li><strong>硬件驱动规模，底层决定上限</strong>：算力支撑大模型缩放，而硬件底层细节决定了哪些算法能够真正扩展、哪些会在内存墙前停滞；</li>
-<li><strong>以&quot;矩阵乘 + 数据搬运&quot;为核心思维</strong>：当前基于 GPU（及 TPU）的算力体系强烈要求开发者围绕 <strong>Tensor Core 矩阵乘密度</strong> 与 <strong>最小化数据移动</strong> 来设计算法；</li>
-<li><strong>系统级硬件直觉铸就极致性能</strong>：从第一性原理出发，结合<strong>合并访存（Coalescing）</strong>、<strong>分块（Tiling）</strong> 与 <strong>算子融合（Fusion）</strong>，就能写出比肩甚至超越原生库（如 FlashAttention）的高性能系统代码。</li>
+<li><strong>硬件驱动规模，底层决定上限</strong>：硬件能力是模型规模化演进的引擎，而底层微架构细节决定了哪些算法能够真正扩展、哪些会在瓶颈前停滞（Hardware powers scale, and low-level details determine what scales or doesnt）。</li>
+<li><strong>以“矩阵乘 + 数据搬运”为核心思维</strong>：当前基于 GPU 的计算生态强烈要求开发者始终围绕<strong>矩阵乘法算力</strong>与<strong>数据搬运成本</strong>来思考算法设计（Current GPU based compute strongly encourages thinking about matmul + data movement）。</li>
+<li><strong>顺应 GPU 特性铸就高性能</strong>：深入思考并善用 GPU 底层规律（合并访存、分块计算、算子融合），是通往极致系统性能的必由之路（Thinking carefully about the GPU (coalescing, tiling, fusion) leads us to good performance）。</li>
 </ol>
 </article>
       
@@ -881,7 +1222,7 @@
         <a class="pager-card next" href="../lec06-kernels-triton/"><span class="pager-dir">下一章 (L06) →</span><span class="pager-title">L06 Profiling 与 Triton 核</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#开篇与课程导论slide-0104">开篇与课程导论（Slide 01–04）</a></li><li class="toc-h3"><a href="#slide-01lecture-5-gpus">Slide 01：Lecture 5 — GPUs</a></li><li class="toc-h3"><a href="#slide-02课程大纲与核心目标">Slide 02：课程大纲与核心目标</a></li><li class="toc-h3"><a href="#slide-03致谢与核心参考资料">Slide 03：致谢与核心参考资料</a></li><li class="toc-h3"><a href="#slide-04本讲三大组成部分">Slide 04：本讲三大组成部分</a></li><li class="toc-h2"><a href="#part-1gpu-与-tpu-硬件微架构深度剖析slide-0519">Part 1：GPU 与 TPU 硬件微架构深度剖析（Slide 05–19）</a></li><li class="toc-h3"><a href="#slide-05背景铺垫算力带来可预测的模型性能提升">Slide 05：背景铺垫——算力带来可预测的模型性能提升</a></li><li class="toc-h3"><a href="#slide-06算力增长从何而来早期的登纳德缩放定律dennard-scaling">Slide 06：算力增长从何而来？早期的登纳德缩放定律（Dennard Scaling）</a></li><li class="toc-h3"><a href="#slide-07并行计算接棒gpu-在十年间实现超过-1000-倍缩放">Slide 07：并行计算接棒——GPU 在十年间实现超过 1000 倍缩放</a></li><li class="toc-h3"><a href="#slide-08gpu-与-cpu-的根本架构差异">Slide 08：GPU 与 CPU 的根本架构差异</a></li><li class="toc-h3"><a href="#slide-09gpu-的硬件解剖计算执行单元">Slide 09：GPU 的硬件解剖（计算执行单元）</a></li><li class="toc-h3"><a href="#slide-10gpu-的硬件解剖存储层次与延迟">Slide 10：GPU 的硬件解剖（存储层次与延迟）</a></li><li class="toc-h3"><a href="#slide-11gpu-的软件执行模型threads-blocks-warps">Slide 11：GPU 的软件执行模型（Threads / Blocks / Warps）</a></li><li class="toc-h3"><a href="#slide-12gpu-的逻辑内存模型">Slide 12：GPU 的逻辑内存模型</a></li><li class="toc-h3"><a href="#slide-13支线对比google-tpu-的架构有何不同">Slide 13：支线对比——Google TPU 的架构有何不同？</a></li><li class="toc-h3"><a href="#slide-14gpu-vs-tpu-组件与硬件规格对照表">Slide 14：GPU vs TPU 组件与硬件规格对照表</a></li><li class="toc-h3"><a href="#slide-15gpu-模型的核心优势">Slide 15：GPU 模型的核心优势</a></li><li class="toc-h3"><a href="#slide-16历史渊源早期-gpu-作为矩阵乘法加速器">Slide 16：历史渊源——早期 GPU 作为矩阵乘法加速器</a></li><li class="toc-h3"><a href="#slide-17专用矩阵硬件登场矩阵乘法变得极快且特殊">Slide 17：专用矩阵硬件登场——矩阵乘法变得极快且特殊</a></li><li class="toc-h3"><a href="#slide-18算力扩展速度远超内存扩展速度内存墙">Slide 18：算力扩展速度远超内存扩展速度（内存墙）</a></li><li class="toc-h3"><a href="#slide-19part-1-小结gpu-的本质与工作法则">Slide 19：Part 1 小结——GPU 的本质与工作法则</a></li><li class="toc-h2"><a href="#part-2理解-gpu-性能与优化原则slide-2049">Part 2：理解 GPU 性能与优化原则（Slide 20–49）</a></li><li class="toc-h3"><a href="#slide-20part-2-引言gpu-上的性能远比直觉复杂">Slide 20：Part 2 引言——GPU 上的性能远比直觉复杂</a></li><li class="toc-h3"><a href="#slide-21什么决定了-ml-负载的运行速度屋顶线roofline模型">Slide 21：什么决定了 ML 负载的运行速度？——屋顶线（Roofline）模型</a></li><li class="toc-h3"><a href="#slide-22让-gpu-飞起来的六大核心手段">Slide 22：让 GPU 飞起来的六大核心手段</a></li><li class="toc-h3"><a href="#slide-23控制流发散control-divergence">Slide 23：控制流发散（Control Divergence）</a></li><li class="toc-h3"><a href="#slide-24技巧-1低精度计算low-precision-computation">Slide 24：技巧 1——低精度计算（Low Precision Computation）</a></li><li class="toc-h3"><a href="#slide-25低精度直接改善算术强度以-relu-为例">Slide 25：低精度直接改善算术强度（以 ReLU 为例）</a></li><li class="toc-h3"><a href="#slide-26混合精度与低精度驱动高速矩阵乘法">Slide 26：混合精度与低精度驱动高速矩阵乘法</a></li><li class="toc-h3"><a href="#slide-27低精度前沿fp8-与-blackwell-的-mxfp8微缩块浮点">Slide 27：低精度前沿——FP8 与 Blackwell 的 MXFP8（微缩块浮点）</a></li><li class="toc-h3"><a href="#slide-28mxfp8-混合精度训练的工程实战流">Slide 28：MXFP8 混合精度训练的工程实战流</a></li><li class="toc-h3"><a href="#slide-29低精度前沿mxfp44-bit-微缩浮点">Slide 29：低精度前沿——MXFP4（4-bit 微缩浮点）</a></li><li class="toc-h3"><a href="#slide-30技巧-2算子融合operator-fusion">Slide 30：技巧 2——算子融合（Operator Fusion）</a></li><li class="toc-h3"><a href="#slide-31通过算子融合最小化显存往返">Slide 31：通过算子融合最小化显存往返</a></li><li class="toc-h3"><a href="#slide-32算子融合案例计算-sin2-x-cos2-x">Slide 32：算子融合案例——计算 $\sin^2 x + \cos^2 x$</a></li><li class="toc-h3"><a href="#slide-33编译器自动融合示例torchcompile-torchinductor">Slide 33：编译器自动融合示例（torch.compile / TorchInductor）</a></li><li class="toc-h3"><a href="#slide-34技巧-3重计算recomputation">Slide 34：技巧 3——重计算（Recomputation）</a></li><li class="toc-h3"><a href="#slide-35存储与读取中间激活值的巨大访存代价">Slide 35：存储与读取中间激活值的巨大访存代价</a></li><li class="toc-h3"><a href="#slide-36丢弃激活值并在反向时重算它们">Slide 36：丢弃激活值并在反向时重算它们！</a></li><li class="toc-h3"><a href="#slide-37技巧4合并访存与-dram-突发模式">Slide 37：技巧（？）4——合并访存与 DRAM 突发模式</a></li><li class="toc-h3"><a href="#slide-38合并访存memory-coalescing">Slide 38：合并访存（Memory Coalescing）</a></li><li class="toc-h3"><a href="#slide-39矩阵乘法中的合并访存方向">Slide 39：矩阵乘法中的合并访存方向</a></li><li class="toc-h3"><a href="#slide-40技巧-5重头戏分块tiling">Slide 40：技巧 5（重头戏）——分块（Tiling）</a></li><li class="toc-h3"><a href="#slide-41分块策略在共享内存中存储并复用数据">Slide 41：分块策略——在共享内存中存储并复用数据</a></li><li class="toc-h3"><a href="#slide-42分块的数学收益推导">Slide 42：分块的数学收益推导</a></li><li class="toc-h3"><a href="#slide-43分块的现实复杂性-1分块量化tile-quantization">Slide 43：分块的现实复杂性 1——分块量化（Tile Quantization）</a></li><li class="toc-h3"><a href="#slide-44分块的现实复杂性-2内存对齐memory-alignment">Slide 44：分块的现实复杂性 2——内存对齐（Memory Alignment）</a></li><li class="toc-h3"><a href="#slide-45综合案例揭开一个著名的quot矩阵神秘加速quot现象">Slide 45：综合案例——揭开一个著名的&amp;quot;矩阵神秘加速&amp;quot;现象</a></li><li class="toc-h3"><a href="#slide-46重温方阵乘法实测曲线之谜">Slide 46：重温方阵乘法实测曲线之谜</a></li><li class="toc-h3"><a href="#slide-47揭秘第一部分分块与对齐tiling-amp-alignment">Slide 47：揭秘第一部分——分块与对齐（Tiling &amp;amp; Alignment）</a></li><li class="toc-h3"><a href="#slide-48揭秘第二部分波次量化wave-quantization">Slide 48：揭秘第二部分——波次量化（Wave Quantization）</a></li><li class="toc-h3"><a href="#slide-49part-2-小结gpu-性能优化三大纲领">Slide 49：Part 2 小结——GPU 性能优化三大纲领</a></li><li class="toc-h2"><a href="#part-3融会贯通解剖-flashattentionslide-5055">Part 3：融会贯通——解剖 FlashAttention（Slide 50–55）</a></li><li class="toc-h3"><a href="#slide-50part-3-引言flashattention-如何加速注意力计算">Slide 50：Part 3 引言——FlashAttention 如何加速注意力计算？</a></li><li class="toc-h3"><a href="#slide-51回顾标准注意力计算流程">Slide 51：回顾标准注意力计算流程</a></li><li class="toc-h3"><a href="#slide-52flashattention-分块第一步对-qkv-矩阵乘进行分块">Slide 52：FlashAttention 分块第一步——对 QKV 矩阵乘进行分块</a></li><li class="toc-h3"><a href="#slide-53flashattention-分块第二步增量式在线softmax">Slide 53：FlashAttention 分块第二步——增量式（在线）Softmax</a></li><li class="toc-h3"><a href="#slide-54融会贯通flashattention-前向传播全流程">Slide 54：融会贯通——FlashAttention 前向传播全流程</a></li><li class="toc-h3"><a href="#slide-55全讲总结">Slide 55：全讲总结</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#开篇与课程目标slide-0104">开篇与课程目标（Slide 01–04）</a></li><li class="toc-h3"><a href="#slide-01-lecture-5gpus">Slide 01 · Lecture 5：GPUs</a></li><li class="toc-h3"><a href="#slide-02-课程大纲与核心目标">Slide 02 · 课程大纲与核心目标</a></li><li class="toc-h3"><a href="#slide-03-致谢与核心参考资料">Slide 03 · 致谢与核心参考资料</a></li><li class="toc-h3"><a href="#slide-04-本讲内容组织">Slide 04 · 本讲内容组织</a></li><li class="toc-h2"><a href="#part-1深入-gpu-与-tpu-硬件微架构slide-0519">Part 1：深入 GPU 与 TPU 硬件微架构（Slide 05–19）</a></li><li class="toc-h3"><a href="#slide-05-背景铺垫算力带来可预测的性能提升">Slide 05 · 背景铺垫：算力带来可预测的性能提升</a></li><li class="toc-h3"><a href="#slide-06-算力缩放的由来早期的登纳德缩放定律">Slide 06 · 算力缩放的由来：早期的登纳德缩放定律</a></li><li class="toc-h3"><a href="#slide-07-并行缩放持续演进gpu-十年千倍跃迁">Slide 07 · 并行缩放持续演进：GPU 十年千倍跃迁</a></li><li class="toc-h3"><a href="#slide-08-gpu-与-cpu-的根本架构差异">Slide 08 · GPU 与 CPU 的根本架构差异</a></li><li class="toc-h3"><a href="#slide-09-gpu-硬件剖析执行单元">Slide 09 · GPU 硬件剖析：执行单元</a></li><li class="toc-h3"><a href="#slide-10-gpu-硬件剖析存储层次">Slide 10 · GPU 硬件剖析：存储层次</a></li><li class="toc-h3"><a href="#slide-11-gpu-的执行模型">Slide 11 · GPU 的执行模型</a></li><li class="toc-h3"><a href="#slide-12-gpu-的存储模型">Slide 12 · GPU 的存储模型</a></li><li class="toc-h3"><a href="#slide-13-延伸对比google-tpu-架构概览">Slide 13 · 延伸对比：Google TPU 架构概览</a></li><li class="toc-h3"><a href="#slide-14-延伸对比gpu-与-tpu-硬件规格对照">Slide 14 · 延伸对比：GPU 与 TPU 硬件规格对照</a></li><li class="toc-h3"><a href="#slide-15-gpu-模型的三大核心优势">Slide 15 · GPU 模型的三大核心优势</a></li><li class="toc-h3"><a href="#slide-16-gpu-作为高速矩阵乘法器的起源">Slide 16 · GPU 作为高速矩阵乘法器的起源</a></li><li class="toc-h3"><a href="#slide-17-专用矩阵硬件tensor-core-让矩阵乘法快十倍以上">Slide 17 · 专用矩阵硬件：Tensor Core 让矩阵乘法快十倍以上</a></li><li class="toc-h3"><a href="#slide-18-内存墙算力增速远超显存与互联带宽">Slide 18 · 内存墙：算力增速远超显存与互联带宽</a></li><li class="toc-h3"><a href="#slide-19-part-1-小结gpu-的本质与工作方式">Slide 19 · Part 1 小结：GPU 的本质与工作方式</a></li><li class="toc-h2"><a href="#part-2gpu-性能模型与加速核心法则slide-2049">Part 2：GPU 性能模型与加速核心法则（Slide 20–49）</a></li><li class="toc-h3"><a href="#slide-20-part-2-引言在-gpu-上加速机器学习负载">Slide 20 · Part 2 引言：在 GPU 上加速机器学习负载</a></li><li class="toc-h3"><a href="#slide-21-屋顶线模型与避免内存受限">Slide 21 · 屋顶线模型与避免内存受限</a></li><li class="toc-h3"><a href="#slide-22-gpu-性能优化的六大核心抓手">Slide 22 · GPU 性能优化的六大核心抓手</a></li><li class="toc-h3"><a href="#slide-23-控制流发散非内存瓶颈">Slide 23 · 控制流发散（非内存瓶颈）</a></li><li class="toc-h3"><a href="#slide-24-技巧-1低精度计算">Slide 24 · 技巧 1：低精度计算</a></li><li class="toc-h3"><a href="#slide-25-低精度如何改善算术强度">Slide 25 · 低精度如何改善算术强度</a></li><li class="toc-h3"><a href="#slide-26-低精度与混合精度驱动高速矩阵乘法">Slide 26 · 低精度与混合精度驱动高速矩阵乘法</a></li><li class="toc-h3"><a href="#slide-27-低精度前沿fp8-与-blackwell-mxfp8">Slide 27 · 低精度前沿：FP8 与 Blackwell MXFP8</a></li><li class="toc-h3"><a href="#slide-28-mxfp8-工程训练实践">Slide 28 · MXFP8 工程训练实践</a></li><li class="toc-h3"><a href="#slide-29-低精度前沿mxfp4-的全部可表示数值">Slide 29 · 低精度前沿：MXFP4 的全部可表示数值</a></li><li class="toc-h3"><a href="#slide-30-技巧-2算子融合与工厂仓库类比">Slide 30 · 技巧 2：算子融合与工厂仓库类比</a></li><li class="toc-h3"><a href="#slide-31-通过算子融合最小化显存访存">Slide 31 · 通过算子融合最小化显存访存</a></li><li class="toc-h3"><a href="#slide-32-算子融合案例正弦平方加余弦平方">Slide 32 · 算子融合案例：正弦平方加余弦平方</a></li><li class="toc-h3"><a href="#slide-33-torchinductor-自动算子融合效果">Slide 33 · TorchInductor 自动算子融合效果</a></li><li class="toc-h3"><a href="#slide-34-技巧-3激活重计算与反向传播机制">Slide 34 · 技巧 3：激活重计算与反向传播机制</a></li><li class="toc-h3"><a href="#slide-35-保存与读取中间激活的高昂访存代价">Slide 35 · 保存与读取中间激活的高昂访存代价</a></li><li class="toc-h3"><a href="#slide-36-丢弃激活并重计算以算力换显存带宽">Slide 36 · 丢弃激活并重计算：以算力换显存带宽</a></li><li class="toc-h3"><a href="#slide-37-技巧-4合并访存与-dram-突发传输模式">Slide 37 · 技巧 4：合并访存与 DRAM 突发传输模式</a></li><li class="toc-h3"><a href="#slide-38-warp-级内存合并机制">Slide 38 · Warp 级内存合并机制</a></li><li class="toc-h3"><a href="#slide-39-矩阵乘法中的行主序合并访存分析">Slide 39 · 矩阵乘法中的行主序合并访存分析</a></li><li class="toc-h3"><a href="#slide-40-技巧-5核心分块计算与朴素矩阵乘法瓶颈">Slide 40 · 技巧 5（核心）：分块计算与朴素矩阵乘法瓶颈</a></li><li class="toc-h3"><a href="#slide-41-分块计算利用共享内存缓存与复用数据">Slide 41 · 分块计算：利用共享内存缓存与复用数据</a></li><li class="toc-h3"><a href="#slide-42-分块计算的访存复杂度分析">Slide 42 · 分块计算的访存复杂度分析</a></li><li class="toc-h3"><a href="#slide-43-分块的工程复杂性-1维度不可整除与块量化">Slide 43 · 分块的工程复杂性 1：维度不可整除与块量化</a></li><li class="toc-h3"><a href="#slide-44-分块的工程复杂性-2内存对齐与填充">Slide 44 · 分块的工程复杂性 2：内存对齐与填充</a></li><li class="toc-h3"><a href="#slide-45-融会贯通为什么更大的矩阵反而算得更快">Slide 45 · 融会贯通：为什么更大的矩阵反而算得更快？</a></li><li class="toc-h3"><a href="#slide-46-矩阵乘法性能之谜拆解">Slide 46 · 矩阵乘法性能之谜拆解</a></li><li class="toc-h3"><a href="#slide-47-谜底一分块与内存对齐决定性能分层">Slide 47 · 谜底一：分块与内存对齐决定性能分层</a></li><li class="toc-h3"><a href="#slide-48-谜底二波次量化导致周期性性能骤降">Slide 48 · 谜底二：波次量化导致周期性性能骤降</a></li><li class="toc-h3"><a href="#slide-49-part-2-小结机器学习负载的-gpu-加速方法论">Slide 49 · Part 2 小结：机器学习负载的 GPU 加速方法论</a></li><li class="toc-h2"><a href="#part-3综合实战解构-flashattentionslide-5055">Part 3：综合实战——解构 FlashAttention（Slide 50–55）</a></li><li class="toc-h3"><a href="#slide-50-part-3-引言flashattention-的加速效果与核心思路">Slide 50 · Part 3 引言：FlashAttention 的加速效果与核心思路</a></li><li class="toc-h3"><a href="#slide-51-标准注意力计算流程回顾">Slide 51 · 标准注意力计算流程回顾</a></li><li class="toc-h3"><a href="#slide-52-分块第一部分kqv-矩阵乘法的-sram-分块">Slide 52 · 分块第一部分：KQV 矩阵乘法的 SRAM 分块</a></li><li class="toc-h3"><a href="#slide-53-分块第二部分online-softmax-增量计算">Slide 53 · 分块第二部分：Online Softmax 增量计算</a></li><li class="toc-h3"><a href="#slide-54-融会贯通flashattention-前向传播完整流程">Slide 54 · 融会贯通：FlashAttention 前向传播完整流程</a></li><li class="toc-h3"><a href="#slide-55-全讲核心总结">Slide 55 · 全讲核心总结</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

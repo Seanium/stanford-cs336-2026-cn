@@ -75,45 +75,311 @@
           <a href="../../lec01-overview-tokenization/">切换至完整讲义版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本精学指南围绕 Stanford CS336 第一讲（<code>lecture_01.py</code>）的全局技术脉络与核心系统工程问题展开。全课程的总纲领可凝练为一个资源效率方程：</p>
+      <article class="prose"><p><strong>Stanford CS336（Spring 2026）第 1 讲交互精学指南</strong>，对应可执行讲义 <code>lecture_01.py</code>。本讲确立整门课程的第一性原理——<strong>以硬件效率最大化为核心，从零构建大语言模型全栈</strong>——并直接切入语言模型流水线的第一道工程关口：<strong>文本分词（Tokenization）与字节对编码（BPE）</strong>。</p>
+<div class="formula-card">
+<div class="box-label">全课程总纲 · 效率与资源的乘积定律</div>
 <p>\[
 \text{Accuracy} = \text{Efficiency} \times \text{Resources}
 \]</p>
-<p>无论是课程后续的 GPU 核函数融合、3D 并行、缩放定律还是数据去重，最终都服务于<strong>在固定算力与数据预算下最大化模型每单位 FLOP 的信息压缩与建模能力</strong>。而整个系统栈的第一道关口正是<strong>文本分词（Tokenization）</strong>——它直接决定了 Transformer 看到的序列长度 $S$、词表参数量 $V d_{\text{model}}$ 以及硬件算力分配密度。</p>
-<hr>
-<h2 id="一全课程系统栈地图与效率主线">一、全课程系统栈地图与效率主线</h2>
-<p>CS336 的五大模块并非孤立知识点，而是围绕硬件瓶颈串联的闭环工程栈：</p>
-<ol>
-<li><strong>序列离散化与表示层（Basics · A1）</strong>：通过 Byte-level BPE 将变长字节流压缩为高密度 Token 序列，直接降低后续 Transformer 的序列长度 $S$。</li>
-<li><strong>计算与显存引擎层（Systems · A2）</strong>：理解 HBM 带宽壁垒（如 B200 的 8 TB/s vs 2.25 PFLOP/s BF16 算力）、通过 Triton 核函数融合减少 HBM 往返，并在多机集群上使用 ZeRO / TP / PP 切分状态。</li>
-<li><strong>跨尺度可预测性（Scaling Laws · A3）</strong>：用小规模算力拟合 IsoFLOP 曲线（$C = 6ND$，$D \approx 20N$）与 $\mu\text{P}$ 超参迁移规律，避免在百亿参数尺度盲目试错。</li>
-<li><strong>数据信号信噪比（Data · A4）</strong>：通过 HTML 抽取、质量分类器、MinHash LSH 去重与 RegMix 配比，防止梯度更新被冗余与低质字节污染。</li>
-<li><strong>弱监督能力塑形（Alignment · A5）</strong>：利用验证器（Verifiers）或偏好对执行 DPO / GRPO，并处理异步推理 Rollout 与策略在轨性（on-policyness）的系统权衡。</li>
-</ol>
-<figure class="book-figure"><img src="../../assets/images/roller-flops.png" alt="不同模型规模下 Attention 与 MLP 的 FLOPs 占比随尺度迁移" loading="lazy" /><figcaption>不同模型规模下 Attention 与 MLP 的 FLOPs 占比随尺度迁移</figcaption></figure>
-<figure class="book-figure"><img src="../../assets/images/compute-memory.png" alt="GPU 计算核心（SMs）与高带宽显存（HBM）的数据搬运瓶颈" loading="lazy" /><figcaption>GPU 计算核心（SMs）与高带宽显存（HBM）的数据搬运瓶颈</figcaption></figure>
-<div class="callout"><p><strong>系统工程视角 · 为什么 Tokenizer 是算力与显存的第一级倍增器？</strong></p>
-<p>对于序列长度为 $S$、隐藏维度为 $d$、层数为 $L$ 的标准 Transformer：</p>
 <ul>
-<li><strong>MLP 与投影层 FLOPs</strong> 随 $S$ 线性增长（$O(L S d^2)$）；</li>
-<li><strong>自注意力矩阵乘法 $QK^\top$ 与 $PV$ 的 FLOPs</strong> 随 $S^2$ 二次方增长（$O(L S^2 d)$）；</li>
-<li><strong>推理解码期 KV Cache 显存占用</strong> 随 $S$ 线性增长，并在长上下文下迅速主导 Decode 阶段的 HBM 读取延迟（参见 <a href="../lec10-inference/">Lecture 10 推理剖析</a>）。</li>
+<li><strong>Resources</strong>：数据（Data）与硬件资源（算力 FLOPs、显存容量与 HBM 带宽、多卡互联通信带宽）。</li>
+<li><strong>Efficiency</strong>：在给定预算内，将每单位算力与每字节语料转化为泛化能力（降低验证集困惑度）的算法与系统效率。</li>
+<li><strong>核心命题</strong>：固定算力与数据预算，如何训出最优模型？这正是对“苦涩教训（The Bitter Lesson）”的正确解读——<strong>并非“只需堆规模、算法不重要”，而是“能够随规模扩展的高效算法才决定上限”</strong>（Hernandez &amp; Brown, 2020 在 ImageNet 上测得 2012–2019 年间算法效率提升了 <strong>44×</strong>）。规模越大，浪费的绝对成本越高，效率反而越关键。</li>
 </ul>
-<p>若分词器压缩率 $\rho$（Bytes/Token）从 $1.0$ 提升到 $4.0$，等价于序列长度压缩为 $S' = S / 4$：Attention FLOPs 直接骤降为原来的 $(1/4)^2 = \mathbf{1/16}$，推理 KV Cache 与激活显存同步缩减为 <strong>$\mathbf{1/4}$</strong>。</p>
 </div>
 <hr>
-<h2 id="二信息论与编码基础utf-8-字节表示解剖">二、信息论与编码基础：UTF-8 字节表示解剖</h2>
-<p>在讨论任何分词算法之前，必须先厘清字符在内存中的底层二进制格式。<code>ByteTokenizer</code> 与现代 Byte-level BPE 均建立在 <strong>UTF-8</strong>（变长 1～4 字节无前缀编码）之上，其位级布局如下：</p>
+<h2 id="1-为什么从零造轮子抽象泄漏工业化鸿沟与尺度迁移">1. 为什么从零造轮子：抽象泄漏、工业化鸿沟与尺度迁移</h2>
+<h3 id="11-抽象层次上移与理解即构建">1.1 抽象层次上移与“理解即构建”</h3>
+<p>近十年间，语言模型研究者的工作界面不断上移：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">码点范围（Unicode Code Point）</th>
+<th style="text-align:left">时期</th>
+<th style="text-align:left">主流研究范式</th>
+<th style="text-align:left">底层触达深度</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>2016</strong></td>
+<td style="text-align:left">从零实现并训练专属神经网络模型</td>
+<td style="text-align:left">完全掌控架构、优化器与数据管线</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2018</strong></td>
+<td style="text-align:left">下载预训练权重（如 BERT）并在下游微调</td>
+<td style="text-align:left">脱离预训练机制，但仍接触权重与梯度</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>今日</strong></td>
+<td style="text-align:left">调用闭源 API（GPT / Claude / Gemini）并编写提示词</td>
+<td style="text-align:left">与底层模型、系统及数据完全脱节</td>
+</tr>
+</tbody>
+</table></div>
+<p>提升抽象层次能提高日常生产力，但与编译器或操作系统不同，<strong>大语言模型的抽象是严重泄漏的（leaky abstractions）</strong>——例如一个尾部空格会破坏分词分布，一次 KV Cache 溢出或 HBM 带宽瓶颈会直接限制 Agent 推理吞吐。要开展真正的基础研究，必须具备拆开整个技术栈的能力，因此 CS336 坚持 <strong>Understanding via Building（通过亲手构建获得完整理解）</strong>。</p>
+<h3 id="12-工业化门槛与小模型的两大尺度失真">1.2 工业化门槛与小模型的两大“尺度失真”</h3>
+<p>前沿模型训练已高度工业化且不公开核心配方：2023 年 GPT-4 训练成本据报道高达 1 亿美元，2025 年 xAI 为训练 Grok 建成 23 万卡 GPU 集群，而 GPT-4 技术报告明确声明不披露架构、参数规模、硬件配置、训练算力与数据构造细节。</p>
+<p>学术界无法直接复现前沿规模，但仅训练 <code>&lt;1B</code> 小模型并不能简单外推到百亿/千亿尺度。<code>lecture_01.py</code> 给出两个典型反例：</p>
+<ol>
+<li><strong>计算瓶颈随尺度漂移（Attention vs. MLP FLOPs 占比）</strong>：在固定上下文长度下，小模型中自注意力占据显著算力比例，而大模型几乎由 MLP 与线性投影主导（Stephen Roller 实测）。</li>
+<li><strong>能力随规模涌现（Emergence）</strong>：多项复杂推理能力在低算力区间接近随机猜测，跨越临界 FLOPs 阈值后才急剧显现（Wei et al., 2022）。</li>
+</ol>
+<figure class="book-figure"><img src="../../assets/images/roller-flops.png" alt="不同模型规模下 Attention 与 MLP 的 FLOPs 占比随尺度迁移" loading="lazy" /><figcaption>不同模型规模下 Attention 与 MLP 的 FLOPs 占比随尺度迁移</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/wei-emergence-plot.png" alt="模型下游能力随训练算力规模跨越阈值后的涌现现象" loading="lazy" /><figcaption>模型下游能力随训练算力规模跨越阈值后的涌现现象</figcaption></figure>
+<div class="formula-card">
+<div class="box-label">补全推导 · 为什么 Attention 与 MLP 的 FLOPs 占比会随尺度反转？</div>
+<p>设标准稠密 Transformer 单层的序列长度为 $S$、隐藏维度为 $d$、MLP 中间维度为 $d_{\text{ff}} = 4d$、注意力头数为 $h$（满足 $h \cdot d_h = d$），单样本（$B=1$）前向传播中各矩阵乘（$(M \times K)(K \times N)$ 需 $2MNK$ FLOPs）的精确开销为：</p>
+<ol>
+<li><strong>$Q/K/V/O$ 线性投影</strong>：4 次 $(S \times d)(d \times d)$ 乘法，共 $4 \times 2 S d^2 = 8 S d^2$ FLOPs。</li>
+<li><strong>注意力核心（$QK^\top$ 与 $PV$）</strong>：每头执行 $(S \times d_h)(d_h \times S)$ 与 $(S \times S)(S \times d_h)$，跨 $h$ 个头共 $2 \times h \times (2 S^2 d_h) = 4 S^2 d$ FLOPs。</li>
+<li><strong>稠密 MLP（$W_1, W_2$）</strong>：两次维度为 $d \leftrightarrow 4d$ 的映射，共 $2 \times (2 S d \cdot 4d) = 16 S d^2$ FLOPs。</li>
+</ol>
+<p>由此可得<strong>二次方注意力核心在单层总 FLOPs 中的占比</strong>以及<strong>注意力核心与 MLP 的比值</strong>：</p>
+<p>\[
+r_{\text{attn\_core}} = \frac{4 S^2 d}{24 S d^2 + 4 S^2 d} = \frac{S}{6d + S}, \qquad \frac{\text{FLOPs}_{\text{attn\_core}}}{\text{FLOPs}_{\text{MLP}}} = \frac{4 S^2 d}{16 S d^2} = \frac{S}{4d}
+\]</p>
+<ul>
+<li><strong>固定 $S = 2048$ 扩大模型宽度</strong>：当模型从 125M（$d = 768$）扩展到 175B（$d = 12{,}288$）时，$r_{\text{attn\_core}}$ 从 $\frac{2048}{6656} \approx \mathbf{30.8\%}$ 骤降至 $\frac{2048}{75776} \approx \mathbf{2.7\%}$，MLP 与线性投影彻底主导算力。</li>
+<li><strong>固定大模型拉长上下文（2026 长上下文 Agent）</strong>：当 $d = 8192$ 而 $S$ 拉长至 $131{,}072$（128K）时，$r_{\text{attn\_core}}$ 反向攀升至 $\frac{131072}{180224} \approx \mathbf{72.7\%}$，系统瓶颈再次翻转回自注意力！</li>
+</ul>
+</div>
+<h3 id="13-什么知识能从课堂迁移到前沿模型">1.3 什么知识能从课堂迁移到前沿模型？</h3>
+<p>课程将大模型工程知识划分为三个维度：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">知识维度</th>
+<th style="text-align:left">含义与示例</th>
+<th style="text-align:center">跨尺度可迁移性</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>机制原理（Mechanics）</strong></td>
+<td style="text-align:left">组件的数学与系统运作方式（Transformer、张量/流水线并行、Triton 融合）</td>
+<td style="text-align:center"><strong>完全可迁移</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>工程思维（Mindset）</strong></td>
+<td style="text-align:left">围绕硬件 Roofline 榨干算力带宽、以缩放定律驱动决策的纪律</td>
+<td style="text-align:center"><strong>完全可迁移</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>经验直觉（Intuitions）</strong></td>
+<td style="text-align:left">哪些数据配比或结构变体能带来更高精度（如 Shazeer 2020 提出 SwiGLU 时坦言无严格理论解释，戏称归功于 “divine benevolence”）</td>
+<td style="text-align:center"><strong>仅部分可迁移</strong>（需在小尺度验证并谨慎外推）</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="2-语言模型演进谱系与-2026-生态格局">2. 语言模型演进谱系与 2026 生态格局</h2>
+<p>理解现代设计决策的前提，是看清各核心组件在历史上的引入动机与当前开源生态的分层格局。</p>
+<h3 id="21-技术演进五阶段">2.1 技术演进五阶段</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">阶段</th>
+<th style="text-align:left">里程碑工作与核心贡献</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>前神经网络时代（2010 前）</strong></td>
+<td style="text-align:left">Shannon (1950) 用语言模型度量英语信息熵；Brants et al. (2007) 大规模 N-gram 模型用于机器翻译与语音识别</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>神经原语奠基（2010s）</strong></td>
+<td style="text-align:left">LSTM (1997)、首个神经语言模型 (Bengio 2003)、Seq2Seq (2014)、Adam (2014)、注意力机制 (Bahdanau 2015)、Transformer (2017)、MoE (2017)、模型并行三支柱 GPipe (2018) / ZeRO (2019) / Megatron-LM (2019)</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>早期基础模型（2010s 末）</strong></td>
+<td style="text-align:left">ELMo (2018, LSTM 预训练+微调)、BERT (2018, Transformer 预训练+微调)、T5 (11B, 2019, 统一 text-to-text 范式)</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>全面拥抱缩放（2019–2022）</strong></td>
+<td style="text-align:left">GPT-2 (1.5B, 流畅生成与早期零样本)、Kaplan Scaling Laws (2020, 赋予缩放可预测性)、GPT-3 (175B, 上下文学习)、PaLM (540B, 巨参数但欠训练)、Chinchilla (70B, 确立算力最优配比)</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>开源追赶与 Agent 时代（2023–2026）</strong></td>
+<td style="text-align:left">开源权重逼近闭源前沿；语言模型从“对话对象”演进为“自主行动的智能体（Agents）”</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="22-开源模型的三层梯队与交互范式迁徙">2.2 开源模型的三层梯队与交互范式迁徙</h3>
+<p>当前开源生态按开放深度分为三类（开放性是信任与持续创新的基石，也是 CS336 得以开设的前提）：</p>
+<ol>
+<li><strong>早期 GPT-3 复现尝试</strong>：EleutherAI（The Pile 数据集 + GPT-J）、Meta OPT-175B（暴露了大规模训练的硬件稳定性痛点）、Hugging Face / BigScience BLOOM-176B（聚焦多语言数据治理）。</li>
+<li><strong>可信开放权重模型（Weights + Paper）</strong>：Meta Llama（1/2/3）、Mistral / Mixtral、DeepSeek（67B / V2 / V3 / R1 / V3.2）、Alibaba Qwen（2.5 / 3）、Moonshot Kimi（1.5 / K2.5）、Z.ai GLM（4.5 / 5）、MiniMax（M2.5）、Xiaomi MiMo（V2）——能力已全面逼近闭源前沿（GPT / Claude / Gemini）。</li>
+<li><strong>完全开源模型（Weights + Paper + Code + Data）</strong>：AI2 OLMo（7B / OLMo 2 / OLMo 3）、NVIDIA Nemotron（15B / Nemotron 3）、Stanford Marin（8B / 32B，全过程开放开发）。</li>
+</ol>
+<p>与此同时，“语言模型是什么”的定义经历了四次跃迁：<strong>2018 BERT（拿来微调的底座）→ 2020 GPT-3（拿来 Prompt 的引擎）→ 2022 ChatGPT（对话助手，如 SmolTalk）→ 2026 Agents（自主调用工具完成长链路任务的智能体，如 SWE-rebench / OpenHands 轨迹）</strong>。底层数学与系统基本功（注意力、核函数、优化）未变，但系统规格（Specs）显著向<strong>超长上下文</strong>与<strong>极致推理吞吐</strong>倾斜。</p>
+<hr>
+<h2 id="3-全课程五大模块与资源效率主线">3. 全课程五大模块与资源效率主线</h2>
+<p>Spring 2026 为 CS336 第 3 次开课，延续“零脚手架代码（仅提供单元测试与适配器接口）、本地过测 + Modal 集群打榜、受控教学型 AI 政策（<code>AGENTS.md</code>）”的高强度训练机制，并在内容上强化了 <strong>MoE、长上下文与 Agent</strong> 等现代要素。五大模块构成一条以<strong>当前算力受限（compute-constrained）</strong>为约束的闭环工程栈（未来则将逐步转向<strong>数据受限 data-constrained</strong>）：</p>
+<pre><code class="hljs language-text">[Unit 1: Basics · A1]        [Unit 2: Systems · A2]        [Unit 3: Scaling · A3]
+  BPE 分词 + Transformer  ──►  GPU 核函数 + 5D 并行 + 推理 ──►  IsoFLOP + μP 超参迁移
+  Expressivity/Stability       榨干 HBM 带宽与 Tensor Core      小规模实验预测大尺度 Loss
+            │                            │                             │
+            └────────────────────────────┼─────────────────────────────┘
+                                         ▼
+              [Unit 4: Data · A4]                  [Unit 5: Alignment · A5]
+                评测体系 + 抽取/过滤/去重/配比   ──►  弱监督强化学习 (PPO / DPO / GRPO)
+                提升每 Token 有效梯度信噪比           异步推理 Rollout 与 On-policy 权衡
+</code></pre>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模块与作业</th>
+<th style="text-align:left">核心技术要素</th>
+<th style="text-align:left">效率视角下的核心动机</th>
+<th style="text-align:left">对应精学章节</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>1. 基础（Basics · A1）</strong></td>
+<td style="text-align:left">Byte-level BPE；Transformer 现代演进（SwiGLU、RoPE、RMSNorm/QK-Norm/Pre-Norm、GQA/MLA、Mamba-2/3 与 Gated DeltaNet、MoE）；训练组件（MTP 损失、AdamW/SOAP/Muon、Xavier/$\mu\text{P}$、Cosine/WSD、临界批大小、Aux-free 负载均衡）。平衡<strong>表达力、稳定性、效率</strong>三要素。作业：从零实现并在 TinyStories/OWT 训练 + 45 分钟 B200 榜单</td>
+<td style="text-align:left">纯字节序列在当前架构下算力低效；架构演进围绕削减 FLOPs 与 KV Cache 展开</td>
+<td style="text-align:left">本讲、<a href="../lec02-pytorch-accounting/">L02</a>、<a href="../lec03-architectures/">L03</a>、<a href="../lec04-attention-moe/">L04</a>、<a href="../asst1-basics/">A1</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2. 系统（Systems · A2）</strong></td>
+<td style="text-align:left">资源核算（$6ND$，如 70B × 1T tokens $= 4.2 \times 10^{23}$ FLOPs）；Roofline 与 Nsight 剖析；CUDA/<strong>Triton</strong>/CUTLASS/ThunderKittens 算子融合与 Tiling（FlashAttention）；1024+ 卡集合通信与 <code>{DP, TP, PP, SP, EP}</code> 五维并行；推理 Prefill（算力受限）vs Decode（显存受限）、量化/蒸馏、投机解码（精确解码）、连续批处理。作业：融合 Triton RMSNorm + DDP + 优化器分片</td>
+<td style="text-align:left">一切 GPU 优化的唯一第一性原理：<strong>最小化慢速显存/跨卡数据搬运</strong>（将多次 HBM 读写合并为单次融合 Kernel）</td>
+<td style="text-align:left"><a href="../lec05-gpus-tpus/">L05</a>、<a href="../lec06-kernels-triton/">L06</a>、<a href="../lec07-parallelism-collectives/">L07</a>、<a href="../lec08-parallelism-3d/">L08</a>、<a href="../lec10-inference/">L10</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>3. 缩放定律（Scaling · A3）</strong></td>
+<td style="text-align:left">从单点调参转向 <strong>缩放配方</strong>（$\text{FLOPs} \to \text{超参数}$）与 $\mu\text{P}$ 超参迁移；IsoFLOP 曲线与 Chinchilla 算力最优配比 $D \approx 20N$（70B 需约 1.4T tokens；但若计入推理成本则倾向训更久的小模型）。作业：在预算内调用训练 API 拟合曲线并外推预测 Loss</td>
+<td style="text-align:left">避免在 $10^{25}$ FLOPs 全尺度盲目调参——<strong>可预测性至少与最优性同等重要</strong></td>
+<td style="text-align:left"><a href="../lec09-scaling-laws-isoflop/">L09</a>、<a href="../lec11-scaling-laws-mup/">L11</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>4. 数据（Data · A4）</strong></td>
+<td style="text-align:left">内/外部评测（私有防污染困惑度、GPQA、HLE、SWE-Bench、Terminal-Bench）；网页/书籍/arXiv/GitHub 语料获取与版权授权；HTML 抽取、质量与有害过滤、Bloom Filter/MinHash 去重、RegMix/OLMix 配比、WRAP 合成改写；区分 Pre- / Mid- / Post-training 三阶段数据。作业：Common Crawl 清洗管线 + 去重 + 固定 Token 预算榜单</td>
+<td style="text-align:left">过滤低质与重复字节，避免把稀缺梯度更新浪费在噪声与死记硬背上</td>
+<td style="text-align:left"><a href="../lec12-evaluation/">L12</a>、<a href="../lec13-data-sources/">L13</a>、<a href="../lec14-data-processing/">L14</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>5. 对齐（Alignment · A5）</strong></td>
+<td style="text-align:left">当“评判比生成更容易”时转向<strong>弱监督</strong>：模型采样 $\to$ 人类/验证器/LM Judge 打分 $\to$ 策略更新；算法覆盖 PPO、DPO（偏好对，更简）、GRPO（去除价值网络）。作业：实现 DPO 与 GRPO</td>
+<td style="text-align:left">应对 RL 极高不稳定性，并在异步 Rollout 推理系统吞吐与策略在轨性（on-policyness）间求取平衡</td>
+<td style="text-align:left"><a href="../lec15-post-training-sft-rlhf/">L15</a>、<a href="../lec16-rlvr-grpo/">L16</a></td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../../assets/images/compute-memory.png" alt="GPU 计算核心（SMs）与高带宽显存（HBM）之间的数据搬运瓶颈" loading="lazy" /><figcaption>GPU 计算核心（SMs）与高带宽显存（HBM）之间的数据搬运瓶颈</figcaption></figure>
+<div class="formula-card">
+<div class="box-label">硬件量化锚点 · NVIDIA B200 Roofline 拐点计算</div>
+<p><code>lecture_01.py</code> 给出了 NVIDIA B200 的核心硬件规格：BF16 峰值算力 $P_{\text{peak}} = 2.25\text{ PFLOP/s}$，HBM 显存带宽 $B_{\text{HBM}} = 8\text{ TB/s}$。由此直接得出 B200 的<strong>算术强度拐点（Roofline Ridge Point）</strong>：</p>
+<p>\[
+\text{AI}_{\text{ridge}} = \frac{P_{\text{peak}}}{B_{\text{HBM}}} = \frac{2.25 \times 10^{15}\text{ FLOP/s}}{8 \times 10^{12}\text{ Byte/s}} = \mathbf{281.25\text{ FLOP/Byte}}
+\]</p>
+<p>对于 2 字节的 BF16 权重，每从 HBM 搬运 1 个权重参数到 SM，至少需要执行 $2 \times 281.25 = \mathbf{562.5\text{ FLOPs}}$（约 281 次乘加运算）才能吃满算力。这解释了为什么单请求 Decode（每搬运一次全模型参数仅生成 1 个 Token，算术强度 $\approx 1\text{ FLOP/Byte}$）被死死锁在内存带宽区，也解释了为何算子融合（减少 HBM 往返）与高压缩率分词器（减少 Decode 步数与 KV Cache 读取量）同等重要。</p>
+</div>
+<figure class="book-figure"><img src="../../assets/images/prefill-decode.png" alt="推理两阶段：计算密集型 Prefill 与显存带宽密集型 Decode" loading="lazy" /><figcaption>推理两阶段：计算密集型 Prefill 与显存带宽密集型 Decode</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/chinchilla-isoflop.png" alt="Chinchilla IsoFLOP 曲线：固定算力预算下寻找最优参数量与数据量配比" loading="lazy" /><figcaption>Chinchilla IsoFLOP 曲线：固定算力预算下寻找最优参数量与数据量配比</figcaption></figure>
+<hr>
+<h2 id="4-文本分词基础形式化接口utf-8-编码与效率账本">4. 文本分词基础：形式化接口、UTF-8 编码与效率账本</h2>
+<p>进入课程首个技术单元 <strong>Tokenization</strong>（灵感源自 Andrej Karpathy 的分词公开课）。语言模型本质上是在离散整数序列（Token IDs）上定义概率分布，而原始输入是 Unicode 字符串，因此我们需要一对互逆的映射——编码（<code>encode</code>）与解码（<code>decode</code>）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> abc <span class="hljs-keyword">import</span> ABC
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Tokenizer</span>(<span class="hljs-title class_ inherited__">ABC</span>):
+    <span class="hljs-string">&quot;&quot;&quot;Abstract interface for a tokenizer.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">encode</span>(<span class="hljs-params">self, string: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+        <span class="hljs-keyword">raise</span> NotImplementedError
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">decode</span>(<span class="hljs-params">self, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">str</span>:
+        <span class="hljs-keyword">raise</span> NotImplementedError
+</code></pre>
+<p>任何合格的分词器首先必须满足<strong>无损往返一致性（Round-trip Invariant）</strong>：对任意合法字符串 $s$，均有 <code>tokenizer.decode(tokenizer.encode(s)) == s</code>。</p>
+<figure class="book-figure"><img src="../../assets/images/tokenized-example.png" alt="原始文本切分与 Token ID 映射示意图" loading="lazy" /><figcaption>原始文本切分与 Token ID 映射示意图</figcaption></figure>
+<h3 id="41-现代分词器的经验特征与压缩率定义">4.1 现代分词器的经验特征与压缩率定义</h3>
+<p>以 OpenAI 的 <code>o200k_base</code>（GPT-4o / GPT-5，<code>tiktoken.get_encoding(&quot;o200k_base&quot;)</code>，词表大小 $V = 200{,}019$）处理示例字符串 <code>&quot;Hello, 🌍! 你好!&quot;</code> 为例，在 <code>tiktokenizer</code> 上可直观观察到现代 BPE 的三个关键行为：</p>
+<ol>
+<li><strong>前导空格内化</strong>：单词与其前面的空格绑定为同一 Token（例如 <code>&quot; world&quot;</code> 是一个整体，而非 <code>&quot; &quot;</code> + <code>&quot;world&quot;</code>）。</li>
+<li><strong>位置敏感性</strong>：同一个词出现在句首与句中会被编码为不同 Token ID（如 <code>&quot;hello hello&quot;</code> 中的第一个 <code>&quot;hello&quot;</code> 与第二个 <code>&quot; hello&quot;</code>）。</li>
+<li><strong>数字按块切分</strong>：长数字会被切成若干位一组的小块（带来后文讨论的算术对齐问题）。</li>
+</ol>
+<p>度量分词器效率的核心指标是<strong>字节压缩率（Compression Ratio）</strong>，即平均每个 Token 承载的 UTF-8 字节数：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">get_compression_ratio</span>(<span class="hljs-params">string: <span class="hljs-built_in">str</span>, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">float</span>:
+    <span class="hljs-string">&quot;&quot;&quot;Given `string` that has been tokenized into `indices`, return the number of UTF-8 bytes per token.&quot;&quot;&quot;</span>
+    num_bytes = <span class="hljs-built_in">len</span>(<span class="hljs-built_in">bytes</span>(string, encoding=<span class="hljs-string">&quot;utf-8&quot;</span>))
+    num_tokens = <span class="hljs-built_in">len</span>(indices)
+    <span class="hljs-keyword">return</span> num_bytes / num_tokens
+</code></pre>
+<p>\[
+\rho = \frac{N_{\text{bytes}}}{S} \quad [\text{Bytes / Token}]
+\]</p>
+<h3 id="42-压缩率与词表大小的硬件算力-显存双向权衡">4.2 压缩率与词表大小的硬件算力-显存双向权衡</h3>
+<p>在固定原始语料字节数 $N_{\text{bytes}}$ 时，压缩率 $\rho$ 提升带来的系统收益是<strong>超线性的</strong>：</p>
+<ul>
+<li>序列长度缩减为 $S = N_{\text{bytes}} / \rho$（例如 1000 字节经 $\rho \approx 4$ 的 BPE 压缩为约 250 tokens）。</li>
+<li>Transformer 线性层/MLP 算力与 KV Cache 显存同比例降至 <strong>$1/\rho$</strong>；自注意力核心（$QK^\top, PV$）FLOPs 骤降至 <strong>$1/\rho^2$</strong>（当 $\rho$ 从 1 增至 4，注意力算力直降为 <strong>$1/16$</strong>）。</li>
+<li>更深层的收益在于<strong>自适应计算分配（Adaptive Computation）</strong>：高频冗余片段（如 <code>&quot; the&quot;</code>、<code>&quot;function&quot;</code>）被折叠进单个 Token，使有限的 Transformer 前向步数集中投入到高信息熵内容上。</li>
+</ul>
+<p>但扩大词表 $V$ 来换取更高 $\rho$ 并非无代价。设隐藏维为 $d_{\text{model}}$、批大小为 $B$：</p>
+<p>\[
+\text{Params}_{\text{vocab}} = \begin{cases} V \cdot d_{\text{model}}, & \text{Tied Embeddings（输入/输出共享）} \\ 2 \cdot V \cdot d_{\text{model}}, & \text{Untied Embeddings（现代大模型主流）} \end{cases}
+\]</p>
+<p>\[
+\text{FLOPs}_{\text{lm\_head}} \approx 6 \cdot B \cdot S \cdot V \cdot d_{\text{model}} \quad \text{（前向 } 2BSVd + \text{反向 } 4BSVd\text{）}
+\]</p>
+<p>以 $d_{\text{model}} = 4096$ 的 Untied 模型采用 <code>o200k_base</code>（$V = 200{,}019$）为例，仅词表与 LM Head 参数就高达 $2 \times 200{,}019 \times 4096 \approx 1.64\text{B}$：</p>
+<ul>
+<li><strong>BF16 权重</strong>：Input Embedding（$1.64\text{ GB}$）+ LM Head（$1.64\text{ GB}$）$= 3.28\text{ GB}$；</li>
+<li><strong>混合精度 AdamW 训练静态显存（16 Bytes/param）</strong>：BF16 权重 2B + BF16 梯度 2B + FP32 主权重/一阶矩/二阶矩 12B，总计高达 <strong>$26.2\text{ GB}$</strong>！</li>
+<li><strong>统计稀疏性</strong>：词表越大，长尾子词在有限训练集中获得的梯度更新次数越少，嵌入空间容易产生欠训练区域；在小模型（如 $d = 768$）上过大的 $V$ 甚至会让词表参数反超 Transformer 主干。</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">代表模型 / 分词器</th>
+<th style="text-align:center">词表大小 $V$</th>
+<th style="text-align:left">预分词与词表设计特征</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>GPT-2</strong> (<code>r50k_base</code>)</td>
+<td style="text-align:center"><code>50,257</code></td>
+<td style="text-align:left">Byte-level BPE，经典 <code>GPT2_PAT</code>，连续空格未做长合并（对 Python 代码缩进极不友好）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPT-4</strong> (<code>cl100k_base</code>)</td>
+<td style="text-align:center"><code>100,277</code></td>
+<td style="text-align:left">改进正则（支持大小写缩写、数字限 1–3 位、合并多空格以显著优化代码压缩）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Llama 3</strong></td>
+<td style="text-align:center"><code>128,256</code></td>
+<td style="text-align:left">基于 <code>tiktoken</code>，较 Llama 2（<code>32,000</code>）大幅扩充多语言与代码词元，显著提升压缩率</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Qwen 2.5 / Qwen 3</strong></td>
+<td style="text-align:center"><code>151,936</code></td>
+<td style="text-align:left">强化中文、多语言与代码覆盖；数字拆为单数字（<code>0</code>–<code>9</code>）对齐算术位值</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPT-4o / GPT-5</strong> (<code>o200k_base</code>)</td>
+<td style="text-align:center"><code>200,019</code></td>
+<td style="text-align:left">词表翻倍至 20 万，使非拉丁语系文本的 Token 膨胀率下降 $2\times$ 以上</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="43-utf-8-底层二进制布局解剖">4.3 UTF-8 底层二进制布局解剖</h3>
+<p>现代 Byte-level 分词器全部构建在 <strong>UTF-8</strong>（1–4 字节变长无前缀编码）之上，掌握其位级布局是避免解码崩溃的前提：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">Unicode 码点范围</th>
 <th style="text-align:center">字节数</th>
-<th style="text-align:left">字节 1（高字节）</th>
+<th style="text-align:left">字节 1（引导字节）</th>
 <th style="text-align:left">字节 2</th>
 <th style="text-align:left">字节 3</th>
-<th style="text-align:left">字节 4（低字节）</th>
-<th style="text-align:left">典型字符示例</th>
+<th style="text-align:left">字节 4</th>
+<th style="text-align:left">示例字符与十六进制字节</th>
 </tr>
 </thead>
 <tbody>
@@ -155,280 +421,394 @@
 </tr>
 </tbody>
 </table></div>
-<p>这一二进制设计带来三个关键工程性质：</p>
+<p>以讲义标准测试串 <code>&quot;Hello, 🌍! 你好!&quot;</code> 为例，它包含 <strong>13 个 Unicode 字符</strong>，但 UTF-8 编码共 <strong>20 个字节</strong>（<code>&quot;Hello, &quot;</code> 7B + <code>&quot;🌍&quot;</code> 4B + <code>&quot;! &quot;</code> 2B + <code>&quot;你&quot;</code> 3B + <code>&quot;好&quot;</code> 3B + <code>&quot;!&quot;</code> 1B）。UTF-8 赋予分词器三项关键工程性质：</p>
 <ol>
-<li><strong>无前缀性与自同步（Self-synchronizing）</strong>：首字节前导 <code>1</code> 的个数精确指示该字符总字节长度（<code>0</code> 表示 1 字节，<code>110</code> 表示 2 字节，<code>1110</code> 表示 3 字节，<code>11110</code> 表示 4 字节），所有后续字节均固定以 <code>10xxxxxx</code> 开头。因此解码扫描器在字节流中绝不会将后续字节误判为新字符起始位。</li>
-<li><strong>256 元闭集无 OOV 覆盖</strong>：只要初始词表完整包含 <code>0x00</code>～<code>0xFF</code> 共 256 个单字节，任何合法 Unicode 文本（甚至任意二进制文件）都能 100% 无损映射为整数序列，彻底消除 <code>&lt;UNK&gt;</code>。</li>
-<li><strong>跨字符/半字符切片风险</strong>：由于 BPE 合并操作直接在<strong>字节序列</strong>上统计共现频次，某个高频 UTF-8 续字节（例如中文常用 UTF-8 字节片段）可能单独成为一个 token。此时若对单个 token ID 调用 <code>.decode(&quot;utf-8&quot;)</code> 会抛出 <code>UnicodeDecodeError</code>，必须先拼接整个 token 序列的 <code>bytes</code> 再统一 UTF-8 解码（或在可视化词表时使用 <code>errors=&quot;replace&quot;</code>）。</li>
+<li><strong>无前缀自同步（Self-synchronizing）</strong>：首字节前导 <code>1</code> 的个数精确标定字符总长，所有续字节均以 <code>10xxxxxx</code> 开头，绝不会在流中发生起始位错认。</li>
+<li><strong>256 元闭集零 OOV</strong>：基础词表只需涵盖 <code>0x00</code>–<code>0xFF</code> 共 256 个值，即可 100% 无损覆盖任意 Unicode 文本乃至二进制流，彻底消灭 <code>&lt;UNK&gt;</code>。</li>
+<li><strong>跨字节切片禁止逐 Token 解码</strong>：BPE 在字节流上统计合并，某些高频续字节片段可能独立成 Token。对单个 Token 调 <code>.decode(&quot;utf-8&quot;)</code> 会直接触发 <code>UnicodeDecodeError</code>；正确做法是先将整个序列的 <code>bytes</code> 拼接为 <code>b&quot;&quot;.join(...)</code>，再统一 UTF-8 解码（导出词表预览时则需加 <code>errors=&quot;replace&quot;</code>）。</li>
 </ol>
 <hr>
-<h2 id="三序列长度算力膨胀与词表显存权衡">三、序列长度、算力膨胀与词表显存权衡</h2>
-<figure class="book-figure"><img src="../../assets/images/tokenized-example.png" alt="原始文本切分与 Token ID 映射示意图" loading="lazy" /><figcaption>原始文本切分与 Token ID 映射示意图</figcaption></figure>
-<p>下面构建从原始字节流到模型 Embedding 与 LM Head 硬件资源占用的完整端到端视图：</p>
-<pre><code class="hljs language-text">原始文本: &quot;Hello, 🌍! 你好!&quot;  (UTF-8 编码共 19 Bytes)
-  │
-  ├─► ByteTokenizer (V = 256, 压缩率 ρ = 1.0 B/tok)
-  │     └─► 19 tokens: [72, 101, 108, ..., 240, 159, 140, 141, ...]
-  │         • Embedding 参数 (tied): 256 × d_model
-  │         • 注意力复杂度因子: S^2 = 19^2 = 361
-  │
-  └─► Byte-level BPE (如 o200k_base, V = 200,019, 压缩率 ρ ≈ 3.5~4.5 B/tok)
-        ├─► 正则预分词 PAT: [&quot;Hello&quot;, &quot;,&quot;, &quot; 🌍&quot;, &quot;!&quot;, &quot; 你好&quot;, &quot;!&quot;]
-        ├─► 子词查表合并:   6~7 tokens (序列缩减 ~3x~4x)
-        └─► 硬件资源足迹 (设模型隐藏维 d_model = 4096, 未绑定权重 Untied):
-              • Input Embedding 表: V × d_model × 2B (BF16) = 200,019 × 4096 × 2B ≈ 1.64 GB
-              • LM Head 输出投影:   V × d_model × 2B (BF16) = 200,019 × 4096 × 2B ≈ 1.64 GB
-              • AdamW 优化器+梯度:  2 × V × d_model × 14B (FP32 m,v,master + BF16 grad) ≈ 22.9 GB!
+<h2 id="5-三种朴素分词方案为何全部失败">5. 三种朴素分词方案为何全部失败？</h2>
+<p>在引入 BPE 前，<code>lecture_01.py</code> 逐一实现了字符级、字节级、词级三类基础方案，揭示了为何必须在词表规模、压缩率与未登录词（OOV）之间寻求数据驱动的折中。</p>
+<h3 id="51-字符级分词器charactertokenizer">5.1 字符级分词器（CharacterTokenizer）</h3>
+<p>直接用 Python 的 <code>ord</code> 与 <code>chr</code> 将每个 Unicode 字符映射为其码点整数（<code>ord(&quot;a&quot;) == 97</code>，<code>ord(&quot;🌍&quot;) == 127757</code>）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">CharacterTokenizer</span>(<span class="hljs-title class_ inherited__">Tokenizer</span>):
+    <span class="hljs-string">&quot;&quot;&quot;Represent a string as a sequence of Unicode code points.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">encode</span>(<span class="hljs-params">self, string: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+        <span class="hljs-keyword">return</span> <span class="hljs-built_in">list</span>(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">ord</span>, string))
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">decode</span>(<span class="hljs-params">self, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">str</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-string">&quot;&quot;</span>.join(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">chr</span>, indices))
 </code></pre>
-<h3 id="词表大小-v-的双向工程博弈">词表大小 $V$ 的双向工程博弈</h3>
-<p>在实际架构选型中，增大词表 $V$ 并非“免费午餐”，它构成了一组经典的显存-算力-泛化权衡：</p>
-<p>\[
-\text{Params}_{\text{vocab}} = \begin{cases} V \cdot d_{\text{model}}, & \text{Tied Embeddings（输入输出共享权重）} \\ 2 \cdot V \cdot d_{\text{model}}, & \text{Untied Embeddings（现代大模型主流）} \end{cases}
-\]</p>
-<p>与此同时，每步训练的前向/反向在 LM Head 与 Cross-Entropy Softmax 上消耗的 FLOPs 为：</p>
-<p>\[
-\text{FLOPs}_{\text{lm\_head}} \approx 6 \cdot B \cdot S \cdot V \cdot d_{\text{model}}
-\]</p>
-<p>其中 $B$ 为全局批大小（batch size），$S$ 为序列长度。增大 $V$ 的收益与代价如下：</p>
 <ul>
-<li><strong>正向收益</strong>：英文典型压缩率从早期 <code>gpt2</code>（$V = 50{,}257$，$\rho \approx 3.8\text{ B/tok}$）推进到 <code>o200k_base</code>（$V = 200{,}019$，$\rho \approx 4.4\text{ B/tok}$），同时大幅改善中文、日文、代码等非英文语料的压缩率（多语言 token 膨胀率下降 $2\times$ 以上），进而压缩 Transformer 主干的 $O(S^2)$ 注意力 FLOPs 与 KV Cache 显存。</li>
-<li><strong>负向代价</strong>：
+<li><strong>致命缺陷（最坏组合）</strong>：Unicode 字符总量约 15 万（仅编码 <code>&quot;Hello, 🌍! 你好!&quot;</code>，<code>max(indices) + 1</code> 下界就已高达 <code>127,758</code>），词表极其庞大且大量生僻字/Emoji 极度稀疏；与此同时序列压缩率极低（<code>&quot;Hello, 🌍! 你好!&quot;</code> 为 $20 / 13 \approx 1.54\text{ B/tok}$，纯英文仅 $1.0\text{ B/tok}$）。<strong>集大词表与低压缩率之弊于一身</strong>。</li>
+</ul>
+<h3 id="52-字节级分词器bytetokenizer">5.2 字节级分词器（ByteTokenizer）</h3>
+<p>将字符串编码为 UTF-8 字节流，每个字节直接映射为 <code>0..255</code> 整数：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">ByteTokenizer</span>(<span class="hljs-title class_ inherited__">Tokenizer</span>):
+    <span class="hljs-string">&quot;&quot;&quot;Represent a string as a sequence of bytes.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">encode</span>(<span class="hljs-params">self, string: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+        string_bytes = string.encode(<span class="hljs-string">&quot;utf-8&quot;</span>)
+        indices = <span class="hljs-built_in">list</span>(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">int</span>, string_bytes))
+        <span class="hljs-keyword">return</span> indices
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">decode</span>(<span class="hljs-params">self, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">str</span>:
+        string_bytes = <span class="hljs-built_in">bytes</span>(indices)
+        string = string_bytes.decode(<span class="hljs-string">&quot;utf-8&quot;</span>)
+        <span class="hljs-keyword">return</span> string
+</code></pre>
+<ul>
+<li><strong>优点与瓶颈</strong>：词表极度紧凑（恒定 $V = 256$），天然零 OOV；但压缩率恒等于 <strong>$\rho = 1.0\text{ B/tok}$</strong>。在标准二次方注意力架构下，序列拉长 $4\times$ 会令注意力 FLOPs 暴增 <strong>$16\times$</strong>、KV Cache 显存暴增 <strong>$4\times$</strong>，实际训练与推理成本不可接受。</li>
+</ul>
+<h3 id="53-词级分词器wordtokenizer">5.3 词级分词器（WordTokenizer）</h3>
+<p>经典 NLP 做法是用正则（如 <code>regex.findall(r&quot;\w+|.&quot;, string)</code>）将连续字母数字切分为词块，并为训练集中的每个独立词块分配整数 ID。例如 <code>&quot;I'll say supercalifragilisticexpialidocious!&quot;</code>（44 字节）被切为 8 块 <code>['I', &quot;'&quot;, 'll', ' ', 'say', ' ', 'supercalifragilisticexpialidocious', '!']</code>，压缩率高达 $\rho = 44 / 8 = 5.5\text{ B/tok}$。</p>
+<ul>
+<li><strong>三大致命缺陷</strong>：
 <ol>
-<li><strong>小模型参数占比失衡</strong>：当模型较小（如 $d_{\text{model}} = 768$，$12$ 层非词表参数约 $85\text{M}$）时，若采用 $V = 200{,}000$ 且 Untied，仅词表与 LM Head 就占去 $2 \times 200{,}000 \times 768 \approx 307\text{M}$ 参数，成为绝对显存与算力大户。</li>
-<li><strong>长尾词元稀疏更新</strong>：随着 $V$ 增大，低频长尾子词在有限训练语料中出现的梯度更新次数急剧下降，导致嵌入空间出现“欠训练空洞”。</li>
+<li><strong>词表无界膨胀</strong>：海量低频词、拼写变体、URL 与标识符使 $V$ 轻松飙升至百万级，且绝大多数词得不到充分训练；</li>
+<li><strong>缺乏固定词表上限</strong>：无法在建表前预设精确的 $V$；</li>
+<li><strong>OOV 与 <code>&lt;UNK&gt;</code> 灾难</strong>：测试时遇到未见新词只能坍缩为 <code>&lt;UNK&gt;</code>，既破坏无损往返，又使不同词表之间的困惑度（Perplexity）失去可比性（把更多难词替换成 <code>&lt;UNK&gt;</code> 会人为虚降困惑度）。</li>
 </ol>
 </li>
 </ul>
+<h3 id="54-四类分词范式横向对比">5.4 四类分词范式横向对比</h3>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">代表模型 / 分词器</th>
-<th style="text-align:center">词表大小 $V$</th>
-<th style="text-align:left">预分词风格 / 关键特征</th>
+<th style="text-align:left">分词范式</th>
+<th style="text-align:left">词表大小 $V$</th>
+<th style="text-align:center">典型压缩率 $\rho$（B/tok）</th>
+<th style="text-align:center">未登录词（OOV）</th>
+<th style="text-align:left">核心系统短板</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>GPT-2</strong> (<code>r50k_base</code>)</td>
-<td style="text-align:center"><code>50,257</code></td>
-<td style="text-align:left">Byte-level BPE，经典 <code>GPT2_PAT</code>，连续空格按单空格切分（对 Python 缩进极不友好）</td>
+<td style="text-align:left"><strong>Character</strong></td>
+<td style="text-align:left">~150,000+（Unicode 码点）</td>
+<td style="text-align:center">1.0 – 1.5</td>
+<td style="text-align:center">极低（仍受版本限制）</td>
+<td style="text-align:left">大词表 + 低压缩率，最差权衡</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>GPT-4</strong> (<code>cl100k_base</code>)</td>
-<td style="text-align:center"><code>100,277</code></td>
-<td style="text-align:left">改进版正则（区分大小写缩写、限制数字最多 3 位一组、合并连续空格以优化代码压缩）</td>
+<td style="text-align:left"><strong>Byte (UTF-8)</strong></td>
+<td style="text-align:left">固定 <code>256</code></td>
+<td style="text-align:center">恒为 <code>1.0</code></td>
+<td style="text-align:center"><strong>零 OOV</strong></td>
+<td style="text-align:left">序列过长，引发 $O(S^2)$ 注意力与 KV Cache 灾难</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Llama 3</strong></td>
-<td style="text-align:center"><code>128,256</code></td>
-<td style="text-align:left">基于 <code>tiktoken</code> 架构，扩展多语言与代码词元，相较 Llama 2 (<code>32,000</code>) 压缩率大幅提升</td>
+<td style="text-align:left"><strong>Word</strong></td>
+<td style="text-align:left">无界（随语料膨胀）</td>
+<td style="text-align:center">~4.5 – 6.0</td>
+<td style="text-align:center"><strong>存在 <code>&lt;UNK&gt;</code></strong></td>
+<td style="text-align:left">词表爆炸、长尾稀疏、破坏困惑度可比性</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Qwen 2.5 / Qwen 3</strong></td>
-<td style="text-align:center"><code>151,936</code></td>
-<td style="text-align:left">强化中文、多语言与代码词元，数字拆分为单数字（0-9）以增强算术对齐</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>GPT-4o / GPT-5</strong> (<code>o200k_base</code>)</td>
-<td style="text-align:center"><code>200,019</code></td>
-<td style="text-align:left">进一步扩大至 20 万词表，显著缩短非拉丁语系文本的上下文 Token 消耗</td>
+<td style="text-align:left"><strong>Byte-level BPE</strong></td>
+<td style="text-align:left">可精确指定（32K – 200K）</td>
+<td style="text-align:center">~3.5 – 4.5</td>
+<td style="text-align:center"><strong>零 OOV</strong></td>
+<td style="text-align:left">预分词与词表训练独立于端到端梯度，存在边界陷阱</td>
 </tr>
 </tbody>
 </table></div>
 <hr>
-<h2 id="四bpe-算法核心与交互式逐轮合并实验室">四、BPE 算法核心与交互式逐轮合并实验室</h2>
-<p>下面通过交互模拟器亲手步进观察 BPE 的训练过程。模拟器以经典子词教学语料 <code>low_lower_newest_widest_lowest</code> 的字节序列为初始状态，每点击一次<strong>“下一步合并”</strong>，算法统计当前序列中频次最高的相邻 Token 对并将其折叠为新词元，同时实时计算序列长度与字节压缩比（$\text{Bytes/Token}$）：</p>
+<h2 id="6-byte-pair-encodingbpe从最小实现到交互实验室">6. Byte-Pair Encoding（BPE）：从最小实现到交互实验室</h2>
+<p><strong>BPE</strong> 最早由 Philip Gage 于 1994 年作为数据压缩算法提出，由 Sennrich et al. (2016) 引入神经机器翻译以替代词级分词，并由 Radford et al. (2019) 在 GPT-2 中确立为现代大模型标配的 <strong>Byte-level BPE</strong>。</p>
+<p>其核心思想极简且数据驱动：<strong>从 256 个单字节出发，在训练语料上迭代寻找当前出现频次最高的相邻 Token 对 <code>(a, b)</code>，将其合并为一个新 Token 并写入词表与合并规则表，直至达到目标合并轮数</strong>。高频字节序列自动凝聚为单 Token，低频生僻串则优雅退化为更短子词乃至单字节。</p>
+<h3 id="61-讲义完整参考实现lecture01py">6.1 讲义完整参考实现（<code>lecture_01.py</code>）</h3>
+<p>一个最小 BPE 分词器完全由词表 <code>vocab</code>（ID $\to$ 字节串）和有序合并表 <code>merges</code>（相邻 ID 对 $\to$ 新 ID）决定：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> dataclasses <span class="hljs-keyword">import</span> dataclass
+<span class="hljs-keyword">from</span> collections <span class="hljs-keyword">import</span> defaultdict
+
+<span class="hljs-meta">@dataclass(<span class="hljs-params">frozen=<span class="hljs-literal">True</span></span>)</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">BPETokenizerParams</span>:
+    <span class="hljs-string">&quot;&quot;&quot;All you need to specify a BPETokenizer.&quot;&quot;&quot;</span>
+    vocab: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">bytes</span>]             <span class="hljs-comment"># index -&gt; bytes</span>
+    merges: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>], <span class="hljs-built_in">int</span>]  <span class="hljs-comment"># (index1, index2) -&gt; new_index</span>
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">count_adjacent_pairs</span>(<span class="hljs-params">indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>], <span class="hljs-built_in">int</span>]:
+    <span class="hljs-string">&quot;&quot;&quot;Return a dictionary mapping each adjacent pair of tokens in `indices` to its frequency.&quot;&quot;&quot;</span>
+    counts = defaultdict(<span class="hljs-built_in">int</span>)
+    <span class="hljs-keyword">for</span> index1, index2 <span class="hljs-keyword">in</span> <span class="hljs-built_in">zip</span>(indices, indices[<span class="hljs-number">1</span>:]):
+        counts[(index1, index2)] += <span class="hljs-number">1</span>
+    <span class="hljs-keyword">return</span> counts
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">merge</span>(<span class="hljs-params">indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>], pair: <span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>], new_index: <span class="hljs-built_in">int</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+    <span class="hljs-string">&quot;&quot;&quot;Return `indices`, with all non-overlapping instances of `pair` replaced by `new_index`.&quot;&quot;&quot;</span>
+    new_indices = []
+    i = <span class="hljs-number">0</span>
+    <span class="hljs-keyword">while</span> i &lt; <span class="hljs-built_in">len</span>(indices):
+        <span class="hljs-keyword">if</span> i + <span class="hljs-number">1</span> &lt; <span class="hljs-built_in">len</span>(indices) <span class="hljs-keyword">and</span> indices[i] == pair[<span class="hljs-number">0</span>] <span class="hljs-keyword">and</span> indices[i + <span class="hljs-number">1</span>] == pair[<span class="hljs-number">1</span>]:
+            new_indices.append(new_index)
+            i += <span class="hljs-number">2</span>
+        <span class="hljs-keyword">else</span>:
+            new_indices.append(indices[i])
+            i += <span class="hljs-number">1</span>
+    <span class="hljs-keyword">return</span> new_indices
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">train_bpe</span>(<span class="hljs-params">string: <span class="hljs-built_in">str</span>, num_merges: <span class="hljs-built_in">int</span></span>) -&gt; BPETokenizerParams:
+    indices = <span class="hljs-built_in">list</span>(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">int</span>, string.encode(<span class="hljs-string">&quot;utf-8&quot;</span>)))
+    merges: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>], <span class="hljs-built_in">int</span>] = {}
+    vocab: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">bytes</span>] = {x: <span class="hljs-built_in">bytes</span>([x]) <span class="hljs-keyword">for</span> x <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(<span class="hljs-number">256</span>)}
+
+    <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_merges):
+        counts = count_adjacent_pairs(indices)
+        pair = <span class="hljs-built_in">max</span>(counts, key=counts.get)
+        new_index = <span class="hljs-number">256</span> + i
+        merges[pair] = new_index
+        vocab[new_index] = vocab[pair[<span class="hljs-number">0</span>]] + vocab[pair[<span class="hljs-number">1</span>]]
+        indices = merge(indices, pair, new_index)
+
+    <span class="hljs-keyword">return</span> BPETokenizerParams(vocab=vocab, merges=merges)
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">BPETokenizer</span>(<span class="hljs-title class_ inherited__">Tokenizer</span>):
+    <span class="hljs-string">&quot;&quot;&quot;BPE tokenizer given a set of merges and a vocabulary.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, params: BPETokenizerParams</span>):
+        <span class="hljs-variable language_">self</span>.params = params
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">encode</span>(<span class="hljs-params">self, string: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+        indices = <span class="hljs-built_in">list</span>(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">int</span>, string.encode(<span class="hljs-string">&quot;utf-8&quot;</span>)))
+        <span class="hljs-comment"># Note: this is a very slow O(M * N) implementation</span>
+        <span class="hljs-keyword">for</span> pair, new_index <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.params.merges.items():
+            indices = merge(indices, pair, new_index)
+        <span class="hljs-keyword">return</span> indices
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">decode</span>(<span class="hljs-params">self, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">str</span>:
+        bytes_list = <span class="hljs-built_in">list</span>(<span class="hljs-built_in">map</span>(<span class="hljs-variable language_">self</span>.params.vocab.get, indices))
+        <span class="hljs-keyword">return</span> <span class="hljs-string">b&quot;&quot;</span>.join(bytes_list).decode(<span class="hljs-string">&quot;utf-8&quot;</span>)
+</code></pre>
+<div class="intuition-box">
+<div class="box-label">讲义示例逐轮追踪 · train_bpe("the cat in the hat", num_merges=3)</div>
+<p>初始输入 <code>&quot;the cat in the hat&quot;</code> 共 18 字节：<code>[t, h, e, ' ', c, a, t, ' ', i, n, ' ', t, h, e, ' ', h, a, t]</code>。按 <code>lecture_01.py</code> 的 <code>max(counts, key=counts.get)</code>（频次相同时按字典首次插入顺序取先出现者）执行 3 轮合并：</p>
+<ol>
+<li><strong>第 1 轮（<code>256 -&gt; b'th'</code>）</strong>：频次为 2 的对有 <code>('t','h')</code>、<code>('h','e')</code>、<code>('e',' ')</code>、<code>('a','t')</code>，最先出现的是 <code>('t','h')</code> $\to$ 合并为 <code>256</code>，序列缩至 16 Token。</li>
+<li><strong>第 2 轮（<code>257 -&gt; b'the'</code>）</strong>：频次为 2 的对有 <code>(256,'e')</code>、<code>('e',' ')</code>、<code>('a','t')</code>，合并 <code>(256,'e') -&gt; 257</code>，序列缩至 14 Token。</li>
+<li><strong>第 3 轮（<code>258 -&gt; b'the '</code>）</strong>：频次为 2 的对有 <code>(257,' ')</code>、<code>('a','t')</code>，合并 <code>(257,' ') -&gt; 258</code>，序列缩至 12 Token（压缩率 $\rho = 18/12 = 1.50\text{ B/tok}$）。</li>
+</ol>
+<p>用学到的 3 条规则编码新文本 <code>&quot;the quick brown fox&quot;</code>（19 字节）：前 4 字节 <code>&quot;the &quot;</code> 依次触发 <code>256</code> $\to$ <code>257</code> $\to$ <code>258</code> 折叠为单个 Token <code>258</code>，其余 15 字节保持原始单字节 ID，总计 16 Token，且 <code>decode(encode(s)) == s</code> 严格无损还原。</p>
+</div>
+<h3 id="62-交互实验室bpe-逐轮合并与平局打破">6.2 交互实验室：BPE 逐轮合并与平局打破</h3>
+<p>下面的交互模拟器以经典子词语料 <code>low_lower_newest_widest_lowest</code>（30 字节）为初始序列，采用 <strong>Assignment 1 确定性字典序平局打破规则</strong>（频次相同时取字典序更大的相邻对）逐步合并。</p>
+<p><strong>动手观察建议</strong>：</p>
+<ol>
+<li>连续点击 <strong>“下一步合并 →”</strong>，重点观察 <strong>Step 1</strong>：此时 <code>(l, o)</code>、<code>(o, w)</code>、<code>(e, s)</code>、<code>(s, t)</code>、<code>(w, e)</code> 均出现 3 次，模拟器为何优先合并 <code>(w, e) → &quot;we&quot;</code>？（因为 <code>'w'</code> 的 ASCII 码大于 <code>'s'/'o'/'l'/'e'</code>）。</li>
+<li>观察 <strong>Step 1 之后对邻接计数的连锁破坏</strong>：原本出现 3 次的 <code>(o, w)</code> 因为 <code>lower</code> 与 <code>lowest</code> 中的 <code>w</code> 被吸入 <code>&quot;we&quot;</code>，频次瞬间跌至 1，而 <code>(s, t)</code> 与 <code>(l, o)</code> 保持 3 次并在 Step 2、Step 3 依次合并。</li>
+<li>推进到 <strong>Step 5</strong>（最终收敛点），观察压缩比如何从 <code>1.00×</code> 攀升至 <code>1.76×</code>（17/30 tokens），以及为何当所有剩余相邻对频次均降至 1 时合并停止。</li>
+</ol>
 <div data-widget="cs336-bpe-lab"></div>
-<h3 id="正则预分词pre-tokenization的数学必要性">正则预分词（Pre-tokenization）的数学必要性</h3>
-<p>如果在未切分的原始整段语料上直接跑纯粹的全局 BPE，高频词会吸收其后跟随的各种标点，导致词表中充斥大量高度冗余的变体：例如 <code>&quot;dog&quot;</code>、<code>&quot;dog.&quot;</code>、<code>&quot;dog,&quot;</code>、<code>&quot;dog!&quot;</code>、<code>&quot;dog?&quot;</code> 会分别占据 5 个独立 Token ID，既浪费宝贵的词表配额，又割裂了模型对词根语义的共享。</p>
-<p>为此，GPT-2 引入了基于 Unicode 属性类的正则表达式 <code>GPT2_PAT</code> 作为预分词屏障（在 <code>regex</code> 库中支持 <code>\p{L}</code> 字母与 <code>\p{N}</code> 数字类别）：</p>
+<hr>
+<h2 id="7-从教学原型到生产级-assignment-1-分词器">7. 从教学原型到生产级 / Assignment 1 分词器</h2>
+<p><code>lecture_01.py</code> 明确指出了从上述几十行教学原型迈向 <strong>Assignment 1</strong> 与工业级分词器必须跨越的四道工程关口：</p>
+<h3 id="71-正则预分词pre-tokenization">7.1 正则预分词（Pre-tokenization）</h3>
+<p>如果在未切分的整段文本上直接全局跑 BPE，高频词会吞并紧邻标点，使 <code>&quot;dog&quot;</code>、<code>&quot;dog.&quot;</code>、<code>&quot;dog,&quot;</code>、<code>&quot;dog!&quot;</code> 各自占据独立 Token ID，既浪费词表配额，又割裂模型对词根语义的共享。因此 GPT-2（及 <code>tiktoken</code>）在 BPE 之前引入 Unicode 属性正则屏障：</p>
 <pre><code class="hljs language-python">GPT2_PAT = <span class="hljs-string">r&quot;&quot;&quot;&#x27;(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+&quot;&quot;&quot;</span>
 </code></pre>
-<p>逐分支拆解其工程意图：</p>
-<ol>
-<li><code>'(?:[sdmt]|ll|ve|re)</code>：匹配英文常见缩写后缀（<code>'s</code>, <code>'d</code>, <code>'m</code>, <code>'t</code>, <code>'ll</code>, <code>'ve</code>, <code>'re</code>），确保它们与前面的词根分离。</li>
-<li><code> ?\p{L}+</code>：可选的单个前导空格 + 连续 Unicode 字母（把词首空格与词绑定，使 <code>&quot; world&quot;</code> 成为单个独立 chunk）。</li>
-<li><code> ?\p{N}+</code>：可选的单个前导空格 + 连续数字序列（现代分词器如 <code>cl100k_base</code> 进一步改为 <code>\p{N}{1,3}</code> 限制每次最多 3 位，Llama 3 / Qwen 甚至拆分为单个数字）。</li>
-<li><code> ?[^\s\p{L}\p{N}]+</code>：可选的单个前导空格 + 连续标点符号。</li>
-<li><code>\s+(?!\S)|\s+</code>：精妙的<strong>负向前瞻（negative lookahead）</strong>。当遇到多个连续空格（如 <code>&quot;hello   world&quot;</code> 中的三个空格）时，<code>\s+(?!\S)</code> 匹配前面两个空格（因为它们后面不是非空白字符），而将紧贴 <code>&quot;world&quot;</code> 的最后一个空格留给 <code> ?\p{L}+</code> 分支匹配成 <code>&quot; world&quot;</code>！这就保证了单词 <code>&quot; world&quot;</code> 无论前面有 1 个还是 4 个空格，都能稳定复用相同的词根 Token。</li>
-</ol>
-<div class="callout"><p><strong>确定性工程细节 · 平局打破规则（Tie-breaking）</strong></p>
-<p>在 BPE 训练的某一步中，若多个不同的相邻字节对 <code>(a1, b1)</code> 与 <code>(a2, b2)</code> 出现频次完全相等，直接调用 Python <code>max(counts, key=counts.get)</code> 的结果依赖字典插入顺序或键的哈希顺序（虽然同构输入下有序，但不同字节片段枚举顺序可能不同）。在 CS336 Assignment 1 中，官方规范要求使用<strong>按字节序列字典序取最大（lexicographically greater pair of <code>bytes</code> tuples）</strong>作为确定性平局打破规则：</p>
-<pre><code class="hljs language-python">best_pair = <span class="hljs-built_in">max</span>(pair_counts.keys(), key=<span class="hljs-keyword">lambda</span> p: (pair_counts[p], vocab[p[<span class="hljs-number">0</span>]], vocab[p[<span class="hljs-number">1</span>]]))
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">正则分支</th>
+<th style="text-align:left">匹配语义与系统工程意图</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">`'(?:[sdmt]</td>
+<td style="text-align:left">ll</td>
+</tr>
+<tr>
+<td style="text-align:left"><code> ?\p{L}+</code></td>
+<td style="text-align:left">可选单个前导空格 + 连续 Unicode 字母，将前导空格绑定到词首（如 <code>&quot; world&quot;</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code> ?\p{N}+</code></td>
+<td style="text-align:left">可选单个前导空格 + 连续数字（<code>cl100k_base</code> 改为 <code>\p{N}{1,3}</code>，Qwen 等更拆分为单数字）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code> ?[^\s\p{L}\p{N}]+</code></td>
+<td style="text-align:left">可选单个前导空格 + 连续标点符号，避免标点与词根跨边界合并</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>\s+(?!\S)|\s+</code></td>
+<td style="text-align:left"><strong>负向前瞻（negative lookahead）</strong>：遇多空格（如 <code>&quot;hello   world&quot;</code>）时，<code>\s+(?!\S)</code> 吃掉前两个空格，把紧贴词前的最后一个空格留给 <code> ?\p{L}+</code> 匹配成 <code>&quot; world&quot;</code>，保证多空格后单词依然复用标准词根 Token</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="72-特殊词元隔离special-tokens与确定性平局打破">7.2 特殊词元隔离（Special Tokens）与确定性平局打破</h3>
+<ul>
+<li><strong>特殊 Token 原子化</strong>：对于文档分隔符 <code>&lt;|endoftext|&gt;</code> 等特殊词元，<strong>必须在预分词前先用正则将其作为分隔符切开语料</strong>。这一步同时达成两个目标：阻止跨文档字节合并，且不让 <code>&lt;|endoftext|&gt;</code> 内部的 <code>&lt;</code>、<code>|</code>、<code>end</code> 等字节参与常规 BPE 统计；编码时同样先拆分特殊 Token 并直接查表映射为固定 ID。</li>
+<li><strong>确定性平局打破（Tie-breaking）</strong>：在 CS336 Assignment 1 中，频次并列时<strong>禁止依赖字典插入顺序</strong>，必须按原始 <code>bytes</code> 元组的字典序取最大者：</li>
+</ul>
+<pre><code class="hljs language-python">best_pair = <span class="hljs-built_in">max</span>(
+    pair_counts.keys(),
+    key=<span class="hljs-keyword">lambda</span> p: (pair_counts[p], vocab[p[<span class="hljs-number">0</span>]], vocab[p[<span class="hljs-number">1</span>]]),
+)
 </code></pre>
-<p>注意比较的是 <code>(vocab[p[0]], vocab[p[1]])</code>（即原始 <code>bytes</code> 元组的字典序），而非整型 ID <code>p</code>，从而保证分词器训练在不同实现下产生字节级完全一致的合并表。</p>
+<p>注意比较的是 <code>(vocab[p[0]], vocab[p[1]])</code>（字节串元组）而非整数 ID 元组 <code>p</code>，以确保不同实现产出字节级完全一致的合并表。</p>
+<h3 id="73-训练加速om-cdot-n-to-on-m-log-u">7.3 训练加速：$O(M \cdot N) \to O(N + M \log U)$</h3>
+<p>讲义原型每轮合并都全量重扫长度为 $N$ 的整份语料，共 $M$ 轮合并的总复杂度高达 <strong>$O(M \cdot N)$</strong>——在 GB 级语料（TinyStories / OpenWebText）上需耗时数天。生产级与 Assignment 1 高速实现依赖三层数据结构协同：</p>
+<ol>
+<li><strong>多进程预分词 + 词频聚合表</strong>：按 <code>&lt;|endoftext|&gt;</code> 边界切分文件块并多进程调用 <code>re.finditer(GPT2_PAT, chunk)</code>（流式迭代防内存爆炸），将数亿字节聚合成唯一 pre-token 频次字典 <code>word_freqs: dict[tuple[int, ...], int]</code>。唯一 pre-token 数 $U$ 通常仅数十万，后续合并彻底脱离原始语料长度 $N$。</li>
+<li><strong>倒排索引 + 增量更新（Inverted Index + Delta）</strong>：维护 <code>pair_to_words[pair] -&gt; set[word_id]</code>。当最优对 <code>(a, b)</code> 合并为 <code>new_id</code> 时，只遍历实际包含 <code>(a, b)</code> 的极少数 pre-token，按其词频扣减受影响的旧相邻对计数、累加新相邻对计数，并同步维护倒排索引。</li>
+<li><strong>惰性删除最大堆（Lazy Max-Heap）</strong>：将更新后的 pair 频次直接压入堆；弹出堆顶时校验堆内记录频次是否与全局真实表 <code>pair_counts[pair]</code> 一致，若过期则丢弃并继续弹出，避免在堆内做 $O(U)$ 查找修改。</li>
+</ol>
+<h3 id="74-编码加速告别-om-cdot-n-全表扫描">7.4 编码加速：告别 $O(M \cdot N)$ 全表扫描</h3>
+<p>讲义 <code>BPETokenizer.encode()</code> 遍历全部 $M$ 条 <code>merges.items()</code>，即便输入仅 20 字节，当 $V = 100\text{K}$ 时也要强行扫描 10 万次。正确且高效的编码遵循两条原则：</p>
+<ul>
+<li><strong>合并优先级严格等于训练时生成的次序</strong>（<code>merges[pair]</code> 对应的 <code>new_index</code> 越小、排名越靠前，优先级越高）。</li>
+<li><strong>只查输入中实际存在的相邻对</strong>：先经 <code>GPT2_PAT</code> 切分为短 pre-token（并对高频词加 LRU 缓存）；对未命中缓存的单个 pre-token（长度 $k$ 通常仅数个字节），每轮只枚举当前序列内的 $k - 1$ 个相邻对，查哈希表 <code>merges.get(pair, inf)</code> 找出最小 rank 的那一对执行合并，直至无任何可合并对。单 pre-token 复杂度 $O(k^2)$（对极端长块可用双向链表 + 最小堆做到 $O(k \log k)$），<strong>与总词表规模 $M$ 完全解耦</strong>。</li>
+</ul>
+<hr>
+<h2 id="8-生产级分词器的四大边界陷阱与无分词未来">8. 生产级分词器的四大边界陷阱与无分词未来</h2>
+<h3 id="81-线上推理与训练中的四类经典故障">8.1 线上推理与训练中的四类经典故障</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">边界陷阱</th>
+<th style="text-align:left">底层成因</th>
+<th style="text-align:left">实际系统后果与缓解手段</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>尾部空格陷阱（Trailing Whitespace）</strong></td>
+<td style="text-align:left">前导空格绑定在单词内部（<code>&quot; world&quot;</code>），而 Prompt 末尾多出一个孤立空格（<code>&quot;Once upon a &quot;</code>）</td>
+<td style="text-align:left">孤立 <code>&quot; &quot;</code> 被单独编码，迫使模型下一步在极罕见的“无前导空格词”分布中采样，续写质量骤降。缓解：输入规范化或后端剥离尾部游离空格</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>数字位值错位</strong></td>
+<td style="text-align:left">贪心 BPE 或 3 位切分将 <code>&quot;1234&quot;</code> 拆为 <code>[&quot;123&quot;, &quot;4&quot;]</code>、<code>&quot;12345&quot;</code> 拆为 <code>[&quot;123&quot;, &quot;45&quot;]</code></td>
+<td style="text-align:left">个/十/百位与 Token 边界不对齐，模型被迫耗费注意力层容量做十进制移位。缓解：DeepSeek / Qwen / Gemma 等采用<strong>单数字（1-digit）强制切分</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>代码缩进碎片化</strong></td>
+<td style="text-align:left"><code>GPT2_PAT</code> 未对连续纯空格形成长合并</td>
+<td style="text-align:left">Python 的 4/8 空格缩进拆成大量单空格 Token，浪费 30%–40% 代码上下文。缓解：<code>cl100k_base</code> 及后续分词器显式将连续空格纳入 BPE 合并</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>故障词元（Glitch Tokens）</strong></td>
+<td style="text-align:left">如著名的 <code>SolidGoldMagikarp</code>：分词器训练语料包含特定高频串，但主模型预训练语料清洗掉了这些文本</td>
+<td style="text-align:left">该 Token ID 的 Embedding 与 LM Head 行向量在数万亿 Token 训练中<strong>从未收到梯度更新</strong>，长期滞留随机初始化态；推理时一旦被触发即引发异常激活与胡言乱语。缓解：保证分词器训练语料与预训练语料分布严格一致</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="82-终局展望无分词tokenizer-free架构的两条铁律">8.2 终局展望：无分词（Tokenizer-Free）架构的两条铁律</h3>
+<p>分词目前仍是与主模型梯度完全割裂的独立预处理步骤。学术界正在探索直接基于原始字节端到端建模的无分词架构——包括 <strong>ByT5 (2021)、MegaByte (2023)、BLT (2024)、T-FREE (2024) 与 H-Net (2025)</strong>——但尚未在前沿大模型规模上全面取代 BPE。</p>
+<p><code>lecture_01.py</code> 指出，无论未来采用静态 BPE 还是端到端动态字节架构，任何成功的方案都必须同时满足两条本质约束：</p>
+<ol>
+<li><strong>层次化抽象操作</strong>：主干网络（如 Transformer）必须在更高层级的序列块（chunks/abstractions）上运算，适用于文本、视频、DNA 等任意模态；</li>
+<li><strong>可变粒度与自适应算力分配</strong>：块划分必须是非均匀、可变的，使模型能够把更多参数容量与计算步数聚焦于高信息熵片段。</li>
+</ol>
+<div class="takeaway">
+<p><strong>本讲核心收束与下讲衔接</strong>：分词器是语言模型算力与显存效率的第一级倍增器。一旦原始文本被无损压缩为整数序列 $[t_1, \dots, t_S]$，下一步就是将这些整数送入 Embedding 查找表与矩阵乘计算图。在下一讲 <a href="../lec02-pytorch-accounting/">Lecture 2: PyTorch 原语与资源核算</a> 中，我们将建立完整的显存与 FLOPs 账本，严格推导 $6ND$ 训练算力公式与混合精度 AdamW 显存分解；如需立即上手编码，可直接进入 <a href="../asst1-basics/">Assignment 1: 从零实现基础栈</a>。</p>
 </div>
 <hr>
-<h2 id="五生产级分词器的四大边界陷阱edge-cases">五、生产级分词器的四大边界陷阱（Edge Cases）</h2>
-<p>看似简单的字符串映射，在预训练与推理生产环境中会引发一系列隐蔽的系统级 Bug：</p>
-<ol>
-<li><strong>提示词尾部空格陷阱（Trailing Whitespace Bug）</strong>：
-因为主流 BPE 将前导空格合并在单词内部（如 <code>&quot; world&quot;</code> 为 1 个 token，而 <code>&quot;world&quot;</code> 单独存在时是另一个 token），若用户在 Prompt 末尾多敲了一个空格（<code>&quot;Once upon a &quot;</code>），分词器被迫将尾部孤立空格单独编码为 <code>&quot; &quot;</code> token，紧接着下一个生成的词只能以无前导空格的词表分布（即句首词分布）来预测，这在训练语料中极其罕见，往往导致模型补全质量骤降或输出乱码。</li>
-<li><strong>数字切分与算术位值错位</strong>：
-如果 BPE 从左向右贪心或按 3 位切分数字，<code>&quot;1234&quot;</code> 被切为 <code>[&quot;123&quot;, &quot;4&quot;]</code>，而 <code>&quot;12345&quot;</code> 被切为 <code>[&quot;123&quot;, &quot;45&quot;]</code>——模型无法直接从 Token 边界对齐个位、十位与百位，迫使模型必须在内部注意力层耗费额外容量执行十进制移位。因此 Llama 3 采用最大 3 位切分，而 DeepSeek / Qwen / Gemma 等更直接采用<strong>单数字（1-digit）分词</strong>，彻底对齐算术位值。</li>
-<li><strong>代码缩进碎片化（GPT-2 vs GPT-4）</strong>：
-<code>GPT2_PAT</code> 中的 <code>\s+(?!\S)</code> 对连续空格没有形成长跨度 merge，导致 Python 的 4 空格或 8 空格缩进被切分成大量单空格 token，严重浪费上下文长度。<code>cl100k_base</code> 及后续现代词表通过允许纯空白块（如 <code>&quot;    &quot;</code>、<code>&quot;        &quot;</code>）参与 BPE 合并，使典型 Python 代码的 Token 消耗减少约 30%～40%。</li>
-<li><strong>“幽灵词元 / 故障词元”（Glitch Tokens / SolidGoldMagikarp）</strong>：
-如果用于训练 BPE 分词器的语料（例如包含大量 Reddit 用户名或特定日志）与最终用于预训练大语言模型的主语料不一致（主语料清洗掉了这些文本），某些已进入词表 $V$ 的 Token ID（如著名的 <code>SolidGoldMagikarp</code>）在数万亿 Token 的预训练阶段<strong>从未出现过</strong>。其对应的输入 Embedding 与 LM Head 行向量始终停留在随机初始化状态，一旦在推理时被用户提示触发，就会导致模型激活值异常并输出完全失控的胡言乱语。</li>
-</ol>
-<hr>
-<h2 id="六assignment-1-高性能-bpe-算法设计剖析">六、Assignment 1 高性能 BPE 算法设计剖析</h2>
-<p><code>lecture_01.py</code> 中的 <code>train_bpe</code> 每执行一轮合并都需要全量扫描整个语料列表 <code>indices</code>，若语料字节数为 $N$、合并次数为 $M$（如 $V=32{,}000$ 时 $M \approx 31{,}744$），总时间复杂度高达 <strong>$O(M \cdot N)$</strong>。在 OpenWebText（数十 GB）甚至 TinyStories（约 2GB）上，这需要运行数天乃至数周。</p>
-<p>要将 Assignment 1 的 BPE 训练压缩到<strong>分钟甚至秒级</strong>，必须联合运用三项系统级数据结构优化：</p>
-<ol>
-<li><strong>预分词聚合去重（Pre-token Frequency Table）</strong>：
-利用 <code>GPT2_PAT</code> 并行（<code>multiprocessing</code> 按 <code>&lt;|endoftext|&gt;</code> 特殊符边界切分文件块）将语料拆分为词片段（pre-tokens），统计每个唯一字节元组出现的频次：<code>word_freqs: dict[tuple[int, ...], int]</code>。文本中虽有数亿字节，但去重后的唯一 pre-token 数量 $U$ 通常只有几十万级别。后续所有 BPE 合并只在唯一 pre-token 字典上操作，每轮操作数据量瞬间缩小几个数量级！</li>
-<li><strong>倒排索引 + 增量更新（Inverted Index + Incremental Delta）</strong>：
-每轮合并选出最高频对 <code>(a, b) -&gt; new_id</code> 时，全语料中只有<strong>实际包含相邻对 <code>(a, b)</code> 的极少数 pre-token</strong> 会发生变化。维护一个倒排索引 <code>pair_to_words[pair] -&gt; set[word_id]</code>：
+<h2 id="9-深度推导与工程自测题">9. 深度推导与工程自测题</h2>
+<details class="problem-details"><summary>自测题 1：纯字节模型 vs. BPE 模型的 Prefill 算力与 KV Cache 定量核算</summary><div class="details-body"><p><strong>题目</strong>：设模型隐藏维 $d_{\text{model}} = 4096$，层数 $L = 32$，采用 GQA（$n_{\text{kv}} = 8$，$d_{\text{head}} = 128$），输入原始文档长度 $N_{\text{bytes}} = 16{,}384\text{ bytes}$。定量对比两种分词方案在单条序列推理（仅计 Transformer 主干自注意力核心 $QK^\top$ 与 $PV$ 的 Prefill FLOPs，以及全层 BF16 KV Cache 显存）上的精确开销：</p>
 <ul>
-<li>合并发生时，仅取出包含 <code>(a, b)</code> 的受影响词元集合；</li>
-<li>将该词元在合并前的旧相邻对计数减去 <code>freq[word_id]</code>，替换为 <code>new_id</code> 后将新产生的相邻对计数加上 <code>freq[word_id]</code>，同步更新 <code>pair_to_words</code>。</li>
+<li><strong>方案 A</strong>：<code>ByteTokenizer</code>（$\rho_A = 1.0\text{ B/tok}$）</li>
+<li><strong>方案 B</strong>：现代 BPE（$\rho_B = 4.0\text{ B/tok}$）</li>
 </ul>
-</li>
-<li><strong>惰性最大堆（Lazy Max-Heap）提取全局最优对</strong>：
-在 Python <code>heapq</code> 中维护待选词对，但 Python 默认是最小堆且无法直接 $O(1)$ 修改堆中元素权重。工程上的标准解法是<strong>惰性删除最大堆（Lazy Deletion）</strong>：计数更新时直接将新 <code>(neg_count, tie_breaker, pair)</code> 压入堆；弹出堆顶时校验该 <code>pair</code> 在堆中的记录频次是否等于当前全局真实计数 <code>pair_counts[pair]</code>——若不等（说明是过期脏条目），直接丢弃并继续弹出，直至命中最新有效条目。</li>
-</ol>
-<p>借助“<strong>并行预分词词频聚合 + 倒排索引增量更新 + 惰性最大堆</strong>”，<code>train_bpe</code> 的整体复杂度从 $O(M \cdot N)$ 降至 <strong>$O(N + M \log U)$</strong>，与原生单线程循环相比提速可达数百倍。</p>
-<div class="callout"><p><strong>衔接下讲 · 从 Token 序列到 6ND 算力与显存账本</strong></p>
-<p>一旦 Tokenizer 将原始文本压缩为整数序列 $[t_1, t_2, \dots, t_S]$，下一步就是将这些整数送入 Transformer 的 Embedding 查找表与计算图。在下一讲（<a href="../lec02-pytorch-accounting/">Lecture 2: PyTorch 原语与资源核算</a>）中，我们将用精密算力与显存账本定量回答：为什么模型训练总算力约等于 $6 N D$，以及为何现代大模型对激活重计算与优化器显存如此敏感。</p>
-</div>
-<hr>
-<h2 id="七深度推导与自测思考题">七、深度推导与自测思考题</h2>
-<details class="problem-details"><summary>思考题 1：纯字节模型 vs BPE 模型的 Transformer 算力与 KV Cache 定量对比</summary><div class="details-body"><p><strong>题目</strong>：假设某模型隐藏维 $d_{\text{model}} = 4096$，层数 $L = 32$，采用 GQA（$n_{\text{kv}} = 8$，$d_{\text{head}} = 128$），输入原始文档长度为 $B_{\text{raw}} = 16{,}384\text{ bytes}$。对比以下两种方案在单条序列推理（Prefill 阶段 FLOPs 与完整上下文 KV Cache BF16 显存）上的精确开销差异：</p>
-<ul>
-<li>方案 A：<code>ByteTokenizer</code>（压缩率 $\rho_A = 1.0\text{ B/tok}$）</li>
-<li>方案 B：现代 BPE 分词器（压缩率 $\rho_B = 4.0\text{ B/tok}$）</li>
-</ul>
-<p>（提示：忽略词表投影层的 $V$ 差异，仅聚焦 Transformer 主干每层 Attention 矩阵乘 $QK^\top$ 与 $PV$ 的 FLOPs：$4 L S^2 d_{\text{model}}$，以及全层 KV Cache 显存。）</p>
-<p><strong>解答</strong>：</p>
+<p><strong>解析</strong>：</p>
 <ol>
 <li>
-<p><strong>序列长度计算</strong>：</p>
-<ul>
-<li>方案 A：$S_A = 16{,}384 / 1.0 = 16{,}384\text{ tokens}$</li>
-<li>方案 B：$S_B = 16{,}384 / 4.0 = 4{,}096\text{ tokens}$</li>
-</ul>
+<p><strong>序列长度</strong>：
+\[S_A = \frac{16{,}384}{1.0} = 16{,}384\text{ tokens}, \qquad S_B = \frac{16{,}384}{4.0} = 4{,}096\text{ tokens}\]</p>
 </li>
 <li>
-<p><strong>Attention 二次方算力对比（仅计 $QK^\top$ 与 $PV$）</strong>：</p>
+<p><strong>自注意力核心 Prefill FLOPs（$4 L S^2 d_{\text{model}}$）</strong>：</p>
 <ul>
-<li>每个注意力矩阵乘（$S \times d_{\text{head}}$ 乘以 $d_{\text{head}} \times S$）含 $2 S^2 d_{\text{head}}$ 次浮点运算，跨所有 $n_h$ 个头（$n_h d_{\text{head}} = d_{\text{model}}$）与 $QK^\top, PV$ 两次乘法，单层为 $4 S^2 d_{\text{model}}$，全网 $L$ 层共 $4 L S^2 d_{\text{model}}$。</li>
 <li>方案 A：
-\[\text{FLOPs}_{\text{attn}, A} = 4 \times 32 \times (16{,}384)^2 \times 4096 \approx 1.407 \times 10^{14}\text{ FLOPs } (140.7\text{ TFLOPs})\]</li>
+\[\text{FLOPs}_{\text{attn}, A} = 4 \times 32 \times (16{,}384)^2 \times 4096 = 1.407 \times 10^{14}\text{ FLOPs} \approx \mathbf{140.7\text{ TFLOPs}}\]</li>
 <li>方案 B：
-\[\text{FLOPs}_{\text{attn}, B} = 4 \times 32 \times (4{,}096)^2 \times 4096 \approx 8.796 \times 10^{12}\text{ FLOPs } (8.80\text{ TFLOPs})\]</li>
-<li><strong>结论</strong>：Attention 二次方计算开销相差 $(16384 / 4096)^2 = \mathbf{16\times}$！如果再计入 MLP 与 $Q/K/V/O$ 线性投影层（与 $S$ 成正比），整体 Prefill 算力也至少节省 $4\times$ 以上。</li>
+\[\text{FLOPs}_{\text{attn}, B} = 4 \times 32 \times (4{,}096)^2 \times 4096 = 8.796 \times 10^{12}\text{ FLOPs} \approx \mathbf{8.80\text{ TFLOPs}}\]</li>
+<li><strong>差异</strong>：压缩率相差 $4\times$ 直接带来 $(4)^2 = \mathbf{16\times}$ 的注意力算力落差；即便计入线性投影与 MLP，总 Prefill 算力也相差 $4\times$ 以上。</li>
 </ul>
 </li>
 <li>
-<p><strong>KV Cache 显存占用对比（BF16 = 2 Bytes/elem）</strong>：</p>
+<p><strong>全层 BF16 KV Cache 显存（每元素 2 Bytes）</strong>：</p>
 <ul>
-<li>单 Token 全层 KV Cache 字节数：
-\[\text{KV}_{\text{per\_tok}} = 2 \text{ (K\&V)} \times L \times n_{\text{kv}} \times d_{\text{head}} \times 2\text{ B} = 2 \times 32 \times 8 \times 128 \times 2 = 131{,}072\text{ B} = 128\text{ KiB/token}\]</li>
-<li>方案 A：$16{,}384 \times 128\text{ KiB} = \mathbf{2{,}048\text{ MiB} = 2.0\text{ GiB}}$（单条序列！）</li>
-<li>方案 B：$4{,}096 \times 128\text{ KiB} = \mathbf{512\text{ MiB} = 0.5\text{ GiB}}$。</li>
-<li>若部署时并发 Batch Size = 64，方案 A 仅 KV Cache 就需 $128\text{ GiB}$（单卡 H100 80GB 直接 OOM），而方案 B 仅需 $32\text{ GiB}$。</li>
+<li>单 Token KV Cache 字节数：
+\[\text{KV}_{\text{per\_tok}} = 2\,(\text{K\&V}) \times L \times n_{\text{kv}} \times d_{\text{head}} \times 2\text{ B} = 2 \times 32 \times 8 \times 128 \times 2 = 131{,}072\text{ B} = 128\text{ KiB/tok}\]</li>
+<li>方案 A：$16{,}384 \times 128\text{ KiB} = \mathbf{2.0\text{ GiB}}$（单条序列）；并发 Batch Size $= 64$ 时仅 KV Cache 就需 $128\text{ GiB}$，单卡 H100 80GB 直接 OOM。</li>
+<li>方案 B：$4{,}096 \times 128\text{ KiB} = \mathbf{0.5\text{ GiB}}$；Batch Size $= 64$ 时仅占 $32\text{ GiB}$，可流畅服务。</li>
 </ul>
 </li>
 </ol>
 </div></details>
-<details class="problem-details"><summary>思考题 2：为什么 <code>BPETokenizer.encode()</code> 不能像 <code>lecture_01.py</code> 那样按字典序逐条遍历全词表 <code>merges</code>？如何正确且快速地编码？</summary><div class="details-body"><p><strong>题目</strong>：观察 <code>lecture_01.py</code> 第 554–559 行的 <code>BPETokenizer.encode()</code>：</p>
+<details class="problem-details"><summary>自测题 2：为什么 lecture_01.py 的 BPETokenizer.encode() 无法用于生产？如何重构？</summary><div class="details-body"><p><strong>题目</strong>：观察讲义中的编码循环：</p>
 <pre><code class="hljs language-python"><span class="hljs-keyword">for</span> pair, new_index <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.params.merges.items():
     indices = merge(indices, pair, new_index)
 </code></pre>
-<p>假设词表大小 $V = 100{,}000$，而待编码文本只有 20 个字节 <code>&quot;Hello, world!&quot;</code>。</p>
+<p>假设词表规模 $V = 100{,}000$，输入仅为 20 字节 <code>&quot;Hello, world!&quot;</code>：</p>
 <ol>
-<li>上述实现的时间复杂度是多少？为什么在实际生产中完全不可行？</li>
-<li>如果一段长文本同时出现了多个可以合并的候选对，正确的合并优先级由什么决定？如何写出 $O(N \log N)$ 或更优的 <code>encode</code> 逻辑？</li>
+<li>该实现的渐近复杂度是多少？瓶颈在哪里？</li>
+<li>当一段文本同时存在多个可合并候选对时，合并顺序由什么唯一确定？给出高效算法。</li>
 </ol>
-<p><strong>解答</strong>：</p>
+<p><strong>解析</strong>：</p>
 <ol>
-<li><strong>复杂度与瓶颈</strong>：
+<li><strong>复杂度瓶颈</strong>：<code>merges</code> 含 $M = V - 256 \approx 100{,}000$ 条规则。无论输入多短，外层循环都强制扫描全部 10 万条规则，总复杂度为 $O(M \cdot N)$。一条 20 字节请求需做百万级次比较，在线推理延迟直接崩盘。</li>
+<li><strong>优先级与高效重构</strong>：
 <ul>
-<li><code>self.params.merges</code> 包含 $M = V - 256 \approx 100{,}000$ 条合并规则。哪怕输入只有 20 个字节，<code>for</code> 循环也会强行遍历全部分词表规则并扫描序列 10 万次！对于长度为 $N$ 的输入，复杂度为 $O(M \cdot N)$——编码一条普通推理请求可能耗时数秒，彻底堵死在线服务。</li>
-</ul>
-</li>
-<li><strong>正确优先级与高效实现</strong>：
-<ul>
-<li><strong>合并优先级原则</strong>：BPE 编码必须严格按照训练阶段生成合并规则的先后顺序（即 <code>merges</code> 中 <code>new_index</code> 最小、越早学到的规则优先级越高）执行合并，而非按文本从左到右贪心匹配最长的词元。</li>
-<li><strong>快速实现路径</strong>：
+<li><strong>正确顺序</strong>：严格按训练阶段产生合并规则的先后次序（即 <code>merges[pair]</code> 的 <code>new_index</code> 越小优先级越高），绝非从左向右贪心匹配最长词元。</li>
+<li><strong>重构步骤</strong>：
 <ol>
-<li>先用 <code>GPT2_PAT</code> 将长文本切分为独立 pre-token，并添加一层 LRU 缓存（常见的重复英文单词如 <code>&quot; the&quot;</code> 直接 $O(1)$ 查缓存返回）；</li>
-<li>对未命中缓存的较短 pre-token（通常只有数个至十几个字节），设当前索引序列长度为 $k$，无需遍历词表：每轮只需枚举当前序列中实际存在的至多 $k - 1$ 个相邻对 <code>(indices[i], indices[i+1])</code>，从 <code>self.params.merges</code> 哈希表中查询其合并优先级（<code>new_index</code>），选出 <code>new_index</code> 最小的那一对执行合并，直到序列中没有任何相邻对存在于 <code>merges</code> 中为止。复杂度仅与当前 pre-token 长度 $k$ 有关（$O(k^2)$，$k$ 极小），完全独立于词表总量 $M$！对于超长连续块（如上万个相同字符），则可进一步使用链表 + 最小堆实现 $O(k \log k)$ 合并。</li>
+<li>先按特殊 Token 切分，再对常规文本运行 <code>GPT2_PAT</code> 预分词，并加一层 pre-token 级 LRU 缓存（常见词如 <code>&quot; the&quot;</code> 直接 $O(1)$ 命中）；</li>
+<li>对未命中缓存、长度为 $k$ 的单个 pre-token，每轮只遍历当前序列中实际存在的 $k - 1$ 个相邻对，查表取 <code>min(pairs, key=lambda p: merges.get(p, inf))</code>，合并所有该最优对并重复，直到无相邻对在 <code>merges</code> 中。复杂度为 $O(k^2)$（完全脱离词表大小 $M$）；若存在超长连续重复字符块，则改用双向链表 + 最小堆实现 $O(k \log k)$。</li>
 </ol>
 </li>
 </ul>
 </li>
 </ol>
 </div></details>
-<details class="problem-details"><summary>思考题 3：手工追踪 BPE 合并与平局打破规则（含 UTF-8 多字节输入）</summary><div class="details-body"><p><strong>题目</strong>：给定一个小语料 <code>&quot;low lower newest&quot;</code>，先经预分词按空格拆分为 3 个独立子串（且假设允许前导空格附着）：</p>
-<ul>
-<li>片段 1：<code>&quot;low&quot;</code>（频次 1）</li>
-<li>片段 2：<code>&quot; lower&quot;</code>（频次 1）</li>
-<li>片段 3：<code>&quot; newest&quot;</code>（频次 1）</li>
-</ul>
-<p>假设初始词表为 256 个单字节（<code>0..255</code>），<code>new_index</code> 从 <code>256</code> 开始分配，平局时按 <code>(vocab[a], vocab[b])</code> 字典序较大者优先合并。请手动推导前 3 步合并结果与最终序列化 Token 序列。</p>
-<p><strong>解答</strong>：</p>
-<ol>
-<li>
-<p><strong>初始字节序列（用字符简写对应 ASCII 字节）</strong>：</p>
+<details class="problem-details"><summary>自测题 3：手工推导 BPE 前 3 轮合并与字典序平局打破（Assignment 1 规范）</summary><div class="details-body"><p><strong>题目</strong>：给定 3 个预分词片段（各自频次均为 1）：<code>&quot;low&quot;</code>、<code>&quot; lower&quot;</code>、<code>&quot; newest&quot;</code>。初始词表为 256 个单字节（<code>0..255</code>），新 ID 从 <code>256</code> 递增，平局时按 <code>(vocab[a], vocab[b])</code> 字节串字典序较大者优先。手工推导前 3 轮合并结果。</p>
+<p><strong>解析</strong>：</p>
+<p>初始字节序列（以 ASCII 字符简记单字节 ID）：</p>
 <ul>
 <li>片段 1：<code>[l, o, w]</code></li>
 <li>片段 2：<code>[' ', l, o, w, e, r]</code></li>
 <li>片段 3：<code>[' ', n, e, w, e, s, t]</code></li>
 </ul>
-</li>
+<ol>
 <li>
-<p><strong>第 1 步（<code>new_index = 256</code>）</strong>：</p>
+<p><strong>第 1 轮（分配 <code>256</code>）</strong>：</p>
 <ul>
-<li>统计跨所有片段内部相邻字节对频次（注意：<strong>禁止跨越片段边界统计</strong>，因此不存在 <code>(w, ' ')</code> 或 <code>(r, ' ')</code>）：
+<li>统计各片段<strong>内部</strong>相邻对频次（严禁跨越片段边界）：
 <ul>
-<li><code>(l, o)</code>: 2（片段1、片段2）</li>
-<li><code>(o, w)</code>: 2（片段1、片段2）</li>
-<li><code>(w, e)</code>: 2（片段2、片段3）</li>
-<li><code>(' ', l)</code>: 1, <code>(e, r)</code>: 1, <code>(' ', n)</code>: 1, <code>(n, e)</code>: 1, <code>(e, w)</code>: 1, <code>(e, s)</code>: 1, <code>(s, t)</code>: 1</li>
+<li>频次 2：<code>(l, o)</code>、<code>(o, w)</code>、<code>(w, e)</code>；</li>
+<li>频次 1：<code>(' ', l)</code>、<code>(e, r)</code>、<code>(' ', n)</code>、<code>(n, e)</code>、<code>(e, w)</code>、<code>(e, s)</code>、<code>(s, t)</code>。</li>
 </ul>
 </li>
-<li>最高频平局（频次均为 2）：<code>(l, o)</code>, <code>(o, w)</code>, <code>(w, e)</code>。</li>
-<li>按字节字典序比较：<code>'w' (119) &gt; 'o' (111) &gt; 'l' (108)</code>，故 <strong><code>(w, e)</code> 胜出</strong>！</li>
-<li>分配 <code>256 -&gt; b&quot;we&quot;</code>，更新片段：
-<ul>
-<li>片段 1：<code>[l, o, w]</code></li>
-<li>片段 2：<code>[' ', l, o, 256, r]</code></li>
-<li>片段 3：<code>[' ', n, e, 256, s, t]</code></li>
-</ul>
-</li>
+<li>平局打破：比较 <code>(b'w', b'e')</code>、<code>(b'o', b'w')</code>、<code>(b'l', b'o')</code>，因首字节 <code>'w' (0x77) &gt; 'o' (0x6F) &gt; 'l' (0x6C)</code>，故 <strong><code>(w, e)</code> 胜出</strong>。</li>
+<li>写入 <code>256 -&gt; b'we'</code>，更新为：<code>[l, o, w]</code>、<code>[' ', l, o, 256, r]</code>、<code>[' ', n, e, 256, s, t]</code>。</li>
 </ul>
 </li>
 <li>
-<p><strong>第 2 步（<code>new_index = 257</code>）</strong>：</p>
+<p><strong>第 2 轮（分配 <code>257</code>）</strong>：</p>
 <ul>
-<li>此时 <code>(o, w)</code> 计数因片段 2 中的 <code>w</code> 被吸收进 <code>256</code> 而降为 1（仅剩片段 1）；而 <code>(l, o)</code> 计数仍为 2（片段 1 与片段 2），唯一最高频！</li>
-<li>分配 <code>257 -&gt; b&quot;lo&quot;</code>，更新片段：
-<ul>
-<li>片段 1：<code>[257, w]</code></li>
-<li>片段 2：<code>[' ', 257, 256, r]</code></li>
-<li>片段 3：<code>[' ', n, e, 256, s, t]</code></li>
-</ul>
-</li>
+<li>片段 2 的 <code>w</code> 已被吸收进 <code>256</code>，导致 <code>(o, w)</code> 频次由 2 降至 1；此时仅有 <strong><code>(l, o)</code></strong> 保持频次 2，直接胜出。</li>
+<li>写入 <code>257 -&gt; b'lo'</code>，更新为：<code>[257, w]</code>、<code>[' ', 257, 256, r]</code>、<code>[' ', n, e, 256, s, t]</code>。</li>
 </ul>
 </li>
 <li>
-<p><strong>第 3 步（<code>new_index = 258</code>）</strong>：</p>
+<p><strong>第 3 轮（分配 <code>258</code>）</strong>：</p>
 <ul>
-<li>当前所有相邻对频次均为 1：<code>[(257, w), (' ', 257), (257, 256), (256, r), (' ', n), (n, e), (e, 256), (256, s), (s, t)]</code>。</li>
-<li>比较字节元组 <code>(vocab[a], vocab[b])</code> 字典序：
-<ul>
-<li><code>(257, w)</code> $\to$ <code>(b&quot;lo&quot;, b&quot;w&quot;)</code></li>
-<li><code>(n, e)</code> $\to$ <code>(b&quot;n&quot;, b&quot;e&quot;)</code> —— 注意第一个元素 <code>b&quot;n&quot;</code> (<code>0x6E</code>) 大于 <code>b&quot;lo&quot;</code> (<code>0x6C...</code>)、<code>b&quot;we&quot;</code> (<code>0x77</code>！等一下，检查 <code>256</code>!)</li>
-<li>检查第一个元素最大者：<code>b&quot;we&quot;</code> 首字节为 <code>'w'</code> (<code>0x77 = 119</code>)，大于 <code>'n'</code> (<code>0x6E = 110</code>)！拥有 <code>b&quot;we&quot;</code> 作为左元素的对有两个：<code>(256, r) -&gt; (b&quot;we&quot;, b&quot;r&quot;)</code> 与 <code>(256, s) -&gt; (b&quot;we&quot;, b&quot;s&quot;)</code>。</li>
-<li>比较第二个元素：<code>b&quot;s&quot; &gt; b&quot;r&quot;</code>，故 <strong><code>(256, s)</code> 胜出</strong>！</li>
+<li>当前所有 9 个相邻对频次均为 1：<code>(257, w)</code>、<code>(' ', 257)</code>、<code>(257, 256)</code>、<code>(256, r)</code>、<code>(' ', n)</code>、<code>(n, e)</code>、<code>(e, 256)</code>、<code>(256, s)</code>、<code>(s, t)</code>。</li>
+<li>比较左元素 <code>vocab[a]</code> 的字典序：<code>b'we'</code>（首字节 <code>0x77</code>）大于其余全部左元素（<code>b's'</code> <code>0x73</code>、<code>b'n'</code> <code>0x6E</code>、<code>b'lo'</code> <code>0x6C</code>、<code>b'e'</code> <code>0x65</code>、<code>b' '</code> <code>0x20</code>）。</li>
+<li>左元素为 <code>256</code>（<code>b'we'</code>）的对有两个：<code>(256, r) -&gt; (b'we', b'r')</code> 与 <code>(256, s) -&gt; (b'we', b's')</code>。比较右元素：<code>b's' (0x73) &gt; b'r' (0x72)</code>，故 <strong><code>(256, s)</code> 胜出</strong>。</li>
+<li>写入 <code>258 -&gt; b'wes'</code>，片段 3 更新为 <code>[' ', n, e, 258, t]</code>。</li>
 </ul>
 </li>
-<li>分配 <code>258 -&gt; b&quot;wes&quot;</code>，更新片段 3 为 <code>[' ', n, e, 258, t]</code>。</li>
-<li><strong>关键启发</strong>：一步合并 <code>(w, e)</code> 直接改变了 <code>(o, w)</code> 的相邻统计，这正是高效实现中必须使用<strong>增量更新 + 倒排索引</strong>实时扣减旧 pair 计数、增加新 pair 计数的根本原因！</li>
-</ul>
-</li>
+</ol>
+<p><strong>核心洞察</strong>：第 1 轮合并 <code>(w, e)</code> 立即改变了相邻未合并对 <code>(o, w)</code> 的全局计数，这正是高性能 BPE 训练必须采用“倒排索引 + 受影响词元局部增量加减”而非静态排序的根本原因。</p>
+</div></details>
+<details class="problem-details"><summary>自测题 4：为什么单靠扩大词表无法无限降低训练总成本？</summary><div class="details-body"><p><strong>题目</strong>：既然提高压缩率 $\rho$ 能把 Attention 核心算力缩减为 $1/\rho^2$，为何前沿模型不把词表 $V$ 直接扩大到 $10^7$？请从算力、显存与统计学习三方面给出定量解释。</p>
+<p><strong>解析</strong>：</p>
+<ol>
+<li><strong>LM Head 算力反噬</strong>：前向 + 反向在输出投影层消耗 $\text{FLOPs}_{\text{lm\_head}} \approx 6 B S V d_{\text{model}}$。当 $V = 10^7$、$d = 4096$ 时，单 Token 仅 LM Head 就需 $6 \times 10^7 \times 4096 \approx 2.46 \times 10^{11}$ FLOPs，远超一个 70B 模型其余全部 Transformer 层之和（$6 N \approx 4.2 \times 10^{11}$ FLOPs/token），彻底得不偿失。</li>
+<li><strong>显存爆炸</strong>：Untied 架构下仅词表与 LM Head 参数就达 $2 \times 10^7 \times 4096 = 81.9\text{B}$ 参数，混合精度 AdamW 静态显存超过 $1.3\text{ TB}$；且单步交叉熵的 Logits 张量 $(B, S, V)$ 在 $B \cdot S = 4096$、FP32 下就占用 $4096 \times 10^7 \times 4\text{ B} = 163.8\text{ GB}$ 激活显存。</li>
+<li><strong>收益递减与长尾稀疏</strong>：自然语言词频服从 Zipf 定律，词表从 50K 扩至 200K 时压缩率收益已经开始边际递减；扩至 $10^7$ 后绝大多数新增 Token 沦为极低频孤立项，既压缩不了多少序列长度，又导致嵌入向量严重欠训练（甚至退化为大量 Glitch Tokens）。</li>
 </ol>
 </div></details>
 </article>
@@ -438,7 +818,7 @@
         <a class="pager-card next" href="../lec02-pytorch-accounting/"><span class="pager-dir">下一章 (L02) →</span><span class="pager-title">L02 PyTorch 与资源核算</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一全课程系统栈地图与效率主线">一、全课程系统栈地图与效率主线</a></li><li class="toc-h2"><a href="#二信息论与编码基础utf-8-字节表示解剖">二、信息论与编码基础：UTF-8 字节表示解剖</a></li><li class="toc-h2"><a href="#三序列长度算力膨胀与词表显存权衡">三、序列长度、算力膨胀与词表显存权衡</a></li><li class="toc-h3"><a href="#词表大小-v-的双向工程博弈">词表大小 $V$ 的双向工程博弈</a></li><li class="toc-h2"><a href="#四bpe-算法核心与交互式逐轮合并实验室">四、BPE 算法核心与交互式逐轮合并实验室</a></li><li class="toc-h3"><a href="#正则预分词pre-tokenization的数学必要性">正则预分词（Pre-tokenization）的数学必要性</a></li><li class="toc-h2"><a href="#五生产级分词器的四大边界陷阱edge-cases">五、生产级分词器的四大边界陷阱（Edge Cases）</a></li><li class="toc-h2"><a href="#六assignment-1-高性能-bpe-算法设计剖析">六、Assignment 1 高性能 BPE 算法设计剖析</a></li><li class="toc-h2"><a href="#七深度推导与自测思考题">七、深度推导与自测思考题</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-为什么从零造轮子抽象泄漏工业化鸿沟与尺度迁移">1. 为什么从零造轮子：抽象泄漏、工业化鸿沟与尺度迁移</a></li><li class="toc-h3"><a href="#11-抽象层次上移与理解即构建">1.1 抽象层次上移与“理解即构建”</a></li><li class="toc-h3"><a href="#12-工业化门槛与小模型的两大尺度失真">1.2 工业化门槛与小模型的两大“尺度失真”</a></li><li class="toc-h3"><a href="#13-什么知识能从课堂迁移到前沿模型">1.3 什么知识能从课堂迁移到前沿模型？</a></li><li class="toc-h2"><a href="#2-语言模型演进谱系与-2026-生态格局">2. 语言模型演进谱系与 2026 生态格局</a></li><li class="toc-h3"><a href="#21-技术演进五阶段">2.1 技术演进五阶段</a></li><li class="toc-h3"><a href="#22-开源模型的三层梯队与交互范式迁徙">2.2 开源模型的三层梯队与交互范式迁徙</a></li><li class="toc-h2"><a href="#3-全课程五大模块与资源效率主线">3. 全课程五大模块与资源效率主线</a></li><li class="toc-h2"><a href="#4-文本分词基础形式化接口utf-8-编码与效率账本">4. 文本分词基础：形式化接口、UTF-8 编码与效率账本</a></li><li class="toc-h3"><a href="#41-现代分词器的经验特征与压缩率定义">4.1 现代分词器的经验特征与压缩率定义</a></li><li class="toc-h3"><a href="#42-压缩率与词表大小的硬件算力-显存双向权衡">4.2 压缩率与词表大小的硬件算力-显存双向权衡</a></li><li class="toc-h3"><a href="#43-utf-8-底层二进制布局解剖">4.3 UTF-8 底层二进制布局解剖</a></li><li class="toc-h2"><a href="#5-三种朴素分词方案为何全部失败">5. 三种朴素分词方案为何全部失败？</a></li><li class="toc-h3"><a href="#51-字符级分词器charactertokenizer">5.1 字符级分词器（CharacterTokenizer）</a></li><li class="toc-h3"><a href="#52-字节级分词器bytetokenizer">5.2 字节级分词器（ByteTokenizer）</a></li><li class="toc-h3"><a href="#53-词级分词器wordtokenizer">5.3 词级分词器（WordTokenizer）</a></li><li class="toc-h3"><a href="#54-四类分词范式横向对比">5.4 四类分词范式横向对比</a></li><li class="toc-h2"><a href="#6-byte-pair-encodingbpe从最小实现到交互实验室">6. Byte-Pair Encoding（BPE）：从最小实现到交互实验室</a></li><li class="toc-h3"><a href="#61-讲义完整参考实现lecture01py">6.1 讲义完整参考实现（lecture_01.py）</a></li><li class="toc-h3"><a href="#62-交互实验室bpe-逐轮合并与平局打破">6.2 交互实验室：BPE 逐轮合并与平局打破</a></li><li class="toc-h2"><a href="#7-从教学原型到生产级-assignment-1-分词器">7. 从教学原型到生产级 / Assignment 1 分词器</a></li><li class="toc-h3"><a href="#71-正则预分词pre-tokenization">7.1 正则预分词（Pre-tokenization）</a></li><li class="toc-h3"><a href="#72-特殊词元隔离special-tokens与确定性平局打破">7.2 特殊词元隔离（Special Tokens）与确定性平局打破</a></li><li class="toc-h3"><a href="#73-训练加速om-cdot-n-to-on-m-log-u">7.3 训练加速：$O(M \cdot N) \to O(N + M \log U)$</a></li><li class="toc-h3"><a href="#74-编码加速告别-om-cdot-n-全表扫描">7.4 编码加速：告别 $O(M \cdot N)$ 全表扫描</a></li><li class="toc-h2"><a href="#8-生产级分词器的四大边界陷阱与无分词未来">8. 生产级分词器的四大边界陷阱与无分词未来</a></li><li class="toc-h3"><a href="#81-线上推理与训练中的四类经典故障">8.1 线上推理与训练中的四类经典故障</a></li><li class="toc-h3"><a href="#82-终局展望无分词tokenizer-free架构的两条铁律">8.2 终局展望：无分词（Tokenizer-Free）架构的两条铁律</a></li><li class="toc-h2"><a href="#9-深度推导与工程自测题">9. 深度推导与工程自测题</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

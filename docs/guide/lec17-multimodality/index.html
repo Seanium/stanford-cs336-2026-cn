@@ -75,95 +75,211 @@
           <a href="../../lec17-multimodality/">切换至完整讲义版 →</a>
         </div>
       </header>
-      <article class="prose"><p>前十六讲已经把纯文本大语言模型的全栈工程拼图拼接完整：BPE 分词（L01）、张量与算力显存账本（L02）、RoPE/QK-Norm（L03）、MoE 与 GQA（L04）、FlashAttention 与分布式集合通信（L06–L08）、LLM 推理 KV Cache（L10）以及 SFT/RLVR 后训练（L15–L16）。<strong>第十七讲（Lecture 17）将这套系统栈推向物理世界的终极形态——多模态与全模态（Omni）基础模型</strong>。</p>
-<p>核心系统矛盾在于：<strong>Transformer 的计算内核原生面向一维序列上的紧凑符号 Token，而图像、视频与音频是高维、高空间冗余、变长且连续的物理信号</strong>。本精学指南从底层数学推导、分布式显存账本与训练稳定性机制三个维度，完整拆解三大系统瓶颈：</p>
+      <article class="prose"><p>本讲（<em>Multimodal Models</em>，Percy Liang，对应 <code>lecture_17.py</code>）将 CS336 前十六讲搭建的纯文本大语言模型全栈——BPE 分词（<a href="../lec01-overview-tokenization/">L01</a>）、算力与显存账本（<a href="../lec02-pytorch-accounting/">L02</a>）、RoPE/QK-Norm（<a href="../lec03-architectures/">L03</a>）、GQA/MoE（<a href="../lec04-attention-moe/">L04</a>）、分布式通信并行（<a href="../lec07-parallelism-collectives/">L07</a>–<a href="../lec08-parallelism-3d/">L08</a>）、推理 KV Cache（<a href="../lec10-inference/">L10</a>）及后训练对齐（<a href="../lec15-post-training-sft-rlhf/">L15</a>–<a href="../lec16-rlvr-grpo/">L16</a>）——正式推向物理世界的终极接口：<strong>多模态与全模态（Omni）基础模型</strong>。</p>
+<p>此前所有课程聚焦于 $\text{text} \Rightarrow \text{text}$ 的单模态自回归映射，而真实世界的数据天然由图像、视频、音频与文本交织构成。全模态模型的终极目标是支持<strong>任意模态组合输入（理解，Understanding）</strong>与<strong>任意模态组合输出（生成，Generation）</strong>。立足当前硬件与算法基座，Transformer 在大规模扩展上具备压倒性优势，而 Transformer 只处理一维序列上的 <strong>Token</strong>（离散符号或连续语义向量）。因此，多模态系统的核心命题归结为：<strong>如何把高维、连续、空间冗余且变长的非文本物理信号高效转化为 Token（输入理解），以及如何把 Token 逆映射回高保真非文本信号（输出生成）</strong>。</p>
+<figure class="book-figure"><img src="../../assets/images/multimodality.png" alt="多模态世界全景图：视觉、文本、音频与跨模态交互场景" loading="lazy" /><figcaption>多模态世界全景图：视觉、文本、音频与跨模态交互场景</figcaption></figure>
+<div class="intuition-box">
+<div class="box-label">本讲系统坐标与四大工程矛盾（lecture_17.py）</div>
+<p>相比 <a href="../lec01-overview-tokenization/">L01 字节级 BPE 文本分词</a>，非文本模态的 Token 化没有天然的离散词表边界，直接触发四类底层系统瓶颈：</p>
 <ol>
-<li><strong>双塔对比学习的通信与显存墙</strong>：CLIP 全局 Softmax 为何被 <code>AllGather</code> 与 $O(B^2)$ 矩阵锁死，而 SigLIP 的逐对 Sigmoid 损失如何通过分块环形交换突破内存墙；</li>
-<li><strong>视觉 Token 爆炸与位置编码频谱失衡</strong>：从固定裁剪 ViT、LLaVA AnyRes 到 Qwen2-VL/Qwen3-VL 的 $2\times 2$ 空间合并、交错式 M-RoPE 与 KV Cache 精确核算；</li>
-<li><strong>晚期融合 Adapter vs 早期融合原生 Omni</strong>：VQ-VAE 有损离散化的信息论代价，以及 Chameleon 联合预训练中跨模态熵不对称引发的 Logit 漂移与 QK-Norm / z-loss 数学救赎。</li>
+<li><strong>大规模图文对比的通信与显存墙</strong>：CLIP 全局 Softmax 损失将 $B \times B$ 相似度矩阵在分母上强耦合，引发全局 <code>AllGather</code> 与 $O(B^2/P)$ 显存墙；<strong>SigLIP</strong> 改写为逐对二分类 Sigmoid 损失并配合分块环形交换，将单卡峰值显存压降 $P$ 倍；</li>
+<li><strong>高分辨率视觉 Token 爆炸与 KV Cache 墙</strong>：固定尺寸裁剪（<code>336×336</code>）会彻底摧毁 OCR 与小目标细节，而朴素动态分辨率又会引爆 LLM 端的 $O(S_{\text{vis}}^2)$ Prefill 注意力算力与线性 KV Cache 显存；<strong>LLaVA-OneVision AnyRes</strong> 与 <strong>Qwen2-VL/Qwen3-VL 原生动态分辨率 + $2\times 2$ 空间合并</strong>给出了系统级折中；</li>
+<li><strong>三维时空位置编码频谱失衡与长视频梯度垄断</strong>：将 $(T, H, W)$ 压入 1D 注意力核时，分块式 <strong>M-RoPE</strong> 会剥夺空间轴或时间轴的长程低频通道；<strong>Qwen3-VL</strong> 通过<strong>交错式 M-RoPE</strong>、<strong>DeepStack 多层注入</strong>与<strong>平方根归一化逐 Token 损失</strong>解决跨尺度失衡；</li>
+<li><strong>理解与生成的表征剪刀差及训练稳定性危机</strong>：<strong>Chameleon</strong> 使用 <strong>VQ-VAE</strong> 将图像离散化以实现统一自回归生成，却付出 $472.6\times$ 有损比特压缩代价，并因文本低熵与图像高熵的统计冲突触发激活范数增长与 Logit 漂移，必须依赖 <strong>QK-Norm + z-loss</strong> 稳态套件。</li>
 </ol>
-<hr>
-<h2 id="系统全景两条多模态演进路线的硬件与数据流对比">系统全景：两条多模态演进路线的硬件与数据流对比</h2>
-<p>工业界与学术界围绕“如何将视觉接入 Transformer”演化出两大核心范式：<strong>晚期融合适配器（Late-Fusion Adapter MLLM）</strong>与<strong>早期融合原生全模态（Early-Fusion Native Omni）</strong>。二者在视觉表征形态、计算瓶颈与输出能力上存在根本差异：</p>
-<pre><code class="hljs language-text">╔════════════════════════════════════════════════════════════════════════════════════════╗
-║ 范式 A：晚期融合适配器架构 (LLaVA-OneVision / Qwen2-VL / Qwen3-VL) —— 理解导向 SOTA       ║
-╠════════════════════════════════════════════════════════════════════════════════════════╣
-║                                                                                        ║
-║  [原始变分图像/视频帧] ──(原生动态切片 / Patchify 14x14)──&gt; [SigLIP / DFN-ViT 连续编码器]    ║
-║                                                                 │                      ║
-║                                                    连续网格特征 [N_p, d_vit]            ║
-║                                                                 ▼                      ║
-║                                              [2x2 Patch Merger / 2层 MLP / DeepStack]  ║
-║                                                    (Token 数压缩 4x, 维度对齐 d_model)    ║
-║                                                                 │                      ║
-║  [文本 Token ID] ──&gt; [Embedding 表] ──────────────────────┐      ▼                      ║
-║                                                          [拼接 / 交错序列 + 3D M-RoPE]   ║
-║                                                                 │                      ║
-║                                                                 ▼                      ║
-║                                                    [LLM Decoder (Qwen3 Dense/MoE)]     ║
-║                                                                 │                      ║
-║                                                                 ▼                      ║
-║                                                    仅在文本位置计算 CE Loss / 自回归输出  ║
-║  [优势] 保留连续视觉细节，OCR/推理精度极高     [局限] 无法原生输出图像（需外挂扩散生成头）     ║
-╚════════════════════════════════════════════════════════════════════════════════════════╝
-
-╔════════════════════════════════════════════════════════════════════════════════════════╗
-║ 范式 B：早期融合原生全模态架构 (Chameleon / 离散自回归 vs Transfusion 混合扩散)           ║
-╠════════════════════════════════════════════════════════════════════════════════════════╣
-║                                                                                        ║
-║  [图像 512x512] ──&gt; [VQ-VAE 编码器 + 码本 E ∈ R^(K×D)] ──&gt; 1024 个离散视觉 Token ID       ║
-║  [文本字符]     ──&gt; [联合 BPE 分词器 (V = 65,536)]       ──&gt; 离散文本 Token ID           ║
-║                                                                 │                      ║
-║                                                                 ▼                      ║
-║                                            [统一词表 Embedding + 共享 Transformer 主干]   ║
-║                                               (必须开启 QK-Norm + z-loss 抑制 Logit 漂移) ║
-║                                                                 │                      ║
-║                                                                 ▼                      ║
-║                                          [统一 LM Head Softmax] ──&gt; 文本 ID / 图像 ID    ║
-║                                                                          │             ║
-║                                                                          ▼             ║
-║                                                              [VQ-VAE 解码器还原像素图像]  ║
-║  [优势] 真正统一的交错理解与生成           [演进] Transfusion：文本用 CE，图像用连续扩散 Head ║
-╚════════════════════════════════════════════════════════════════════════════════════════╝
-</code></pre>
-<div class="callout"><p><strong>系统直觉：连续编码器与离散编码器的“理解-生成”剪刀差</strong></p>
-<p>视觉<strong>理解（Comprehension）</strong>需要提取高维连续语义与细微边缘纹理（如密集文档里的 8px 小字），连续 ViT 特征几乎无损保留了局部几何与语义信息；而视觉<strong>生成（Generation）</strong>要求将信号投影到可采样概率空间，传统 VQ-VAE 把 $512\times 512$ RGB 像素强行压成 1024 个 $K=8192$ 离散码字，不可避免引入量化失真。因此前沿演进正走向 <strong>Transfusion 类混合范式</strong>：以同一 Transformer 为骨干，文本走自回归交叉熵，图像走连续潜在空间的扩散（Diffusion / Flow Matching）目标。</p>
 </div>
+<p>围绕“如何把视觉信号接入 Transformer 主干”，工业界演化出两大核心范式——<strong>晚期融合适配器（Late-Fusion Adapter MLLM）</strong>与<strong>早期融合原生全模态（Early-Fusion Native Omni）</strong>，其完整张量数据流对比如下：</p>
+<pre><code class="hljs language-text">╔══════════════════════════════════════════════════════════════════════════════════════════╗
+║ 范式 A：晚期融合适配器架构 (LLaVA / LLaVA-OneVision / Qwen2-VL / Qwen3-VL) —— 理解 SOTA    ║
+╠══════════════════════════════════════════════════════════════════════════════════════════╣
+║                                                                                          ║
+║  [任意分辨率图像/视频帧] ──(AnyRes 切片 或 原生动态 Patchify 14×14)──&gt; [CLIP / SigLIP ViT]  ║
+║                                                                          │               ║
+║                                                             连续网格特征 [N_p, d_vit]     ║
+║                                                                          ▼               ║
+║                                                    [线性投影 / 2层 MLP / 2×2 Merger / DeepStack] ║
+║                                                           (序列压缩 4×, 维度映射至 d_model) ║
+║                                                                          │               ║
+║  [文本 Token ID] ──&gt; [Embedding 表] ───────────────────────────────┐      ▼               ║
+║                                                                   [交错拼接 + 3D M-RoPE]  ║
+║                                                                          │               ║
+║                                                                          ▼               ║
+║                                                          [LLM Decoder (Qwen2 / Qwen3)]   ║
+║                                                                          │               ║
+║                                                                          ▼               ║
+║                                                          仅在文本位置计算 CE Loss / 生成  ║
+║  [优势] 保留连续高频视觉特征，OCR 与推理精度极高     [局限] 无法原生出图（需外接扩散生成头）  ║
+╚══════════════════════════════════════════════════════════════════════════════════════════╝
+
+╔══════════════════════════════════════════════════════════════════════════════════════════╗
+║ 范式 B：早期融合原生全模态架构 (Chameleon 离散自回归 vs Transfusion 连续扩散混合)          ║
+╠══════════════════════════════════════════════════════════════════════════════════════════╣
+║                                                                                          ║
+║  [图像 512×512] ──&gt; [VQ-VAE 编码器 + 码本 E ∈ R^(8192×D)] ──&gt; 1024 个离散视觉 Token ID    ║
+║  [文本字节流]   ──&gt; [联合 BPE 分词器 (V = 65,536)]        ──&gt; 离散文本 Token ID           ║
+║                                                                          │               ║
+║                                                                          ▼               ║
+║                                               [统一词表 Embedding + 共享 Transformer 主干] ║
+║                                                (必须开启 QK-Norm + z-loss 抑制 Logit 漂移) ║
+║                                                                          │               ║
+║                                                                          ▼               ║
+║                                               [统一 LM Head Softmax] ──&gt; 文本 ID / 图像 ID ║
+║                                                                                  │       ║
+║                                                                                  ▼       ║
+║                                                                       [VQ-VAE 解码器还原像素] ║
+║  [优势] 统一交错理解与生成      [代价] 离散化损失高频细节      [演进] 文本 CE + 图像连续扩散 Head ║
+╚══════════════════════════════════════════════════════════════════════════════════════════╝
+</code></pre>
 <hr>
-<h2 id="一对比学习缩放动力学clip-infonce-vs-siglip-sigmoid">一、对比学习缩放动力学：CLIP InfoNCE vs SigLIP Sigmoid</h2>
-<p>在视觉编码器预训练阶段，核心工程挑战是：<strong>如何在千万乃至十亿级 <code>(image, text)</code> 数据上把 Batch Size $B$ 推到 $32{,}768 \sim 1{,}048{,}576$，同时避免显存与通信爆炸？</strong></p>
-<h3 id="11-clip-的全局-softmax-耦合瓶颈">1.1 CLIP 的全局 Softmax 耦合瓶颈</h3>
-<p>设第 $i$ 个样本的 L2 归一化图像与文本表征分别为 $\mathbf{u}_i, \mathbf{v}_i \in \mathbb{R}^{d_e}$（$\|\mathbf{u}_i\|_2 = \|\mathbf{v}_i\|_2 = 1$），可学习温度缩放因子 $\tau^{-1} = e^t$，全局相似度矩阵 $S \in \mathbb{R}^{B \times B}$ 定义为：</p>
-<p>\[
-S_{ij} = e^t \cdot (\mathbf{u}_i^\top \mathbf{v}_j)
-\]</p>
-<p>CLIP 的对称 InfoNCE 损失函数为图像到文本与文本到图像交叉熵的均值：</p>
-<p>\[
-\mathcal{L}_{\text{CLIP}} = -\frac{1}{2B} \sum_{i=1}^{B} \left[ \log \frac{\exp(S_{ii})}{\sum_{j=1}^{B} \exp(S_{ij})} + \log \frac{\exp(S_{ii})}{\sum_{j=1}^{B} \exp(S_{ji})} \right]
-\]</p>
-<p>注意分母中的全局配分函数 $Z_i^{(I)} = \sum_{j=1}^{B} \exp(S_{ij})$ 与 $Z_i^{(T)} = \sum_{j=1}^{B} \exp(S_{ji})$。在 $P$ 张 GPU/TPU 上做数据并行（每卡仅持有 $b = B/P$ 个本地样本）时，这个分母带来三大系统开销：</p>
-<ol>
-<li><strong>强制全局 <code>AllGather</code> 同步通信</strong>：每张卡必须先通过 <code>AllGather</code> 收集全部 $P$ 张卡上的图像和文本特征（通信量 $O(B \cdot d_e)$），才能算完分母 $Z_i$；</li>
-<li><strong>$O(B^2)$ 级别的 Logit 显存与反向传播图</strong>：即便对行切分（每卡计算 $b \times B$ 矩形块），当 $B = 131{,}072$、$P = 64$ 时，单卡每步仍需保存 $[2048, 131072]$ 的前向激活与 Softmax 梯度图，FP32 下单矩阵即占 $1.07\text{ GB}$ 且随 $B^2$ 平方恶化；</li>
-<li><strong>梯度全局耦合</strong>：反向传播需要跨所有负样本汇总梯度 $\frac{\partial \mathcal{L}_{\text{CLIP}}}{\partial S_{ij}} = \frac{1}{2B} \left( p_{ij}^{(I\to T)} + p_{ji}^{(T\to I)} - 2\delta_{ij} \right)$，要求两次跨卡同步屏障。</li>
-</ol>
-<h3 id="12-siglip-的逐对解耦与环形分块并行chunked-ring-exchange">1.2 SigLIP 的逐对解耦与环形分块并行（Chunked Ring Exchange）</h3>
-<p>SigLIP 将 $B$ 选 1 的全局多分类任务彻底重写为 $B^2$ 个独立的<strong>逐对二分类任务</strong>。引入可学习温度 $e^{t'}$ 与偏置 $b_{\text{bias}} \in \mathbb{R}$（注意负样本远多于正样本，偏置项初始化为负值如 $-10$ 以防止初始步梯度震荡）：</p>
-<p>\[
-y_{ij} = \begin{cases} +1, & i = j \text{ (正样本对)} \\ -1, & i \neq j \text{ (负样本对)} \end{cases}
-\]</p>
-<p>\[
-\mathcal{L}_{\text{SigLIP}} = -\frac{1}{B} \sum_{i=1}^{B} \sum_{j=1}^{B} \log \sigma\!\left( y_{ij} \left( e^{t'} \mathbf{u}_i^\top \mathbf{v}_j + b_{\text{bias}} \right) \right)
-\]</p>
-<p>其中 $\sigma(x) = \frac{1}{1 + e^{-x}}$，$\log \sigma(x) = -\text{softplus}(-x)$。</p>
-<p><strong>为什么这一改写是分布式系统级的胜利？</strong>
-因为损失函数完全由纯累加项构成——<strong>没有分母 $\sum_j \exp(\cdot)$ 耦合！</strong> 在 $P$ 台设备（每台设备仅驻留局部块大小 $m = B / P$ 的嵌入 $(\mathbf{U}_r, \mathbf{V}_r) \in \mathbb{R}^{m \times d_e}$）上，SigLIP 可以执行如下图所示的<strong>分块环形交换（Ring Exchange）</strong>：</p>
-<figure class="book-figure"><img src="../../assets/images/siglip-parallelism.png" alt="SigLIP 分块环形并行示意图：各设备仅保留 m×m 局部相似度块，通过 P-1 次环形替换文本块完成全部负样本梯度累积" loading="lazy" /><figcaption>SigLIP 分块环形并行示意图：各设备仅保留 m×m 局部相似度块，通过 P-1 次环形替换文本块完成全部负样本梯度累积</figcaption></figure>
+<h2 id="1-视觉对比编码器clip-全局-softmax-与-siglip-环形解耦">1. 视觉对比编码器：CLIP 全局 Softmax 与 SigLIP 环形解耦</h2>
+<p>在将图像接入大语言模型之前，首要工程问题是：<strong>如何利用互联网上十亿级弱监督 <code>(image, caption)</code> 配对数据，而非昂贵的人工类别标注（如 ImageNet 1000 类），预训练出开放世界的高质量视觉编码器？</strong></p>
+<h3 id="11-clip双塔对比学习架构规格与计算效率消融">1.1 CLIP：双塔对比学习、架构规格与计算效率消融</h3>
+<p><strong>CLIP</strong>（Contrastive Language-Image Pretraining，<a href="https://arxiv.org/abs/2103.00020">arXiv:2103.00020</a>）证明了自然语言监督本身就是极强的视觉表征学习信号。</p>
+<figure class="book-figure"><img src="../../assets/images/clip.png" alt="CLIP 对比预训练与零样本分类流程：联合训练图像与文本双编码器，并在推理时通过文本提示完成零样本分类" loading="lazy" /><figcaption>CLIP 对比预训练与零样本分类流程：联合训练图像与文本双编码器，并在推理时通过文本提示完成零样本分类</figcaption></figure>
 <ul>
-<li><strong>Step $0$（本地块）</strong>：设备 $r$ 计算本地块 $\mathbf{U}_r \mathbf{V}_r^\top \in \mathbb{R}^{m \times m}$（对角线为 <code>+1</code>，其余为 <code>-1</code>），立即算完局部分块损失与梯度并<strong>释放该 $m \times m$ 临时矩阵显存</strong>；</li>
-<li><strong>Step $k = 1 \dots P-1$（异步环形移位）</strong>：设备 $r$ 通过点对点通信（<code>send_recv</code> / <code>permute</code>）将手头的文本块 $\mathbf{V}_{(r-k)\bmod P}$ 传给下一跳设备，同时接收上一跳传入的文本块，计算纯负样本块 $\mathbf{U}_r \mathbf{V}_{\text{recv}}^\top \in \mathbb{R}^{m \times m}$（全 <code>-1</code> 标签），累加梯度后立刻释放临时块；</li>
-<li><strong>最终汇总</strong>：局部损失标量求和（Cross-Device $\Sigma$），且各设备上的参数梯度完全无需额外重算大矩阵。</li>
+<li><strong>核心训练方法</strong>：每次采样一个包含 $n$ 对 <code>(image, text)</code> 的超大 Mini-Batch（例如 $n = 32{,}768$），分别经图像编码器与文本编码器编码并投影到统一 L2 归一化空间；对每张图像要求其与配对文本的余弦相似度高于其余 $n-1$ 条文本，同时对每条文本对称地要求其与配对图像的相似度高于其余 $n-1$ 张图像。</li>
+<li><strong>数据集构建（WIT-400M 与开源复现）</strong>：OpenAI 构造了 <strong>50 万条查询词（Queries）</strong>，每条查询词收集约 <strong>2 万对</strong> <code>(image, text)</code>，清洗出 <strong>4 亿（400M）</strong> 图文对（该数据集未开源）。后续开源社区在 <a href="https://arxiv.org/abs/2212.07143">OpenCLIP</a> 中基于 <strong>LAION-5B</strong> 成功复现了 CLIP（注：LAION-5B 本身也借助早期 CLIP 相似度进行了数据清洗过滤）。</li>
+<li><strong>图像预处理流水线</strong>（见官方实现 <a href="https://github.com/openai/CLIP/blob/main/clip/clip.py#L79"><code>clip/clip.py#L79</code></a>）：互联网原始图像具有任意宽高比 $W \times H$；CLIP 先用<strong>双三次插值</strong>（Bicubic Interpolation）将短边缩放到 <strong>336 像素</strong>，再执行<strong>中心裁剪</strong>（Center Crop）截去两侧边缘，强制得到 $336 \times 336$ 正方形输入。</li>
+<li><strong>双塔架构配置</strong>：
+<ul>
+<li><strong>视觉编码器</strong>：实验对比了改进版 ResNet-50 与 <a href="https://arxiv.org/pdf/2010.11929">Vision Transformer (ViT)</a>。ViT 将图像切分为固定大小 Patch 线性投影后叠加位置编码输入标准 Transformer Encoder，并在输出端采用<strong>注意力池化（Attention Pooling）</strong>——以全局特征均值作为 Query 执行单层 QKV 注意力汇聚。最优模型为 <strong><code>ViT-L/14@336px</code></strong>（Large 规模、$14\times 14$ Patch、3 个 RGB 通道、$336\times 336$ 输入分辨率，对应 $(336/14)^2 = 576$ 个空间 Patch Token）。</li>
+<li><strong>文本编码器</strong>：采用 <strong>GPT-2 架构 Transformer</strong>（63M 参数、12 层），输入序列格式为 <code>[BOS] ... [EOS]</code>，取最高层 <code>[EOS]</code> 位置的激活向量作为整段文本表征。</li>
 </ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/vit.png" alt="Vision Transformer (ViT) 架构图：图像切块线性投影、位置编码叠加与标准 Transformer 编码器" loading="lazy" /><figcaption>Vision Transformer (ViT) 架构图：图像切块线性投影、位置编码叠加与标准 Transformer 编码器</figcaption></figure>
+<p>以下是讲义幻灯片给出的 CLIP 核心训练伪代码（保留原始张量维度标注与对称损失结构）：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># image_encoder - ResNet or Vision Transformer</span>
+<span class="hljs-comment"># text_encoder  - CBOW or Text Transformer</span>
+<span class="hljs-comment"># I[n, h, w, c] - minibatch of aligned images</span>
+<span class="hljs-comment"># T[n, l]       - minibatch of aligned texts</span>
+<span class="hljs-comment"># W_i[d_i, d_e] - learned proj of image to embed</span>
+<span class="hljs-comment"># W_t[d_t, d_e] - learned proj of text to embed</span>
+<span class="hljs-comment"># t             - learned temperature parameter</span>
+
+<span class="hljs-comment"># extract feature representations of each modality</span>
+I_f = image_encoder(I)  <span class="hljs-comment"># [n, d_i]</span>
+T_f = text_encoder(T)   <span class="hljs-comment"># [n, d_t]</span>
+
+<span class="hljs-comment"># joint multimodal embedding [n, d_e]</span>
+I_e = l2_normalize(np.dot(I_f, W_i), axis=<span class="hljs-number">1</span>)
+T_e = l2_normalize(np.dot(T_f, W_t), axis=<span class="hljs-number">1</span>)
+
+<span class="hljs-comment"># scaled pairwise cosine similarities [n, n]</span>
+logits = np.dot(I_e, T_e.T) * np.exp(t)
+
+<span class="hljs-comment"># symmetric loss function</span>
+labels = np.arange(n)
+loss_i = cross_entropy_loss(logits, labels, axis=<span class="hljs-number">0</span>)
+loss_t = cross_entropy_loss(logits, labels, axis=<span class="hljs-number">1</span>)
+loss   = (loss_i + loss_t) / <span class="hljs-number">2</span>
+</code></pre>
+<figure class="book-figure"><img src="../../assets/images/clip-code.png" alt="CLIP 核心训练逻辑伪代码：特征提取、L2 归一化投影、缩放余弦相似度矩阵与对称交叉熵损失" loading="lazy" /><figcaption>CLIP 核心训练逻辑伪代码：特征提取、L2 归一化投影、缩放余弦相似度矩阵与对称交叉熵损失</figcaption></figure>
+<ul>
+<li><strong>核心实验结论与计算效率消融</strong>：
+<ul>
+<li><strong>零样本突破</strong>：在 ImageNet 分类基准上，<strong>零样本 CLIP 的准确率直接超越了在 120 万张 ImageNet 标注图像上全监督训练的 ResNet-50</strong>。</li>
+<li><strong>为什么对比排序远比直接预测文本高效</strong>：若直接看图自回归预测文本描述（Transformer LM），模型必须耗费大量算力去拟合标题中与视觉无关的措辞细节与语法噪声；若改用词袋预测（Bag of Words Prediction），效率提升 $3\times$；而改用 CLIP 对比排序（Bag of Words Contrastive），计算效率在词袋预测基础上再提升 $4\times$，相比直接自回归文本预测累计快约 <strong>12 倍</strong>。</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/clip-efficiency.png" alt="CLIP 计算效率消融实验：对比目标在零样本 ImageNet 准确率上显著快于词袋预测与直接自回归文本预测" loading="lazy" /><figcaption>CLIP 计算效率消融实验：对比目标在零样本 ImageNet 准确率上显著快于词袋预测与直接自回归文本预测</figcaption></figure>
+<div class="formula-card">
+<div class="box-label">展开推导 · CLIP 对称 InfoNCE 梯度与分布式全局耦合瓶颈</div>
+<p>设第 $i$ 个样本的 L2 归一化图像嵌入与文本嵌入分别为 $\mathbf{u}_i, \mathbf{v}_i \in \mathbb{R}^{d_e}$（$\|\mathbf{u}_i\|_2 = \|\mathbf{v}_i\|_2 = 1$），可学习温度参数为 $\tau^{-1} = e^t$，全局相似度矩阵 $S \in \mathbb{R}^{B \times B}$ 为：</p>
+<p>\[
+S_{ij} = e^t \, \mathbf{u}_i^\top \mathbf{v}_j
+\]</p>
+<p>定义图像到文本的按行 Softmax 概率 $p_{ij}^{(I\to T)}$ 与文本到图像的按列 Softmax 概率 $p_{ij}^{(T\to I)}$：</p>
+<p>\[
+p_{ij}^{(I\to T)} = \frac{\exp(S_{ij})}{Z_i^{(I)}}, \quad Z_i^{(I)} = \sum_{k=1}^{B} \exp(S_{ik}); \qquad
+p_{ij}^{(T\to I)} = \frac{\exp(S_{ij})}{Z_j^{(T)}}, \quad Z_j^{(T)} = \sum_{k=1}^{B} \exp(S_{kj})
+\]</p>
+<p>则对称 InfoNCE 损失函数写作：</p>
+<p>\[
+\mathcal{L}_{\text{CLIP}} = -\frac{1}{2B} \sum_{i=1}^{B} \left[ \left(S_{ii} - \log Z_i^{(I)}\right) + \left(S_{ii} - \log Z_i^{(T)}\right) \right]
+\]</p>
+<p>对相似度矩阵元素 $S_{ij}$ 求偏导，利用 $\frac{\partial \log Z_i^{(I)}}{\partial S_{ij}} = p_{ij}^{(I\to T)}$ 和 $\frac{\partial \log Z_j^{(T)}}{\partial S_{ij}} = p_{ij}^{(T\to I)}$：</p>
+<p>\[
+\frac{\partial \mathcal{L}_{\text{CLIP}}}{\partial S_{ij}} = \frac{1}{2B}\left(p_{ij}^{(I\to T)} + p_{ij}^{(T\to I)} - 2\delta_{ij}\right)
+\]</p>
+<p>进一步由链式法则给出第 $i$ 个图像嵌入 $\mathbf{u}_i$ 的梯度：</p>
+<p>\[
+\frac{\partial \mathcal{L}_{\text{CLIP}}}{\partial \mathbf{u}_i} = \frac{e^t}{2B} \sum_{j=1}^{B} \left(p_{ij}^{(I\to T)} + p_{ij}^{(T\to I)} - 2\delta_{ij}\right) \mathbf{v}_j
+\]</p>
+<p><strong>分布式系统瓶颈诊断</strong>：在 $P$ 张加速卡做数据并行（每卡本地样本数 $m = B/P$）时，配分函数 $Z_i^{(I)}$ 与 $Z_j^{(T)}$ 分别对<strong>整行</strong>与<strong>整列</strong>求和。这强迫系统必须：</p>
+<ol>
+<li>在前向阶段通过全局 <code>AllGather</code> 收集全部 $P$ 张卡的嵌入（每卡通信缓冲区 $O(B \cdot d_e)$）；</li>
+<li>在每张卡上物化至少 $m \times B$ 的全局行切分 Logit 与概率张量（显存 $O(B^2/P)$），无法在算完局部块后立即释放；</li>
+<li>在反向阶段同时依赖按行归一化的 $p_{ij}^{(I\to T)}$ 与跨卡按列归一化的 $p_{ij}^{(T\to I)}$，引入额外全局同步屏障。</li>
+</ol>
+</div>
+<p><strong>CLIP 的三点结构局限</strong>：其学到的表征主要捕获弱监督文本对应的<strong>高层全局语义</strong>；中心裁剪 + 低分辨率 + 全局池化均面向图像分类而设计，对<strong>细粒度空间定位与密集 OCR</strong> 不友好；且工程上强依赖超大 Batch Size 与全批次 Softmax 同步。</p>
+<hr>
+<h3 id="12-siglip逐对-sigmoid-解耦最优初始偏置与环形分块并行">1.2 SigLIP：逐对 Sigmoid 解耦、最优初始偏置与环形分块并行</h3>
+<p><strong>SigLIP</strong>（Sigmoid Loss for Language Image Pre-Training，<a href="https://arxiv.org/abs/2303.15343">arXiv:2303.15343</a>）从损失函数根部拆除了全局 Softmax 分母：</p>
+<ul>
+<li><strong>目标函数范式转换</strong>：CLIP 在批次内做“$B$ 选 1”的<strong>多分类任务</strong>；SigLIP 将其改写为 $B^2$ 个彼此独立的<strong>逐对二分类任务（Pairwise Binary Classification）</strong>——给定任意 <code>(image_i, text_j)</code>，直接判别二者是否匹配（Aligned or not）。</li>
+<li><strong>Algorithm 1 伪代码</strong>（保留讲义原版实现）：</li>
+</ul>
+<pre><code class="hljs language-python"><span class="hljs-comment"># img_emb    : image model embedding [n, dim]</span>
+<span class="hljs-comment"># txt_emb    : text model embedding [n, dim]</span>
+<span class="hljs-comment"># t_prime, b : learnable temperature and bias</span>
+<span class="hljs-comment"># n          : mini-batch size</span>
+
+t = exp(t_prime)
+zimg = l2_normalize(img_emb)
+ztxt = l2_normalize(txt_emb)
+logits = dot(zimg, ztxt.T) * t + b
+labels = <span class="hljs-number">2</span> * eye(n) - ones(n)  <span class="hljs-comment"># -1 with diagonal 1</span>
+l = -<span class="hljs-built_in">sum</span>(log_sigmoid(labels * logits)) / n
+</code></pre>
+<figure class="book-figure"><img src="../../assets/images/siglip-code.png" alt="SigLIP Algorithm 1 伪代码：引入可学习温度与偏置项，采用逐元素 log_sigmoid 计算成对二分类损失" loading="lazy" /><figcaption>SigLIP Algorithm 1 伪代码：引入可学习温度与偏置项，采用逐元素 log_sigmoid 计算成对二分类损失</figcaption></figure>
+<ul>
+<li><strong>WebLI 数据集</strong>（见 <a href="https://arxiv.org/pdf/2209.06794">PaLI</a>）：包含 $O(10^9)$（十亿量级）互联网爬取图文对，使用<strong>自动 OCR 提取图像内部文字</strong>，仅保留质量最高的 <strong>10%</strong> 子集，原生覆盖 <strong>100 种语言</strong>。</li>
+<li><strong>训练效率实测跃迁</strong>：
+<ul>
+<li><strong>CLIP</strong>：在 <strong>256 颗 TPUv3</strong> 上训练 <strong>10 天</strong>；</li>
+<li><strong>SigLIP</strong>：仅在 <strong>32 颗 TPUv4</strong> 上训练 <strong>5 天</strong>即可达成更优效果（注：单颗 TPUv4 峰值约 275 TFLOPS、TPUv3 约 123 TFLOPS，32 颗 TPUv4 的集群总算力约 $8.8\text{ PFLOPS}$，远低于 256 颗 TPUv3 的 $31.5\text{ PFLOPS}$；算力更低、时长减半仍反超，充分证明了损失解耦与 WebLI 过滤的复合威力）。</li>
+</ul>
+</li>
+<li><strong>Batch Size 解耦效应</strong>：在 <strong>$< 16\text{K}$ 的中小批次</strong>区间 SigLIP 显著超越 CLIP；架构上最高可扩展至 <strong>1M Batch Size</strong>，但实验表明 <strong>32K</strong> 已接近性能饱和点。</li>
+</ul>
+<div class="formula-card">
+<div class="box-label">展开推导 · SigLIP 损失梯度与负偏置初始化 $b_0 \approx -10$ 的必然性</div>
+<p>设配对标签 $y_{ij} = +1$（$i=j$）或 $-1$（$i \neq j$），逐对 Logit 为 $z_{ij} = e^{t'}\mathbf{u}_i^\top \mathbf{v}_j + b$，则 SigLIP 损失函数为：</p>
+<p>\[
+\mathcal{L}_{\text{SigLIP}} = -\frac{1}{B}\sum_{i=1}^{B}\sum_{j=1}^{B} \log \sigma(y_{ij} z_{ij}) = \frac{1}{B}\sum_{i=1}^{B}\sum_{j=1}^{B} \log\!\left(1 + \exp(-y_{ij} z_{ij})\right)
+\]</p>
+<p>利用 $\frac{d}{dx}\log\sigma(x) = 1 - \sigma(x) = \sigma(-x)$，损失对 $z_{ij}$ 的偏导数完全局部化：</p>
+<p>\[
+\frac{\partial \mathcal{L}_{\text{SigLIP}}}{\partial z_{ij}} = -\frac{y_{ij}}{B}\,\sigma(-y_{ij} z_{ij}) = \begin{cases}
+-\frac{1}{B}\big(1 - \sigma(z_{ii})\big), & i = j \text{ (正样本)} \\[4pt]
++\frac{1}{B}\,\sigma(z_{ij}), & i \neq j \text{ (负样本)}
+\end{cases}
+\]</p>
+<p><strong>为什么必须把偏置初始化为大负数（如 $b_0 = -10$）？</strong>
+训练伊始，随机初始化的双塔满足 $\mathbf{u}_i^\top \mathbf{v}_j \approx 0$，于是所有样本对的 Logit 近似等于常数 $b$。一个 Batch 中有 $B$ 个正样本对与 $B(B-1)$ 个负样本对，总损失关于 $b$ 的导数为：</p>
+<p>\[
+\frac{\partial \mathcal{L}_{\text{SigLIP}}}{\partial b} \approx -\big(1 - \sigma(b)\big) + (B-1)\sigma(b) = B\,\sigma(b) - 1
+\]</p>
+<ul>
+<li>若初始化 $b_0 = 0$（即 $\sigma(0) = 0.5$），当 $B = 32{,}768$ 时初始梯度高达 $\frac{\partial \mathcal{L}}{\partial b} \approx 16{,}383$，海量负样本会在前几步用巨大的负梯度把模型特征全部推向塌缩！</li>
+<li>令上式等于 $0$ 解得<strong>精确零偏置平衡点</strong>：</li>
+</ul>
+<p>\[
+\sigma(b^*) = \frac{1}{B} \quad \Longrightarrow \quad b^* = -\ln(B - 1)
+\]</p>
+<p>代入 $B = 32{,}768$ 得 $b^* = -\ln(32767) \approx \mathbf{-10.40}$——这正是 SigLIP 论文默认初始化 $b_0 = -10$（以及 $t'_0 = \ln 10$）的精确数学来源。</p>
+</div>
+<h4>分布式系统级红利：分块环形交换（Chunked Ring Exchange）</h4>
+<p>因为 $\mathcal{L}_{\text{SigLIP}}$ 彻底消除了分母 $\sum_j \exp(\cdot)$ 耦合，在 $P$ 台设备（每台仅持本地 $m = B/P$ 个样本的嵌入 $(\mathbf{U}_r, \mathbf{V}_r) \in \mathbb{R}^{m\times d_e}$）上可执行完全流水的<strong>分块环形并行</strong>：</p>
+<figure class="book-figure"><img src="../../assets/images/siglip-parallelism.png" alt="SigLIP 分布式分块环形并行机制：每张卡仅保留 m×m 局部相似度块，经 P-1 次环形替换文本嵌入块即可累积 100% 负样本梯度" loading="lazy" /><figcaption>SigLIP 分布式分块环形并行机制：每张卡仅保留 m×m 局部相似度块，经 P-1 次环形替换文本嵌入块即可累积 100% 负样本梯度</figcaption></figure>
+<ol>
+<li><strong>Step $0$（本地对角块）</strong>：设备 $r$ 计算本地相似度子块 $\mathbf{U}_r \mathbf{V}_r^\top \in \mathbb{R}^{m \times m}$（对角线 $+1$、非对角 $-1$），当场计算标量损失与局部梯度并<strong>立即释放 $m \times m$ 临时张量</strong>；</li>
+<li><strong>Step $k = 1 \dots P-1$（异步环移）</strong>：设备 $r$ 通过点对点 <code>Send/Recv</code>（或 <code>ppermute</code>）将当前持有的文本块发给环中下一台设备，同时接收上一台设备传入的文本块 $\mathbf{V}_{\text{recv}}$；计算纯负样本块 $\mathbf{U}_r \mathbf{V}_{\text{recv}}^\top$（全 $-1$ 标签），累加梯度后立刻释放临时块；</li>
+<li><strong>计算通信重叠</strong>：点对点环移与本地 $m \times m$ 矩阵乘及反向传播天然形成双缓冲流水线，全局仅需在末尾做一次标量损失求和。</li>
+</ol>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -175,341 +291,687 @@ y_{ij} = \begin{cases} +1, & i = j \text{ (正样本对)} \\ -1, & i \neq j \tex
 <tbody>
 <tr>
 <td style="text-align:left"><strong>损失数学结构</strong></td>
-<td style="text-align:left">耦合分母 $\log \sum_{j=1}^B e^{S_{ij}}$，全局多分类</td>
-<td style="text-align:left">完全可加 $\sum_i \sum_j \log \sigma(y_{ij} z_{ij})$，独立二分类</td>
+<td style="text-align:left">耦合分母 $\log \sum_{j=1}^B e^{S_{ij}}$，批次内 $B$ 选 1 多分类</td>
+<td style="text-align:left">完全可加 $\sum_i \sum_j \log\sigma(y_{ij} z_{ij})$，独立二分类</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>单卡峰值 Logit 显存</strong></td>
-<td style="text-align:left">$O(B^2 / P)$（行切分完整激活图）</td>
-<td style="text-align:left">$O((B/P)^2)$（仅保留当前环形分块，降低 $P$ 倍）</td>
+<td style="text-align:left">$O(B^2 / P)$（行切分完整前向与概率激活图）</td>
+<td style="text-align:left">$O((B/P)^2)$（仅驻留单块 $m \times m$，下降 <strong>$P$ 倍</strong>）</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>集合通信原语</strong></td>
-<td style="text-align:left">全局同步 <code>AllGather</code> + 反向全局归约</td>
-<td style="text-align:left">环形点对点 <code>Send/Recv</code>，与 MatMul 流水线重叠</td>
+<td style="text-align:left">全局阻塞 <code>AllGather</code> + 反向跨卡同步</td>
+<td style="text-align:left">环形点对点 <code>Send/Recv</code>，与本地计算流水线重叠</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>小 Batch 表现</strong></td>
-<td style="text-align:left">$<16\text{K}$ 时负样本不足，性能骤降</td>
-<td style="text-align:left">$<16\text{K}$ 显著优于 CLIP（解耦批次依赖）</td>
+<td style="text-align:left"><strong>初始偏置需求</strong></td>
+<td style="text-align:left">无需偏置（Softmax 天然平移不变）</td>
+<td style="text-align:left">必须负偏置初始化 $b_0 \approx -\ln(B-1) \approx -10$</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>硬件效率实测</strong></td>
+<td style="text-align:left"><strong>中小批次表现</strong></td>
+<td style="text-align:left">$< 16\text{K}$ 时负样本不足，准确率明显下滑</td>
+<td style="text-align:left">$< 16\text{K}$ 显著优于 CLIP；最高可扩至 $1\text{M}$，$32\text{K}$ 足够</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>实测硬件效率</strong></td>
 <td style="text-align:left">256 × TPUv3 训练 10 天</td>
 <td style="text-align:left">32 × TPUv4 训练 5 天即超越</td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="13-从-center-crop-到-naflex-原生纵横比">1.3 从 Center Crop 到 NaFlex / 原生纵横比</h3>
-<p>CLIP 标准预处理（<code>Bicubic(336) + CenterCrop(336)</code>）对正方形裁剪之外的边缘信息（如文档页眉页脚、宽屏 UI 工具栏）是毁灭性的。以 SigLIP-2（引入 NaFlex 原生纵横比支持）与 Qwen2-VL 为代表的现代编码器改用<strong>变分序列打包（Variable-Length Patch Packing）</strong>：</p>
-<ul>
-<li>保持原始宽高比缩放至目标 Patch 预算内；</li>
-<li>将多张不同长宽比图像的 Patch 序列首尾拼接成一条紧凑 1D 序列，配合 FlashAttention 的 <code>cu_seqlens</code>（变长序列边界偏移）避免跨图注意力泄漏，并去除无意义的 Padding 计算浪费。</li>
-</ul>
 <hr>
-<h2 id="二视觉-token-爆炸数学anyres-与-m-rope-频谱剖析">二、视觉 Token 爆炸数学、AnyRes 与 M-RoPE 频谱剖析</h2>
-<p>将高分辨率图像与视频送入 LLM 解码器时，最大的硬件瓶颈不再是 ViT 本身，而是 <strong>LLM 端序列长度 $S_{\text{vis}}$ 暴涨引发的二次方 Prefill 注意力算力与线性增长的 KV Cache 显存墙</strong>。</p>
-<h3 id="21-三代视觉-token-化方案的数学与显存账本">2.1 三代视觉 Token 化方案的数学与显存账本</h3>
-<p>回顾第十讲 KV Cache 公式：对于层数 $L$、KV 头数 $n_{\text{kv}}$、头维度 $d_{\text{head}}$ 的 GQA 模型（以 BF16 即 2 Bytes 存储）：</p>
-<p>\[
-\text{KV Cache}_{\text{vis}} = 2 \times L \times n_{\text{kv}} \times d_{\text{head}} \times S_{\text{vis}} \times 2\text{ Bytes}
-\]</p>
-<p>对比三种典型分辨率处理方案在面对一张高分辨率长截图（如 $W=1092, H=8204$）时的表现：</p>
+<h2 id="2-视觉注入大语言模型llava-与-llava-onevision">2. 视觉注入大语言模型：LLaVA 与 LLaVA-OneVision</h2>
+<p>拥有 CLIP / SigLIP 视觉编码器后，下一个核心工程问题是：<strong>如何以最低架构改造成本，把连续视觉网格特征注入已预训练完成的纯文本 LLM？</strong></p>
+<h3 id="21-llava极简线性投影与-gpt-4-合成视觉指令">2.1 LLaVA：极简线性投影与 GPT-4 合成视觉指令</h3>
+<p><strong>LLaVA</strong>（Large Language and Vision Assistant，<a href="https://arxiv.org/abs/2304.08485">arXiv:2304.08485</a>）确立了现代视觉语言模型（VLM）的极简三件套范式：</p>
+<ul>
+<li><strong>视觉编码器</strong>：CLIP（<code>ViT-L/14</code>）。</li>
+<li><strong>文本解码器</strong>：<a href="https://www.lmsys.org/blog/2023-03-30-vicuna/">Vicuna</a>（基于 ShareGPT 对话微调的 LLaMA 模型）。</li>
+<li><strong>数据合成流水线（158K 指令样本）</strong>：当时缺乏高质量多模态对话数据；LLaVA 利用 <strong>MS COCO</strong> 中现成的人工标注（Mechanical Turk 描述 + 物体边界框坐标），将这些纯文本视觉元数据作为上下文 Prompt 输入<strong>纯文本 GPT-4</strong>，生成多轮对话、细节描述与复杂推理问答，再与原图重新配对，构建出 <strong>158K</strong> 条视觉指令微调样本。</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/llava-gen.png" alt="LLaVA 数据合成流水线：以 MS COCO 图像描述与目标框作为提示，利用纯文本 GPT-4 合成对话、细节描述与复杂推理三类指令数据" loading="lazy" /><figcaption>LLaVA 数据合成流水线：以 MS COCO 图像描述与目标框作为提示，利用纯文本 GPT-4 合成对话、细节描述与复杂推理三类指令数据</figcaption></figure>
+<ul>
+<li><strong>极简映射架构</strong>：相较于同期引入门控交叉注意力的 Flamingo 或引入查询重采样器的 Q-Former，LLaVA 仅用<strong>单层可训练线性投影矩阵 $\mathbf{W}$</strong> 将 ViT 网格特征 $\mathbf{Z}_v$ 映射到语言模型词嵌入空间 $\mathbf{H}_v = \mathbf{W}\mathbf{Z}_v$，随后直接与文本指令嵌入 $\mathbf{H}_q$ 拼接送入 LLM $f_\phi$。</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/llava-architecture.png" alt="LLaVA 模型架构：图像经 CLIP 视觉编码器提取网格特征，仅通过线性矩阵 W 投影至语言模型嵌入空间并与文本指令拼接" loading="lazy" /><figcaption>LLaVA 模型架构：图像经 CLIP 视觉编码器提取网格特征，仅通过线性矩阵 W 投影至语言模型嵌入空间并与文本指令拼接</figcaption></figure>
+<ul>
+<li><strong>两阶段训练策略</strong>：
 <ol>
-<li>
-<p><strong>朴素固定 ViT（如 CLIP <code>ViT-L/14@336px</code>）</strong>：</p>
-<ul>
-<li>无论输入多高多宽，先暴力插值并中心裁剪为 $336 \times 336$；</li>
-<li>Token 数恒定为 $(336/14)^2 = 24^2 = \mathbf{576}$（加 <code>[CLS]</code> 为 $577$）；</li>
-<li><strong>代价</strong>：$8204 \times 1092$ 的网页被压缩超过 $24\times$，文本彻底糊成像素块，OCR 失效。</li>
-</ul>
-</li>
-<li>
-<p><strong>网格切分 AnyRes（LLaVA-OneVision，基于 <code>SigLIP@384px</code>，Patch=14）</strong>：</p>
-<ul>
-<li>每个基础切片为 $384 \times 384 \to \lfloor 384/14 \rfloor^2 = 27^2 = \mathbf{729}$ Tokens；</li>
-<li>原图切分为 $a \times b$ 个子图外加 1 张全局缩略图，总 Token 为 $(1 + a \cdot b) \times 729$；</li>
-<li>当切片过多（如超出 $3\times 3$ 网格）时，通过双线性插值空间降采样将特征网格上限压在 $(1+9)\times 729 = \mathbf{7{,}290}$ Tokens。</li>
-</ul>
-</li>
+<li><strong>Stage 1（特征对齐）</strong>：冻结视觉编码器与语言模型参数，<strong>仅训练投影矩阵 $\mathbf{W}$</strong>，让视觉特征对齐到文本词嵌入分布；</li>
+<li><strong>Stage 2（端到端指令微调）</strong>：继续冻结视觉编码器，<strong>联合微调投影矩阵 $\mathbf{W}$ 与语言模型 $f_\phi$</strong>。</li>
 </ol>
-<figure class="book-figure"><img src="../../assets/images/llava-onevision-anyres.png" alt="LLaVA-OneVision AnyRes 与双线性插值降采样流程：兼顾全局语境缩略图与高分辨率局部切片，并通过空间插值控制 Token 上限" loading="lazy" /><figcaption>LLaVA-OneVision AnyRes 与双线性插值降采样流程：兼顾全局语境缩略图与高分辨率局部切片，并通过空间插值控制 Token 上限</figcaption></figure>
-<ol start="3">
-<li><strong>原生动态分辨率 + $2\times 2$ 空间合并（Qwen2-VL / Qwen3-VL）</strong>：
+</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/llava-example.png" alt="LLaVA 对话示例：模型对图像视觉细节进行理解并完成多轮幽默推理问答" loading="lazy" /><figcaption>LLaVA 对话示例：模型对图像视觉细节进行理解并完成多轮幽默推理问答</figcaption></figure>
+<hr>
+<h3 id="22-llava-onevisionanyres-高分辨率切片三模态预算均衡与跨模态迁移">2.2 LLaVA-OneVision：AnyRes 高分辨率切片、三模态预算均衡与跨模态迁移</h3>
+<p><strong>LLaVA-OneVision</strong>（<a href="https://arxiv.org/pdf/2408.03326">arXiv:2408.03326</a>）承接 LLaVA 1.5 与 LLaVA-NeXT，首次用一套高度统一的配方打通了<strong>单图、多图与视频</strong>（Single Image / Multi-Image / Video）三大场景。</p>
+<figure class="book-figure"><img src="../../assets/images/llava-onevision.png" alt="LLaVA-OneVision 统一架构：SigLIP 视觉编码器 + 2 层 MLP 投影器 + Qwen-2 解码器，统一接入单图、多图与视频输入" loading="lazy" /><figcaption>LLaVA-OneVision 统一架构：SigLIP 视觉编码器 + 2 层 MLP 投影器 + Qwen-2 解码器，统一接入单图、多图与视频输入</figcaption></figure>
 <ul>
-<li>取消固定图块网格限制，直接将原图（调整至 $28$ 的整数倍）送入共享参数 ViT（$14\times 14$ Patch）；</li>
-<li>在 ViT 输出层使用一个 MLP 将空间相邻的 $2\times 2 = 4$ 个 $14\times 14$ Patch 拼接降维为 <strong>1 个视觉 Token</strong>（即 Pixel-Shuffle / Patch Merging），使等效感受野达到 $28 \times 28$ 像素：</li>
+<li><strong>三大组件全面升级</strong>：
+<ul>
+<li><strong>视觉编码器</strong>：升级为 <strong>SigLIP</strong>（抽取<strong>最后一层 Transformer 前后</strong>的网格特征，保留更丰富的空间细节与高层语义）；</li>
+<li><strong>文本解码器</strong>：升级为 <strong>Qwen-2 72B</strong>；</li>
+<li><strong>投影器</strong>：由单层线性层升级为 <strong>2 层 MLP</strong>。</li>
 </ul>
 </li>
+<li><strong>高分辨率数据预处理——AnyRes 切片与双线性插值降采样</strong>：
+<ul>
+<li><strong>痛点</strong>：CLIP 将图像缩放并中心裁剪为 $336\times 336$，会严重丢失文档 OCR、表格数字与小目标信息。</li>
+<li><strong>AnyRes 方案</strong>（最早提出于 LLaVA 1.5 / <a href="https://static.hliu.cc/files/llava/improved_llava.pdf">Improved LLaVA</a>）：按原图长宽比将图像切分为 $a \times b$ 个与视觉编码器原生分辨率匹配的局部切片（SigLIP 为 $384 \times 384$，每片生成 $\lfloor 384/14 \rfloor^2 = 27^2 = \mathbf{729}$ 个 Token），同时保留 1 张全局缩略图（Base Image），分别经 SigLIP 编码后拼接。</li>
+<li><strong>Token 上限控制</strong>：当原图分辨率极大导致总切片数超出预算（如高于 $3\times 3$ 网格）时，在空间特征网格上使用<strong>双线性插值</strong>（Bilinear Interpolation）进行降采样，将单图 Token 上限严格锁死在 $(1 + 9)\times 729 = \mathbf{7{,}290}$ Tokens。</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/llava-onevision-anyres.png" alt="LLaVA-OneVision AnyRes 与双线性插值降采样流程：组合全局缩略图与高分辨率局部切片，并通过空间插值控制视觉 Token 预算上限" loading="lazy" /><figcaption>LLaVA-OneVision AnyRes 与双线性插值降采样流程：组合全局缩略图与高分辨率局部切片，并通过空间插值控制视觉 Token 预算上限</figcaption></figure>
+<ul>
+<li><strong>三模态序列长度均衡（Modality Length Balancing）</strong>：核心系统工程原则是让单图、多图、视频三种输入产生的视觉 Token 总长度落在同一量级（$6\text{K}\text{–}9\text{K}$），防止任一模态在联合训练中垄断上下文与梯度：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">输入模态</th>
+<th style="text-align:left">分辨率与空间池化策略</th>
+<th style="text-align:left">单单元 Token 数</th>
+<th style="text-align:left">视觉序列长度预算上限</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>单图 (Single Image)</strong></td>
+<td style="text-align:left">AnyRes 高分辨率切分（全局图 + $a \times b$ 局部切片 + 双线性下采样上限）</td>
+<td style="text-align:left">$729$ / 切片</td>
+<td style="text-align:left">$(1 + 9) \times 729 = \mathbf{7{,}290}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>多图 (Multi-Image)</strong></td>
+<td style="text-align:left">每张图仅取基础分辨率（不再做 AnyRes 局部切分）</td>
+<td style="text-align:left">$729$ / 图</td>
+<td style="text-align:left">$12 \times 729 = \mathbf{8{,}748}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>视频 (Video)</strong></td>
+<td style="text-align:left">均匀帧采样 + 每帧空间池化至低分辨率</td>
+<td style="text-align:left">$196$ / 帧</td>
+<td style="text-align:left">$32 \times 196 = \mathbf{6{,}272}$</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../../assets/images/llava-onevision-modalities.png" alt="LLaVA-OneVision 三模态 Token 配比策略：单图高精切分、多图基础分辨率与视频低分辨率帧池化实现序列长度均衡" loading="lazy" /><figcaption>LLaVA-OneVision 三模态 Token 配比策略：单图高精切分、多图基础分辨率与视频低分辨率帧池化实现序列长度均衡</figcaption></figure>
+<ul>
+<li><strong>数据哲学与由易到难（Easier to Harder）课程训练</strong>：
+<ul>
+<li>数据构建坚持<strong>质量重于数量（Quality over Quantity）</strong>，投入了大量精力策划并合成文档 OCR、图表推理、数学、代码、多图对比与多源视频理解数据（覆盖单图与多图/视频两大数据池）。</li>
+<li>训练调度严格按分辨率与任务复杂度递增展开：
+<ul>
+<li><strong>Stage-1（图文对齐）</strong>：$384$ 基础分辨率（729 Tokens），558K LCS 数据，仅训练 2 层 MLP Projector（$\text{LR}=1\times 10^{-3}$）；</li>
+<li><strong>Stage-1.5（高质量知识学习）</strong>：解锁最高 $384\times \{2\times 2, 1\times 3, 3\times 1\}$（上限 $729\times 5$），在 4M 高质量图像知识数据上<strong>全模型解冻</strong>（ViT $\text{LR}=2\times 10^{-6}$，Projector &amp; LLM $\text{LR}=1\times 10^{-5}$）；</li>
+<li><strong>Stage-2（视觉指令微调）</strong>：先在 3.2M 单图数据上将 AnyRes 拉满至上限 $729\times 10$，再在 1.6M OneVision 多图与视频混合集上全模型联合微调。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/llava-onevision-training.png" alt="LLaVA-OneVision 三阶段训练配方总表：展示 Stage-1、Stage-1.5 与 Stage-2 的分辨率上限、数据量、可训练参数与学习率配置" loading="lazy" /><figcaption>LLaVA-OneVision 三阶段训练配方总表：展示 Stage-1、Stage-1.5 与 Stage-2 的分辨率上限、数据量、可训练参数与学习率配置</figcaption></figure>
+<ul>
+<li><strong>跨模态能力涌现与零样本迁移（Task Transfer）</strong>：高质量联合训练产生了三类极具工程价值的跨模态迁移现象：
+<ol>
+<li><strong>单图图表 $\to$ 多图对比</strong>：仅靠单图上的示意图与图表数据训练，即可泛化至跨多图的综合对比推理；</li>
+<li><strong>单图 OCR + 多图关系 $\to$ GUI 智能体</strong>：单图密集文字识别叠加多图间状态差分推理，自然涌现图形界面（GUI）Agent 操控能力；</li>
+<li><strong>单图视觉提示（红圈） $\to$ 视频指代</strong>：在单图上学会识别用户画圈标注（Visual Prompting）后，直接泛化至视频帧序列中的目标指代与事件跟踪。</li>
 </ol>
+</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/llava-onevision-transfer-s1.png" alt="跨模态迁移示例 1：从单图图表与示意图理解泛化至多图对比分析" loading="lazy" /><figcaption>跨模态迁移示例 1：从单图图表与示意图理解泛化至多图对比分析</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/llava-onevision-transfer-s2.png" alt="跨模态迁移示例 2：单图 OCR 与多图状态关系推理结合迁移至 GUI Agent 任务" loading="lazy" /><figcaption>跨模态迁移示例 2：单图 OCR 与多图状态关系推理结合迁移至 GUI Agent 任务</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/llava-onevision-transfer-s8.png" alt="跨模态迁移示例 3：单图画圈视觉提示能力直接泛化至视频目标指代理解" loading="lazy" /><figcaption>跨模态迁移示例 3：单图画圈视觉提示能力直接泛化至视频目标指代理解</figcaption></figure>
+<blockquote>
+<p><strong>LLaVA-OneVision 工程启示</strong>：确定了 <code>Vision Encoder + Projector + LLM</code> 的标准 VLM 模板，同时证明了<strong>绝大部分性能壁垒来自高质量、任务特异性的合成数据工程</strong>（并且项目开源了权重与完整数据配方）。</p>
+</blockquote>
+<p>在 Stage-1.5 与 Stage-2 全模型解冻训练 72B 解码器（如 Qwen-2 72B）时，单张 80GB H100 远无法装下完整混合精度静态状态，同时每条样本还携带长达 $7{,}290\text{–}8{,}748$ 的视觉 Token 激活图。下方交互组件可直接核算 <a href="../lec07-parallelism-collectives/">L07 ZeRO/FSDP 切分</a>如何为高分辨率视觉激活腾出 HBM 空间：</p>
+<div class="interactive-widget" data-widget="cs336-parallel-mem"></div>
+<blockquote>
+<p><strong>动手观察建议</strong>：将模型参数量 $\Psi$ 拖动至 <code>70 B</code>（近似 LLaVA-OneVision 72B 解码器）、数据并行度 $N_d$ 设为 <code>64 卡</code>：DDP 静态显存高达 <code>1120.0 GB</code> 完全无法装载，而 <strong>ZeRO-3 / FSDP 将单卡静态显存压至 <code>17.5 GB</code></strong>（仅付出 $1.5\times$ 通信代价），从而为 80GB H100 留出超过 <code>60 GB</code> 的 HBM 空间容纳高分辨率 AnyRes 视觉激活与大 Batch 梯度。</p>
+</blockquote>
+<hr>
+<h2 id="3-原生动态分辨率与三维旋转位置编码qwen-vl-架构三代演进">3. 原生动态分辨率与三维旋转位置编码：Qwen-VL 架构三代演进</h2>
+<p>尽管 AnyRes 通过固定图块网格缓解了 CLIP 的低分辨率失真，但切分拼接仍会割裂跨块文字、对非标准长宽比引入大量冗余 Padding，且 1D 位置编码无法直接表达二维空间与时间帧拓扑。<strong>Qwen-VL $\to$ Qwen2-VL $\to$ Qwen3-VL</strong> 完整展现了现代多模态理解模型从“固定压缩器”迈向“原生动态分辨率 + 频谱均衡 3D 位置编码 + 跨层融合”的工程演进。</p>
+<h3 id="31-qwen-vl256-固定查询压缩器与结构化定位词元">3.1 Qwen-VL：256 固定查询压缩器与结构化定位词元</h3>
+<p><strong>Qwen-VL</strong>（<a href="https://arxiv.org/abs/2308.12966">arXiv:2308.12966</a>）代表早期高压缩比适配器路线：</p>
+<ul>
+<li><strong>视觉编码器</strong>：采用 <a href="https://arxiv.org/abs/2212.07143">OpenCLIP</a> 的 <strong><code>ViT-bigG</code></strong>（$14\times 14$ Patch；注：讲义文本笔误写作 <code>ViT-bigC</code>，论文实为 <code>ViT-bigG</code>）。</li>
+<li><strong>适配器（Adaptor）</strong>：单层<strong>交叉注意力（Cross-Attention）</strong>结构，融合 <strong>2D 绝对位置编码</strong>，使用 256 个可学习 Query 向量把任意视觉特征<strong>强行压缩为固定长度 256 Tokens</strong>，大幅降低 LLM 上下文负担。</li>
+<li><strong>结构化特殊词元</strong>：引入 <code>&lt;img&gt;</code>（视觉起止边界）、<code>&lt;box&gt;</code>（归一化边界框坐标）与 <code>&lt;ref&gt;</code>（指代短语），统一建模视觉定位（Grounding）与 OCR。</li>
+<li><strong>三阶段训练流水线</strong>：
+<ol>
+<li><strong>Stage 1（弱监督对齐）</strong>：大规模低质量低分辨率图文对；<strong>冻结 LM</strong>，仅训练 ViT + Cross-Attention Adaptor；</li>
+<li><strong>Stage 2（高分辨率多任务预训练）</strong>：提升图像输入分辨率并引入高质量多任务与图文交错数据；<strong>全参数放开训练</strong>（ViT + Adaptor + LM）；</li>
+<li><strong>Stage 3（指令微调 SFT）</strong>：多模态对话数据；<strong>冻结 ViT</strong>，训练 Adaptor + LM。</li>
+</ol>
+</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/qwen-vl-stages.png" alt="Qwen-VL 三阶段训练流水线：Stage 1 冻 LM 对齐、Stage 2 全参高分辨率多任务训练、Stage 3 冻 ViT 指令微调" loading="lazy" /><figcaption>Qwen-VL 三阶段训练流水线：Stage 1 冻 LM 对齐、Stage 2 全参高分辨率多任务训练、Stage 3 冻 ViT 指令微调</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/qwen-vl-examples.png" alt="Qwen-VL 多模态能力展示：细粒度 OCR、边界框定位与多轮视觉问答示例" loading="lazy" /><figcaption>Qwen-VL 多模态能力展示：细粒度 OCR、边界框定位与多轮视觉问答示例</figcaption></figure>
+<hr>
+<h3 id="32-qwen2-vl原生动态分辨率2times-2-空间合并与-m-rope">3.2 Qwen2-VL：原生动态分辨率、$2\times 2$ 空间合并与 M-RoPE</h3>
+<p>固定 256 Token 的瓶颈在于无法承载超长网页截图、密集表格或长视频的精细信息。<strong>Qwen2-VL</strong>（<a href="https://arxiv.org/abs/2409.12191">arXiv:2409.12191</a>）彻底抛弃固定分辨率切片与固定长度压缩，提出<strong>原生动态分辨率</strong>（Naive Dynamic Resolution）与 <strong>M-RoPE</strong>。</p>
+<figure class="book-figure"><img src="../../assets/images/qwen2-vl-architecture.png" alt="Qwen2-VL 原生动态分辨率整体架构：任意长宽比的网页长图、单行公式条、风景照与长视频直接送入共享 ViT 生成变长视觉 Token 序列" loading="lazy" /><figcaption>Qwen2-VL 原生动态分辨率整体架构：任意长宽比的网页长图、单行公式条、风景照与长视频直接送入共享 ViT 生成变长视觉 Token 序列</figcaption></figure>
+<ul>
+<li><strong>视觉编码器与权重初始化</strong>：采用 <strong>675M 参数 ViT</strong>（初始化自高质量数据过滤模型 <a href="https://arxiv.org/abs/2309.17425">DFN</a>，语言底座初始化自 Qwen2）。</li>
+<li><strong>原生动态分辨率 + $2\times 2$ 空间合并（Patch Merger）</strong>：
+<ul>
+<li>将任意分辨率的原图按比例微调至 $28$ 的整数倍，直接输入共享参数的 <code>ViT/14</code>（移除绝对位置编码，改用 2D-RoPE，配合 FlashAttention 变长序列打包 <code>cu_seqlens</code> 消除 Padding 浪费）；</li>
+<li>在 ViT 输出层用一个简单的 MLP 将空间相邻的 <strong>$2\times 2 = 4$ 个 $14\times 14$ Patch 拼接压缩为 1 个视觉 Token</strong>，使等效空间步长变为 $28\times 28$ 像素：</li>
+</ul>
+</li>
+</ul>
 <p>\[
 S_{\text{vis}} = \left\lceil \frac{H}{28} \right\rceil \times \left\lceil \frac{W}{28} \right\rceil
 \]</p>
 <ul>
-<li>代入 $W=1092, H=8204$（见下图 Qwen2-VL 架构示例）：$S_{\text{vis}} = \frac{8204}{28} \times \frac{1092}{28} = 293 \times 39 = \mathbf{11{,}427}$ Tokens。</li>
-<li><strong>系统收益</strong>：相比不做 $2\times 2$ 合并的原生 $14\times 14$ ViT（$45{,}708$ Tokens），<strong>KV Cache 显存直接削减 $4\times$，LLM Prefill 自注意力矩阵乘算力削减 $16\times$</strong>！</li>
-</ul>
-<figure class="book-figure"><img src="../../assets/images/qwen2-vl-architecture.png" alt="Qwen2-VL 原生动态分辨率示意图：长图、公式条、常规风景照与 16s 视频按原生网格直接生成不同长度的视觉 Token 序列" loading="lazy" /><figcaption>Qwen2-VL 原生动态分辨率示意图：长图、公式条、常规风景照与 16s 视频按原生网格直接生成不同长度的视觉 Token 序列</figcaption></figure>
-<h3 id="22-m-rope-与交错式-m-ropeinterleaved-m-rope的频谱数学">2.2 M-RoPE 与交错式 M-RoPE（Interleaved M-RoPE）的频谱数学</h3>
-<p>为了在一维序列引擎（FlashAttention）中精准表达“视频帧时间 $T$ + 图像高度 $H$ + 图像宽度 $W$”的三维时空拓扑，Qwen2-VL 提出了 <strong>M-RoPE（Multimodal Rotary Position Embedding）</strong>。</p>
-<p>设注意力头维度为 $d_{\text{head}}$（包含 $d_{\text{head}}/2$ 个复数旋转对）。标准 1D RoPE 对第 $k \in \{0, \dots, d_{\text{head}}/2 - 1\}$ 对分量使用几何级数角频率：</p>
-<p>\[
-\theta_k = b^{-2k / d_{\text{head}}}, \quad b = 10{,}000 \text{ (或长上下文基频 } 10^6\text{)}
-\]</p>
+<li><strong>讲义具体算例验证</strong>：
 <ul>
-<li><strong>频率谱物理意义</strong>：$k$ 越小（低索引），$\theta_k$ 越大（<strong>高频分量</strong>），随相对距离 $\Delta p$ 相位快速旋转，负责捕获<strong>局部紧邻关系</strong>；$k$ 越大（高索引），$\theta_k$ 越小（<strong>低频分量</strong>），随 $\Delta p$ 缓慢旋转，负责建模<strong>超长程全局衰减与外推</strong>。</li>
-</ul>
-<p>M-RoPE 将 $d_{\text{head}}/2$ 个旋转对分配给三轴坐标 $(p_t, p_h, p_w)$：</p>
-<ul>
-<li><strong>纯文本 Token</strong>：令 $p_t = p_h = p_w = p_{\text{seq}}$，三轴相位角完全相同，数学上<strong>严格退化为标准 1D RoPE</strong>，保证纯文本能力零损失；</li>
-<li><strong>图像 Token</strong>：$p_t$ 固定为当前视觉块起始偏移，$p_h \in [0, H'-1]$，$p_w \in [0, W'-1]$；</li>
-<li><strong>视频 Token</strong>：$p_t$ 随时间帧递增，$(p_h, p_w)$ 编码帧内二维网格。</li>
-</ul>
-<figure class="book-figure"><img src="../../assets/images/qwen2-vl-mrope.png" alt="Qwen2-VL M-RoPE 坐标索引机制：图像与视频使用三维坐标 (T, H, W)，文本退化为三轴相等的 (p, p, p)" loading="lazy" /><figcaption>Qwen2-VL M-RoPE 坐标索引机制：图像与视频使用三维坐标 (T, H, W)，文本退化为三轴相等的 (p, p, p)</figcaption></figure>
-<h4>为什么 Qwen3-VL 要改用 Interleaved M-RoPE？</h4>
-<ul>
-<li><strong>Qwen2-VL 的分块分配（Contiguous Partitioning）</strong>：通道按块切分为 <code>[t...t | h...h | w...w]</code>。
-<ul>
-<li><strong>隐蔽缺陷</strong>：高频通道全给了时间轴 $t$（或者若按低频到高频排列则某一轴独占全部低频/长程衰减通道，而宽高轴被挤压到窄频段），导致空间轴与时间轴的感受野频谱严重不对称！例如当空间分辨率极高（长文档）或视频跨度极大（256K）时，被剥夺低频通道的坐标轴外推能力急剧退化。</li>
+<li>一张 $224 \times 224$ 图像经 <code>ViT/14</code> 切分为 $16\times 16 = 256$ 个 Patch，经 $2\times 2$ 压缩得到 $64$ 个视觉 Token，加上起止边界符（<code>&lt;|vision_start|&gt;</code>, <code>&lt;|vision_end|&gt;</code>）共 <strong>66 个 Token</strong>；</li>
+<li>一张 $W=1092, H=8204$ 的网页长截图无需任何变形裁剪，直接编码为 $\frac{8204}{28} \times \frac{1092}{28} = 293 \times 39 = \mathbf{11{,}427}$ 个视觉 Token。</li>
 </ul>
 </li>
-<li><strong>Qwen3-VL 的交错分配（Interleaved M-RoPE）</strong>：将三轴按轮询交错排布于所有通道对上：<code>[t, w, h, t, w, h, ...]</code>。
+<li><strong>系统算力与显存红利</strong>：相较于不做 $2\times 2$ 合并的原生 <code>ViT/14</code>（$45{,}708$ Tokens），序列长度缩小 $4\times$ 直接带来 <strong>LLM 端 KV Cache 显存缩减 $4\times$</strong>（回顾 <a href="../lec10-inference/">L10 KV Cache 公式</a>：$\text{KV}_{\text{vis}} = 2 \cdot L \cdot n_{\text{kv}} \cdot d_{\text{head}} \cdot S_{\text{vis}} \cdot 2\text{ B}$）以及 <strong>Prefill 自注意力矩阵乘算力缩减 $4^2 = 16\times$</strong>，同时因为合并发生在 ViT 完成全部局部与全局自注意力特征抽取之后，几乎无损保留了 $14\times 14$ 像素颗粒度的文字笔画语义。</li>
+<li><strong>视频处理</strong>：按 <strong>2 frames/sec (2 fps)</strong> 均匀采样，使用 3D 卷积合并相邻 2 帧实现时间维 $2\times$ 压缩，单条视频总预算上限为 <strong>16,384 Tokens</strong>。</li>
+<li><strong>三阶段训练策略</strong>（延续 Qwen-VL 节奏）：Stage 1 仅训练视觉编码器；Stage 2 解锁训练全部参数；Stage 3 冻结视觉编码器，在指令遵循数据上训练语言模型。</li>
+</ul>
+<h4>多模态旋转位置编码（M-RoPE）</h4>
+<p>为了在标准 1D FlashAttention 内核中原生表达“时间 $T$ + 高度 $H$ + 宽度 $W$”的三维坐标，Qwen2-VL 将注意力头维度 $d_{\text{head}}$ 对应的 $d_{\text{head}}/2$ 个复数旋转对拆分为三段，分别绑定 $(p_t, p_h, p_w)$：</p>
 <ul>
-<li><strong>频谱收益</strong>：每组相邻的三对通道 $(k, k+1, k+2)$ 分别对应 $(t, w, h)$ 且拥有几乎相同的基底频率 $\theta_k \approx \theta_{k+1} \approx \theta_{k+2}$。因此<strong>时间、高度、宽度三条轴均等覆盖了从极高频（局部邻域）到极低频（256K 长程外推）的全频谱带</strong>。</li>
+<li><strong>纯文本 Token</strong>：令三轴位置编号完全相等 $p_t = p_h = p_w = p_{\text{seq}}$（例如 <code>(4,4,4), (5,5,5)</code>），三组旋转角与标准 1D RoPE 完全一致，<strong>数学上严格退化为 <a href="../lec03-architectures/">L03 1D RoPE</a></strong>，保障纯文本语言能力零退化；</li>
+<li><strong>静态图像 Token</strong>：时间 ID $p_t$ 固定为当前视觉块的起始位置偏移，$(p_h, p_w)$ 分别记录该 Token 在二维网格中的行、列坐标；</li>
+<li><strong>视频帧 Token</strong>：时间 ID $p_t$ 随帧序递增，帧内空间坐标由 $(p_h, p_w)$ 表达；后续文本坐标紧接视觉块所有三轴坐标的最大值加 1 继续递增。</li>
 </ul>
-</li>
-</ul>
-<figure class="book-figure"><img src="../../assets/images/qwen3-vl.png" alt="Qwen3-VL 架构与 DeepStack：在 Qwen2-VL 基础上引入交错 M-RoPE、显式文本时间戳与 DeepStack 多层视觉注入" loading="lazy" /><figcaption>Qwen3-VL 架构与 DeepStack：在 Qwen2-VL 基础上引入交错 M-RoPE、显式文本时间戳与 DeepStack 多层视觉注入</figcaption></figure>
-<h3 id="23-平方根归一化逐-token-损失square-root-normalized-per-token-loss">2.3 平方根归一化逐 Token 损失（Square-Root-Normalized Per-Token Loss）</h3>
-<p>在多模态联合训练中，单个批内往往混杂着：</p>
-<ul>
-<li>短文本/单图问答（有效预测 Token 数 $N_i \approx 50$）；</li>
-<li>16K~256K 超长视频理解（有效 Token 数或上下文跨越极长，或大量视觉/长推理样本占主导）。</li>
-</ul>
-<p>对比两种常见损失聚合方式：</p>
-<ul>
-<li><strong>全局逐 Token 平均（Token-level Mean）</strong>：样本权重正比于 $N_i$，长序列以 $O(N_i)$ 倍梯度压倒短序列；</li>
-<li><strong>样本级平均（Sample-level Mean）</strong>：样本权重为 $1 / N_i$，短回答单个 Token 获得极大梯度放大，极易对噪声过拟合。</li>
-</ul>
-<p><strong>Qwen3-VL 采用平方根归一化权重</strong>：对第 $i$ 个样本中的每个有效目标 Token 赋予权重 $w_i \propto \frac{1}{\sqrt{N_i}}$（等价于该样本对总梯度的贡献按 $\sqrt{N_i}$ 温和缩放），既抑制了超长视频/长文本对优化方向的垄断，又避免了极短样本的梯度方差爆炸。</p>
+<figure class="book-figure"><img src="../../assets/images/qwen2-vl-mrope.png" alt="Qwen2-VL 多模态旋转位置编码 (M-RoPE)：将 RoPE 旋转分量切分为 Time、Height、Width 三轴，统一编码视频、图像与一维文本" loading="lazy" /><figcaption>Qwen2-VL 多模态旋转位置编码 (M-RoPE)：将 RoPE 旋转分量切分为 Time、Height、Width 三轴，统一编码视频、图像与一维文本</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/qwen2-vl-capabilities.png" alt="Qwen2-VL 综合能力展示：长视频理解、复杂文档解析、多语言 OCR 与交互式智能体任务" loading="lazy" /><figcaption>Qwen2-VL 综合能力展示：长视频理解、复杂文档解析、多语言 OCR 与交互式智能体任务</figcaption></figure>
 <hr>
-<h2 id="三早期融合原生全模态vq-vae-压缩代价与训练稳定性机制">三、早期融合原生全模态：VQ-VAE 压缩代价与训练稳定性机制</h2>
-<p>为什么 Chameleon 把图文全部做成离散 Token 后，训练会比适配器模式（LLaVA / Qwen-VL）难得多，且 OCR 能力下降？答案藏在<strong>离散量化信息论</strong>与<strong>跨模态梯度动力学</strong>中。</p>
-<h3 id="31-vq-vae-的直线估计器与-472times-有损比特压缩">3.1 VQ-VAE 的直线估计器与 $472\times$ 有损比特压缩</h3>
-<p>在 VQ-VAE 中，图像 $x \in \mathbb{R}^{H \times W \times 3}$ 经过 CNN/ViT 编码器映射为连续特征网格 $z_e(x) \in \mathbb{R}^{h \times w \times D}$，随后在码本 $E = \{\mathbf{e}_1, \dots, \mathbf{e}_K\} \subset \mathbb{R}^D$ 中执行最近邻查找：</p>
-<p>\[
-q(z = k \mid x) = \begin{cases} 1, & k = \arg\min_j \| z_e(x) - \mathbf{e}_j \|_2 \\ 0, & \text{otherwise} \end{cases}, \qquad z_q(x) = \mathbf{e}_k
-\]</p>
-<p>由于 $\arg\min$ 操作不可微，反向传播采用<strong>直通估计器（Straight-Through Estimator, STE）</strong>直接将解码器传入 $z_q$ 的梯度原封不动拷贝给 $z_e$，并配合码本损失与承诺损失（Commitment Loss）联合优化：</p>
-<p>\[
-\mathcal{L}_{\text{vq}} = \underbrace{\|\text{sg}[z_e(x)] - \mathbf{e}_k\|_2^2}_{\text{码本更新：将码字拉向编码器输出}} + \beta \underbrace{\|z_e(x) - \text{sg}[\mathbf{e}_k]\|_2^2}_{\text{承诺损失：防止编码器输出无界漂移}}
-\]</p>
-<p>其中 $\text{sg}[\cdot]$ 为停止梯度（Stop-Gradient）算子。</p>
-<figure class="book-figure"><img src="../../assets/images/vq-vae.png" alt="VQ-VAE 结构与损失：编码器输出连续网格，经码本最近邻离散化为索引矩阵后送入解码器重构" loading="lazy" /><figcaption>VQ-VAE 结构与损失：编码器输出连续网格，经码本最近邻离散化为索引矩阵后送入解码器重构</figcaption></figure>
-<p><strong>信息论瓶颈计算</strong>：</p>
-<ul>
-<li>Chameleon 对 $512 \times 512 \times 3$（24-bit RGB）图像编码：原始像素信息量为 $512 \times 512 \times 24 = 6{,}291{,}456\text{ bits}$；</li>
-<li>离散编码为 $32 \times 32 = 1{,}024$ 个 Token，词表 $K = 8{,}192 = 2^{13}$（每个 Token 携带 $13\text{ bits}$），总比特预算仅为 $1024 \times 13 = 13{,}312\text{ bits}$；</li>
-<li><strong>压缩率高达 $\frac{6{,}291{,}456}{13{,}312} \approx \mathbf{472.6\times}$</strong>！相比之下，连续编码器（如 SigLIP $27\times 27 \times 1152\text{ dim} \times 16\text{ bit} \approx 13.4\text{ Mbits}$）几乎没有通道容量瓶颈。这从根本上解释了为何 Chameleon 类纯离散分词器在密集小字 OCR、图表数值读取上容易出现幻觉。</li>
-</ul>
-<h3 id="32-跨模态熵不对称logit-漂移与-qk-norm-z-loss-救赎">3.2 跨模态熵不对称、Logit 漂移与 QK-Norm / z-loss 救赎</h3>
-<figure class="book-figure"><img src="../../assets/images/chameleon.png" alt="Chameleon 混合模态早期融合架构：将图像与文本离散化后送入同一自回归主干" loading="lazy" /><figcaption>Chameleon 混合模态早期融合架构：将图像与文本离散化后送入同一自回归主干</figcaption></figure>
-<p>在 Chameleon 共享 Transformer 主干和共享输出头联合训练文本与 VQ 图像 Token 时，实验观察到训练到中期会出现剧烈的损失尖峰（Loss Spikes）甚至发散崩溃，根本力学机制如下：</p>
+<h3 id="33-qwen3-vl交错式-m-ropedeepstack-与平方根损失归一化">3.3 Qwen3-VL：交错式 M-RoPE、DeepStack 与平方根损失归一化</h3>
+<p><strong>Qwen3-VL</strong>（<a href="https://arxiv.org/abs/2511.21631">arXiv:2511.21631</a>）保留了原生动态分辨率骨架，但在语言底座规模、视觉编码器、M-RoPE 频谱排布、时间定位机制、跨层特征注入与多模态损失归一化上完成了五项精准的系统级升级：</p>
+<figure class="book-figure"><img src="../../assets/images/qwen3-vl.png" alt="Qwen3-VL 架构总览：集成 Qwen-3 Dense/MoE 解码器、SigLIP-2 视觉编码器、交错式 M-RoPE、显式文本时间戳与 DeepStack 多层视觉注入" loading="lazy" /><figcaption>Qwen3-VL 架构总览：集成 Qwen-3 Dense/MoE 解码器、SigLIP-2 视觉编码器、交错式 M-RoPE、显式文本时间戳与 DeepStack 多层视觉注入</figcaption></figure>
 <ol>
-<li><strong>条件熵与梯度统计量不对称</strong>：
+<li><strong>语言模型底座</strong>：升级为 <strong>Qwen-3 系列</strong>（覆盖稠密模型与高达 <strong>235B-A22B</strong> 的稀疏 MoE 架构，参见 <a href="../lec04-attention-moe/">L04 MoE 架构</a>），原生支持 <strong>256K</strong> 超长上下文。</li>
+<li><strong>视觉编码器</strong>：升级为 <strong>SigLIP-2</strong>（<a href="https://arxiv.org/pdf/2502.14786">arXiv:2502.14786</a>，保持 SigLIP 架构，强化了局部细粒度感知与自监督表征）。</li>
+<li><strong>交错式 M-RoPE（Interleaved M-RoPE）</strong>：将三轴分配从连续分块 <code>[t t t t w w w w h h h h]</code> 改为全频段交错 <code>[t w h t w h t w h t w h]</code>，彻底修复频谱不对称。</li>
+<li><strong>显式视频时间戳</strong>：不再仅把帧时间隐式藏进位置编码，而是直接以<strong>独立文本格式 Token</strong>（如 <code>&lt;0.0 seconds&gt;</code>、<code>&lt;4.0 seconds&gt;</code>）插在对应视频帧特征序列之前，让语言模型原生用文本注意力检索精确秒级时间点。</li>
+<li><strong>适配器升级——DeepStack 跨层融合</strong>（<a href="https://arxiv.org/abs/2406.04334">arXiv:2406.04334</a>）：不再只把视觉编码器最后一层特征一次性塞入 LLM 第 1 层，而是把 ViT 多个中间层与高层视觉特征经投影后直接残差注入 LLM 的多个底层与中层 Transformer Block，大幅增强细粒度视觉定位与多层语义对齐。</li>
+</ol>
+<div class="formula-card">
+<div class="box-label">展开推导 · 为什么 Interleaved M-RoPE 在长视频与高分长图上远优于分块 M-RoPE？</div>
+<p>回顾标准 RoPE 对第 $k \in \{0, 1, \dots, M-1\}$ 个二维旋转通道对（$M = d_{\text{head}}/2$）赋予的角频率与对应空间波长：</p>
+<p>\[
+\theta_k = b^{-2k / d_{\text{head}}} = b^{-k / M}, \qquad \lambda_k = \frac{2\pi}{\theta_k} = 2\pi \, b^{k / M}
+\]</p>
+<p>取长上下文常见配置 $d_{\text{head}} = 128$（$M = 64$ 个旋转对）与高基频 $b = 10^6$：</p>
 <ul>
-<li>文本 Token 具有强烈的长程语法约束，条件熵较低（预测分布尖锐）；</li>
-<li>VQ 图像 Token 局部空间高度冗余（相邻块色块相似），码本内存在大量近义码字，条件熵显著更高（预测分布平坦、交叉熵基础值大）。</li>
-<li>在共享同一组注意力投影矩阵 $W_Q, W_K, W_V$ 与 FFN 权重时，高熵图像分支与低熵文本分支对内部激活尺度提出了冲突的优化方向，引发<strong>残差流激活范数随步数持续膨胀（Norm Growth）</strong>。</li>
+<li><strong>高频端（$k = 0$）</strong>：$\theta_0 = 1$，波长 $\lambda_0 = 2\pi \approx 6.28$ 个位置单位，对相邻 1–2 个 Token/Patch 的相对位置变化高度敏感（决定<strong>局部细节与邻域对齐</strong>）；</li>
+<li><strong>低频端（$k = 63$）</strong>：$\theta_{63} \approx 1.24 \times 10^{-6}$，波长 $\lambda_{63} \approx 5.06 \times 10^6$ 个位置单位，相位旋转极慢（决定<strong>超长程外推与全局衰减稳定性</strong>）。</li>
+</ul>
+<p>对比两种三轴切分方案（假设均分或近均分通道对，如 Qwen2-VL 的 16/24/24 或 3 轴等分）：</p>
+<ol>
+<li><strong>Qwen2-VL 连续分块 <code>[t...t | h...h | w...w]</code></strong>：
+<ul>
+<li>时间轴 $t$ 独占前段 $k \in [0, 15]$，其最大波长仅 $\lambda_{15} = 2\pi \cdot (10^6)^{15/64} \approx \mathbf{160}$ 步！一旦长视频或跨帧时间偏移超过数百步，时间轴所有旋转分量全部进入高频混叠区，丧失单调长程衰减能力；</li>
+<li>反之，宽度轴 $w$ 被挤到末尾低频段 $k \in [40, 63]$，其最小波长已高达 $\lambda_{40} = 2\pi \cdot (10^6)^{40/64} \approx \mathbf{35{,}325}$ 步！对于一张宽度 $W' = 39$ 个 Token 的网页截图，整行从最左到最右的相位总变化仅 $\Delta \phi = 39 \cdot \theta_{40} \approx 0.007\text{ rad}$，导致水平方向相邻字符的精细相对位置几乎不可分辨！</li>
 </ul>
 </li>
-<li><strong>Softmax 平移不变性导致的 Logit 漂移（Logit Drift）</strong>：
+<li><strong>Qwen3-VL 交错排布 <code>[t w h t w h ...]</code></strong>：
 <ul>
-<li>交叉熵损失对输出 Logits 具有平移不变性：$\text{softmax}(\mathbf{z} + c \cdot \mathbf{1}) = \text{softmax}(\mathbf{z})$。</li>
-<li>由于词表中同时存在 57,344 个文本 Token 与 8,192 个视觉 Token，在模态交替更新下，某模态对应的输出嵌入偏置与隐藏状态范数会驱动 $\log Z = \log \sum_v e^{z_v}$ 出现单向漂移（达到数十甚至上百），最终导致 <strong>BF16 指数溢出或 Softmax 梯度饱和归零</strong>。</li>
+<li>令 $t$ 取 $k \equiv 0 \pmod 3$、$w$ 取 $k \equiv 1 \pmod 3$、$h$ 取 $k \equiv 2 \pmod 3$；</li>
+<li>相邻三对通道的频率比仅为 $\theta_{k+1}/\theta_k = b^{-1/M} = (10^6)^{-1/64} \approx 0.806$，几乎处于同一数量级；</li>
+<li>因此 <strong>$t, w, h$ 三条坐标轴同时横跨从 $\lambda \approx 6\text{–}10$（极高频局部对齐）到 $\lambda \approx 3\text{–}5\times 10^6$（极低频 256K 长程外推）的完整频谱带</strong>。</li>
 </ul>
 </li>
 </ol>
-<p>Chameleon 通过两项核心架构正则化彻底根除了上述崩溃：</p>
+</div>
+<h4>平方根归一化逐 Token 损失（Square-Root-Normalized Per-Token Loss）</h4>
+<p>多模态联合训练的同一批次中，同时包含 50 Token 的短图文问答与上万 Token 的长视频理解或长思维链样本。</p>
+<div class="formula-card">
+<div class="box-label">展开推导 · Token-Mean、Sample-Mean 与 Square-Root 归一化的梯度缩放律</div>
+<p>设一个包含 $B$ 条样本的批次中，第 $i$ 条样本含 $N_i$ 个有效监督目标 Token，其逐 Token 负对数似然损失为 $\ell_{i,t}$。记单样本平均损失为 $\bar{\ell}_i = \frac{1}{N_i}\sum_{t=1}^{N_i} \ell_{i,t}$，考虑广义幂次加权目标（为样本 $i$ 的每个 Token 赋权 $w_i = N_i^{-\alpha}$）：</p>
+<p>\[
+\mathcal{L}_\alpha = \frac{\sum_{i=1}^{B} N_i^{-\alpha} \sum_{t=1}^{N_i} \ell_{i,t}}{\sum_{i=1}^{B} N_i^{1-\alpha}} = \frac{\sum_{i=1}^{B} N_i^{1-\alpha}\,\bar{\ell}_i}{\sum_{i=1}^{B} N_i^{1-\alpha}}
+\]</p>
 <ul>
-<li><strong>QK-Norm（抑制注意力层范数爆炸）</strong>：在计算缩放点积注意力前，对每个头的 Query 与 Key 向量施加可学习的 LayerNorm / RMSNorm：</li>
+<li><strong>$\alpha = 0$（标准 Token-level Mean）</strong>：样本 $i$ 的总权重正比于 <strong>$N_i$</strong>。若批内混入一条 $16{,}000$ Token 的长视频样本和一条 $50$ Token 的短指令，前者以 <strong>$320\times$</strong> 的绝对权重垄断梯度更新方向，导致短文本与精简指令能力退化；</li>
+<li><strong>$\alpha = 1$（Sample-level Mean）</strong>：样本 $i$ 的总权重恒为 <strong>$1$</strong>，单个 Token 权重为 $1/N_i$。短样本里每一个噪点 Token（如 5 Token 的 <code>&quot;Yes.&quot;</code>）的梯度被放大数百倍，引起严重梯度方差震荡；</li>
+<li><strong>$\alpha = \tfrac{1}{2}$（Qwen3-VL 平方根归一化）</strong>：每个 Token 权重为 $N_i^{-1/2}$，整条样本的总梯度权重正比于 <strong>$\sqrt{N_i}$</strong>。在上述 $16{,}000$ vs $50$ 对比中，权重比从 $320\times$ 温和压缩为 $\sqrt{16000/50} \approx \mathbf{17.9\times}$：既承认长序列包含更多信息量，又防止超长视频彻底淹没短文本信号，同时将短样本单 Token 梯度方差压低 $\sqrt{N_i}$ 倍。</li>
 </ul>
+</div>
+<h4>Qwen3-VL 四阶段预训练与后训练全景</h4>
+<p>Qwen3-VL 将预训练拆解为严格的四阶段长度递增管线，并在后训练中融合了 <a href="../lec16-rlvr-grpo/">L15–L16</a> 的全套推理强化技术（长 CoT SFT + 知识蒸馏 + RL）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">预训练阶段</th>
+<th style="text-align:left">核心目标</th>
+<th style="text-align:left">可训练模块</th>
+<th style="text-align:left">序列长度</th>
+<th style="text-align:left">Token 预算</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>S0</strong></td>
+<td style="text-align:left">视觉-语言初始对齐（Alignment）</td>
+<td style="text-align:left">仅训练 Merger 适配器</td>
+<td style="text-align:left">$8{,}192$</td>
+<td style="text-align:left"><strong>67B</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S1</strong></td>
+<td style="text-align:left">多模态基础预训练（Multimodal Pre-Training）</td>
+<td style="text-align:left">全参数（ViT + Merger + LLM）</td>
+<td style="text-align:left">$8{,}192$</td>
+<td style="text-align:left"><strong>~1T</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S2</strong></td>
+<td style="text-align:left">长上下文扩展（Long-Context Pre-Training）</td>
+<td style="text-align:left">全参数</td>
+<td style="text-align:left">$32{,}768$</td>
+<td style="text-align:left"><strong>~1T</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S3</strong></td>
+<td style="text-align:left">超长上下文适应（Ultra-Long-Context Adaptation）</td>
+<td style="text-align:left">全参数</td>
+<td style="text-align:left">$262{,}144$ (<strong>256K</strong>)</td>
+<td style="text-align:left"><strong>100B</strong></td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../../assets/images/qwen3-vl-pretraining.png" alt="Qwen3-VL 四阶段预训练调度表：从 S0 适配器对齐到 S3 262K 超长上下文适应的训练参数与 Token 预算" loading="lazy" /><figcaption>Qwen3-VL 四阶段预训练调度表：从 S0 适配器对齐到 S3 262K 超长上下文适应的训练参数与 Token 预算</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/qwen3-vl-results.png" alt="Qwen3-VL 基准评测结果：在多模态推理、文档 OCR、视频理解与长上下文任务上实现全面领先" loading="lazy" /><figcaption>Qwen3-VL 基准评测结果：在多模态推理、文档 OCR、视频理解与长上下文任务上实现全面领先</figcaption></figure>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">演进维度</th>
+<th style="text-align:left">Qwen-VL (2023)</th>
+<th style="text-align:left">Qwen2-VL (2024)</th>
+<th style="text-align:left">Qwen3-VL (2025)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>视觉编码器</strong></td>
+<td style="text-align:left">OpenCLIP <code>ViT-bigG</code> ($14\times 14$)</td>
+<td style="text-align:left">DFN 初始化 675M ViT ($14\times 14$)</td>
+<td style="text-align:left"><strong>SigLIP-2</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>分辨率与压缩器</strong></td>
+<td style="text-align:left">固定输入 + 1 层 CrossAttn 压至 256 Tokens</td>
+<td style="text-align:left">原生动态分辨率 + $2\times 2$ MLP Merger</td>
+<td style="text-align:left">原生动态分辨率 + <strong>DeepStack 跨层融合</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>位置编码与时序</strong></td>
+<td style="text-align:left">2D 绝对位置编码</td>
+<td style="text-align:left">分块式 3D <strong>M-RoPE</strong></td>
+<td style="text-align:left"><strong>交错式 M-RoPE</strong> + 显式文本时间戳</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>语言底座与上下文</strong></td>
+<td style="text-align:left">Qwen-7B</td>
+<td style="text-align:left">Qwen2（2B / 7B / 72B）</td>
+<td style="text-align:left">Qwen-3 Dense &amp; <strong>MoE（235B-A22B）</strong>，<strong>256K</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>关键工程增量</strong></td>
+<td style="text-align:left">定位词元 <code>&lt;img&gt; &lt;box&gt; &lt;ref&gt;</code></td>
+<td style="text-align:left">2 fps 视频 3D Conv（上限 16,384 Tokens）</td>
+<td style="text-align:left">平方根归一化损失 + 4 阶段预训练 + Long CoT/RL</td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p><strong>Qwen3-VL 工程结论</strong>：在公开技术报告中数据清洗细节披露有限，但大量性能跃迁同样源自庞大的数据策划工程，辅以交错 M-RoPE、DeepStack 与损失归一化等看似克制却切中底层频谱/梯度要害的架构修正，再配合大规模参数与 256K 上下文扩展（Scale up）。</p>
+</blockquote>
+<hr>
+<h2 id="4-迈向原生全模态vq-vae-离散量化与-chameleon-稳定性工程">4. 迈向原生全模态：VQ-VAE 离散量化与 Chameleon 稳定性工程</h2>
+<p>上述 CLIP/SigLIP + LLaVA / Qwen-VL 体系存在一个结构性边界：<strong>它们只能单向理解图像，无法原生生成图像</strong>（若需生图，通常要外接扩散模型管线）。<strong>Chameleon</strong>（<a href="https://arxiv.org/pdf/2405.09818">arXiv:2405.09818</a>）尝试回到第一性原理：把图像和文本全部转化为同一离散词表空间中的 <strong>离散 Token（Discrete Tokens）</strong>，让单个自回归 Transformer 以完全统一的方式完成任意交错的图文理解与生成。</p>
+<figure class="book-figure"><img src="../../assets/images/chameleon.png" alt="Chameleon 混合模态早期融合架构：(a) 混合模态预训练接收交错图文；(b) 混合模态自回归生成同时输出文本与图像 Token，并经图像反分词器还原像素" loading="lazy" /><figcaption>Chameleon 混合模态早期融合架构：(a) 混合模态预训练接收交错图文；(b) 混合模态自回归生成同时输出文本与图像 Token，并经图像反分词器还原像素</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/chameleon-example.png" alt="Chameleon 混合模态交错生成示例：单个模型在一次前向自回归中无缝交错输出自然语言文本与定制生成图像" loading="lazy" /><figcaption>Chameleon 混合模态交错生成示例：单个模型在一次前向自回归中无缝交错输出自然语言文本与定制生成图像</figcaption></figure>
+<h3 id="41-vq-vae-离散视觉分词器与-4726times-有损比特压缩代价">4.1 VQ-VAE 离散视觉分词器与 $472.6\times$ 有损比特压缩代价</h3>
+<p>为了能用标准 LM Head Softmax 预测并采样图像，视觉编码器必须把连续像素映射为有限词表内的离散整数索引。Chameleon 沿用 <a href="https://arxiv.org/pdf/1711.00937">VQ-VAE</a> 与 <a href="https://arxiv.org/pdf/2203.13131">Make-A-Scene</a> 的向量量化框架：</p>
+<figure class="book-figure"><img src="../../assets/images/vq-vae.png" alt="VQ-VAE 工作原理：编码器输出连续网格特征，在码本中经最近邻离散量化为索引矩阵，再由解码器重构像素图像" loading="lazy" /><figcaption>VQ-VAE 工作原理：编码器输出连续网格特征，在码本中经最近邻离散量化为索引矩阵，再由解码器重构像素图像</figcaption></figure>
+<ol>
+<li><strong>编码与最近邻量化</strong>：给定图像 $x \in \mathbb{R}^{H \times W \times 3}$，编码器输出连续潜在网格 $z_e(x) \in \mathbb{R}^{h \times w \times D}$。在可学习码本 $E = \{\mathbf{e}_1, \dots, \mathbf{e}_K\} \subset \mathbb{R}^D$ 中为每个空间位置寻找欧氏距离最近的码字：</li>
+</ol>
+<p>\[
+k = \arg\min_{j \in \{1,\dots,K\}} \| z_e(x) - \mathbf{e}_j \|_2, \qquad z_q(x) = \mathbf{e}_k
+\]</p>
+<ol start="2">
+<li><strong>直通估计器（Straight-Through Estimator, STE）与三项联合损失</strong>：由于 $\arg\min$ 不可微，反向传播直接绕过离散查找，令 $\frac{\partial z_q}{\partial z_e} \triangleq \mathbf{I}$（把解码器传给 $z_q$ 的梯度原封不动拷贝给 $z_e$），前向实现写作 <code>z_q = z_e + (z_q - z_e).detach()</code>。总训练目标由像素重建损失、码本更新损失与承诺损失（Commitment Loss）三部分组成：</li>
+</ol>
+<p>\[
+\mathcal{L}_{\text{VQ-VAE}} = \underbrace{\|x - \hat{x}(z_q)\|_2^2}_{\mathcal{L}_{\text{recon}}\text{（像素重构，梯度经 STE 回传编码器）}} + \underbrace{\|\text{sg}[z_e(x)] - \mathbf{e}_k\|_2^2}_{\text{码本损失：把码字拉向编码器输出}} + \beta \underbrace{\|z_e(x) - \text{sg}[\mathbf{e}_k]\|_2^2}_{\text{承诺损失：限制编码器输出无界漂移}}
+\]</p>
+<p>其中 $\text{sg}[\cdot]$ 表示停止梯度算子（Stop-Gradient）。</p>
+<ul>
+<li><strong>Chameleon 词表配置</strong>：将每张 $512 \times 512$ 图像编码为 <strong>$32 \times 32 = 1{,}024$ 个离散视觉 Token</strong>，视觉码本大小 $K = \mathbf{8{,}192}$；随后重新训练了一个包含文本词元与 8,192 个视觉词元的全新联合 <strong>BPE 分词器</strong>（总词表 $V = 65{,}536$）。</li>
+</ul>
+<div class="formula-card">
+<div class="box-label">信息论核算 · 为什么 Chameleon 的离散视觉表征在 OCR 上必然逊于连续 ViT？</div>
+<p>直接计算像素信号经过视觉前端后的<strong>最大信道比特容量（Channel Bit Budget）</strong>：</p>
+<ol>
+<li><strong>原始 $512 \times 512 \times 3$（8-bit/通道 RGB）像素比特量</strong>：
+\[B_{\text{raw}} = 512 \times 512 \times 24\text{ bits} = 6{,}291{,}456\text{ bits} \approx 786.4\text{ KB}\]</li>
+<li><strong>Chameleon VQ-VAE 离散编码容量</strong>（$1{,}024$ Tokens，每 Token 从 $K = 8{,}192 = 2^{13}$ 码字中选 1 个，上界严格为 $\log_2 K = 13\text{ bits}$）：
+\[B_{\text{VQ}} = 1{,}024 \times 13\text{ bits} = 13{,}312\text{ bits} \approx \mathbf{1.66\text{ KB}}\]
+<strong>压缩率</strong>：
+\[\text{CR}_{\text{VQ}} = \frac{6{,}291{,}456}{13{,}312} = \mathbf{472.6\times}\]</li>
+<li><strong>连续视觉编码器表征容量</strong>（以单张基础切片 SigLIP $27\times 27 = 729$ 向量、$d = 1{,}152$ 维、BF16 即 $16\text{ bits/dim}$ 计）：
+\[B_{\text{cont}} = 729 \times 1{,}152 \times 16\text{ bits} = 13{,}436{,}928\text{ bits} \approx \mathbf{1.68\text{ MB}}\]</li>
+</ol>
+<p><strong>结论</strong>：连续 ViT 通道容量比 VQ-VAE 离散索引高出约 <strong>$1{,}009\times$</strong>（即便扣除浮点冗余仍高出 2 个数量级以上）。在密集文档 OCR 场景中，一个 $16\times 16$ 像素的 VQ 块可能同时包含多个小字笔画、标点与表格线；仅有 $8{,}192$ 个固定码字无法无损编码所有高频几何组合，量化过程只能保留低频色块与粗轮廓，导致细粒度字符信息在进入 Transformer 之前就被永久销毁。</p>
+</div>
+<hr>
+<h3 id="42-联合预训练配比跨模态熵不对称与-qk-norm-z-loss-救赎">4.2 联合预训练配比、跨模态熵不对称与 QK-Norm / z-loss 救赎</h3>
+<p>Chameleon 的两阶段大规模联合预训练数据配比如下：</p>
+<ul>
+<li><strong>Stage 1（占 80% 训练预算）</strong>：大规模无监督多模态预训练，总计约 <strong>4.8T Tokens</strong>，包含 <strong>2.9T 纯文本 Tokens</strong>、<strong>1.5T 图文配对 Tokens</strong> 与 <strong>400B 图文交错 Tokens</strong>；</li>
+<li><strong>Stage 2（占 20% 训练预算）</strong>：<strong>50% Stage 1 数据 + 50% 高质量精选数据</strong>退火微调。</li>
+</ul>
+<p>使用下方资源核算组件，可以直观估算 Chameleon 34B（Stage 1 约 4.8T Tokens）或 Qwen3-VL 70B（约 2.2T Tokens）大规模多模态预训练的算力账本与集群耗时：</p>
+<div class="interactive-widget" data-widget="cs336-accounting"></div>
+<blockquote>
+<p><strong>动手观察建议</strong>：</p>
+<ol>
+<li>核验 <strong>Chameleon 34B Stage 1</strong>：将参数量设为 <code>34 B</code>、Token 量设为 <code>4.8 T</code>、H100 卡数设为 <code>1024 卡</code> —— 总计算量约 <code>979.2 × 10²¹ FLOPs</code>（近 $10^{24}$ 量级），在 45% MFU 下需连续训练约 <strong>24.9 天</strong>；</li>
+<li>核验 <strong>Qwen3-VL 类 70B 预训练（~2.2T Tokens）</strong>：将参数量拉至 <code>70 B</code>、Token 量设为 <code>2.2 T</code>，观察总算力跃升至 <code>924 × 10²¹ FLOPs</code> 且静态显存达 <code>1120 GB</code>（至少需 18 卡切分）。</li>
+</ol>
+</blockquote>
+<h4>跨模态训练稳定性危机：熵不对称、Norm Growth 与 Logit Drift</h4>
+<p>当 Chameleon 将文本 Token 与 VQ 图像 Token 混入<strong>同一组 Transformer 权重与共享输出 Softmax 头</strong>从零联合训练时，模型在训练中期会反复遭遇剧烈的损失尖峰（Loss Spikes）甚至彻底发散。其底层优化动力学由两大连锁机制驱动：</p>
+<ol>
+<li><strong>条件熵与梯度统计量的剧烈不对称</strong>：
+<ul>
+<li><strong>文本 Token</strong> 具备强语法与语义约束，条件分布尖锐（<strong>低熵</strong>）；</li>
+<li><strong>VQ 图像 Token</strong> 在空间上高度平滑冗余，码本中存在大量视觉近义码字，条件分布平坦（<strong>高熵</strong>，交叉熵基线远高于文本）。</li>
+<li>在共享注意力投影权重 $W_Q, W_K$ 与共享残差流时，高熵图像流与低熵文本流向内部激活注入了尺度冲突的梯度，触发<strong>残差流激活范数随步数单调膨胀（Norm Growth）</strong>——而标准 Pre-Norm（参见 <a href="../lec03-architectures/">L03 架构演进</a>）只归一化进入注意力的输入 $X$，<strong>并不约束权重矩阵 $W_Q, W_K$ 自身范数与输出 Logit 尺度的增长</strong>。</li>
+</ul>
+</li>
+<li><strong>Softmax 平移不变性引发的 Logit 漂移（Logit Drift）</strong>：
+<ul>
+<li>由于 $\text{softmax}(\mathbf{z} + c\cdot\mathbf{1}) = \text{softmax}(\mathbf{z})$，纯交叉熵无法感知所有 Logits 的整体平移；</li>
+<li>在 57,344 个文本词元与 8,192 个图像词元交替更新同一输出头的过程中，跨模态权重衰减与梯度不平衡会推动配分函数 $\log Z = \log \sum_v e^{z_v}$ 单向漂移至数十甚至上百，最终触发 <strong>BF16 指数溢出或 Softmax 梯度饱和归零</strong>。</li>
+</ul>
+</li>
+</ol>
+<div class="formula-card">
+<div class="box-label">展开推导 · QK-Norm 锁死注意力方差与 z-loss 打破 Softmax 平移不变性</div>
+<p>Chameleon 引入两项正交的架构稳态机制根除训练崩溃：</p>
+<p><strong>机制 1：QK-Norm（截断注意力层范数放大回路）</strong>
+在计算缩放点积注意力之前，对每个头的 Query 与 Key 向量施加可学习的 LayerNorm / RMSNorm：</p>
 <p>\[
 \text{Attention}(Q, K, V) = \text{softmax}\!\left( \frac{\text{LayerNorm}(Q)\,\text{LayerNorm}(K)^\top}{\sqrt{d_{\text{head}}}} \right) V
 \]</p>
-<p>这使 $\tilde{Q}\tilde{K}^\top / \sqrt{d_{\text{head}}}$ 的方差被严格锁死在 $O(1)$ 量级，截断了残差流范数增长向注意力温度的反馈放大回路。</p>
+<p>设归一化后向量各分量零均值、单位方差，则内积 $\tilde{\mathbf{q}}_i^\top \tilde{\mathbf{k}}_j / \sqrt{d_{\text{head}}}$ 的方差被严格钉死在 $O(1)$，即便残差流或 $W_Q, W_K$ 权重范数因跨模态梯度冲突而缓慢增长，注意力对数几率也不会发散至饱和区。</p>
+<p><strong>机制 2：z-loss 正则化（给输出配分函数 $\log Z$ 装上回归弹簧）</strong>
+在交叉熵损失上附加对数配分函数平方惩罚（典型系数 $\lambda_z \approx 10^{-5}\text{–}10^{-4}$）：</p>
+<p>\[
+\mathcal{L}_{\text{total}}(\mathbf{z}, y) = \underbrace{-z_y + \log Z}_{\mathcal{L}_{\text{CE}}} + \underbrace{\lambda_z (\log Z)^2}_{\mathcal{L}_z}, \qquad Z = \sum_{v=1}^{V} \exp(z_v)
+\]</p>
+<p>记归一化概率 $p_v = \frac{\exp(z_v)}{Z}$，利用 $\frac{\partial \log Z}{\partial z_v} = p_v$ 求偏导：</p>
+<p>\[
+\frac{\partial \mathcal{L}_{\text{total}}}{\partial z_v} = \left(p_v - \mathbb{I}[v = y]\right) + 2\lambda_z (\log Z)\,p_v = \left(1 + 2\lambda_z \log Z\right) p_v - \mathbb{I}[v = y]
+\]</p>
+<p>对全词表 $v = 1 \dots V$ 求和（衡量沿全 1 平移方向 $\mathbf{1}$ 的合力）：</p>
 <ul>
-<li><strong>z-loss 正则化（锚定输出 Logit 配分函数）</strong>：在常规交叉熵损失上增加对 Logit 对数配分函数 $\log Z(\mathbf{z}) = \log \sum_{v=1}^V \exp(z_v)$ 的二次惩罚：</li>
+<li><strong>纯交叉熵</strong>：$\sum_{v=1}^{V} \frac{\partial \mathcal{L}_{\text{CE}}}{\partial z_v} = \sum_v p_v - 1 = 1 - 1 \equiv \mathbf{0}$ —— 平移方向无任何回复力，Logit 可自由漂移至溢出；</li>
+<li><strong>加入 z-loss 后</strong>：</li>
 </ul>
 <p>\[
-\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{CE}} + \lambda_z \left( \log \sum_{v=1}^{V} \exp(z_v) \right)^2, \qquad (\text{典型值 } \lambda_z \approx 10^{-5} \sim 10^{-4})
+\sum_{v=1}^{V} \frac{\partial \mathcal{L}_{\text{total}}}{\partial z_v} = 2\lambda_z (\log Z)\sum_{v=1}^{V} p_v = \mathbf{2\lambda_z \log Z}
 \]</p>
-<p>z-loss 直接打破了 Softmax 的平移自由度，强制将 $\log Z$ 锚定在 $0$ 附近，阻止不同模态之间发生整体 Logit 漂移。</p>
-<div class="callout"><p><strong>工程实战避坑：为什么纯 Pre-Norm 在混合模态/超大模型中还不够？</strong></p>
-<p>第三讲介绍的 Pre-RMSNorm 虽然能稳定残差流输入的尺度，但 <strong>Pre-Norm 只归一化了进入 Attention 前的 $X$，并没有限制 $W_Q$ 和 $W_K$ 权重矩阵本身范数持续增长</strong>，也没有限制最后一层输出 Logits $\mathbf{z} = W_{\text{head}} h_L$ 的整体偏移。当文本与高熵图像/视频流共享主干时，不同模态的梯度范数比失衡会加速 $W_Q, W_K$ 膨胀与 Logit 漂移——因此 <strong>QK-Norm + z-loss</strong>（乃至如 DeepSeek/Chameleon/Qwen3 进一步配合模态专属路由或 MoE）已成为现代原生多模态预训练的标配稳态套件。</p>
+<p>当 Logits 整体正向漂移（$\log Z > 0$）时，总梯度为正，优化器沿负梯度方向统一拉低全部 Logits；当负向漂移（$\log Z < 0$）时统一抬升，将 $\log Z$ 精准锚定在 $0$ 附近，彻底杜绝跨模态 Logit 漂移。</p>
 </div>
-<div class="callout"><p><strong>前沿架构收敛：从 Chameleon 到 Transfusion 与 MoE 路由</strong></p>
-<p>为了同时拿下“高保真理解”和“高质量生成”，当前最前沿的原生全模态系统开始采用两种解耦策略：</p>
+<hr>
+<h2 id="5-全讲系统总结与前沿架构收敛">5. 全讲系统总结与前沿架构收敛</h2>
+<p>综合 CLIP/SigLIP、LLaVA/Qwen-VL 与 Chameleon 的工程经验，三大技术路线的权衡全景如下：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">架构范式</th>
+<th style="text-align:left">代表系统</th>
+<th style="text-align:left">视觉表征形态</th>
+<th style="text-align:left">理解 / OCR 精度</th>
+<th style="text-align:left">原生图像生成</th>
+<th style="text-align:left">核心工程挑战</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>晚期融合连续适配器</strong></td>
+<td style="text-align:left">LLaVA-OneVision / Qwen2-VL / Qwen3-VL</td>
+<td style="text-align:left">连续高维特征（SigLIP / DFN-ViT + Merger）</td>
+<td style="text-align:left"><strong>极高（SOTA）</strong></td>
+<td style="text-align:left">不支持（需外接生成管线）</td>
+<td style="text-align:left">动态分辨率 Token 预算、3D M-RoPE 频谱、长视频梯度平衡</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>早期融合离散自回归</strong></td>
+<td style="text-align:left">Chameleon</td>
+<td style="text-align:left">离散 VQ-VAE Token（$K=8{,}192$）</td>
+<td style="text-align:left">中等（$472.6\times$ 有损量化损失细节）</td>
+<td style="text-align:left"><strong>原生统一自回归</strong></td>
+<td style="text-align:left">跨模态熵不对称引发的范数增长与 Logit 漂移（需 QK-Norm + z-loss）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>混合连续-扩散原生全模态</strong></td>
+<td style="text-align:left">Transfusion / 前沿 Omni 趋势</td>
+<td style="text-align:left">连续编码器输入 + 连续潜在空间扩散输出</td>
+<td style="text-align:left"><strong>高保真理解</strong></td>
+<td style="text-align:left"><strong>高保真连续扩散生成</strong></td>
+<td style="text-align:left">因果文本注意力与双向图像扩散注意力的协同调度及模态路由（MoE）</td>
+</tr>
+</tbody>
+</table></div>
+<div class="takeaway">
+<p><strong>Lecture 17 五条核心工程结论</strong></p>
 <ol>
-<li><strong>目标解耦（Transfusion 范式）</strong>：同一 Transformer 主干内，文本 Token 保留因果掩码与交叉熵损失，而连续图像 Latent 块内使用双向注意力并接<strong>扩散/流匹配损失（Diffusion / Flow Matching Loss）</strong>，绕开 VQ-VAE 的 $472\times$ 有损离散瓶颈；</li>
-<li><strong>容量解耦（Mixture-of-Modality-Experts）</strong>：在共用 Self-Attention 融合跨模态信息的同时，为文本和视觉分别设置独立的 FFN 专家（或独立的 LayerNorm），从参数物理隔离层面消除梯度冲突。</li>
+<li><strong>全模态是前沿基座的必然形态</strong>：下一代前沿基础模型不再是纯文本 LLM，而是原生多模态 / 全模态（Omni）系统；</li>
+<li><strong>核心瓶颈始终在于非文本表征编码</strong>：如何将连续高维物理信号转为既紧凑又无损细节的 Token 序列，决定了多模态模型的性能上限；</li>
+<li><strong>理解与生成存在本质张力</strong>：<strong>视觉理解</strong>需要高保真语义与局部细粒度连续表征，而<strong>视觉生成</strong>要求可采样的像素级细节重建——纯离散 VQ 词表在这两者之间存在天然剪刀差；</li>
+<li><strong>多模态联合训练必须精细管理密度与熵失衡</strong>：图像与视频单位 Token 的信息密度远低于文本且条件熵更高，必须借助平方根损失归一化、QK-Norm、z-loss 乃至模态专属路由维持训练稳态；</li>
+<li><strong>工业界架构收敛方向</strong>：<strong>连续视觉编码器（负责高保真理解） + 统一 Transformer 主干 + 扩散/流匹配生成头（负责高质量图像与视频生成）</strong>，正成为兼顾理解精度与生成保真度的最优工程汇合点。</li>
 </ol>
 </div>
 <hr>
-<h2 id="三深度推导与系统核算练习含完整解答">三、深度推导与系统核算练习（含完整解答）</h2>
-<details class="problem-details"><summary>练习 1：CLIP 全局 Softmax vs SigLIP 分块环形的分布式显存与通信核算</summary><div class="details-body"><p><strong>题目</strong>：设全局训练批次 $B = 32{,}768$，采用 $P = 64$ 张 GPU 做纯数据并行（每卡本地样本数 $m = B/P = 512$），多模态投影后嵌入维度 $d_e = 1024$（BF16 存储，每元素 $2$ Bytes）。</p>
+<h2 id="6-深度推导与系统核算练习含完整解答">6. 深度推导与系统核算练习（含完整解答）</h2>
+<details class="problem-details"><summary>练习 1：CLIP 全局 Softmax vs SigLIP 分块环形的分布式显存、通信与初始偏置核算</summary><div class="details-body"><p><strong>题目</strong>：设全局训练批次 $B = 32{,}768$，采用 $P = 64$ 张 GPU 做纯数据并行（每卡本地样本数 $m = B/P = 512$），多模态投影后嵌入维度 $d_e = 1{,}024$（BF16 存储，每元素 $2\text{ Bytes}$）。</p>
 <ol>
-<li>在 <strong>CLIP</strong>（行切分全局相似度计算）中，每张 GPU 需要通过 <code>AllGather</code> 收集多少字节的嵌入数据？单卡局部生成的相似度矩阵维度是多少，在 FP32 下（为保证 Softmax 数值稳定）仅该矩阵前向激活占多少显存？</li>
-<li>在 <strong>SigLIP</strong>（分块环形并行）中，每步点对点环形通信单卡发送多少字节？单卡在任意时刻仅驻留多大的相似度分块矩阵，FP32 显存占用多少？对比 CLIP 降低了多少倍？</li>
-<li>若将全局 Batch Size 暴增至 $B = 524{,}288$（$P = 64$ 卡不变，$m = 8{,}192$），分别计算 CLIP 与 SigLIP 的单卡相似度矩阵 FP32 显存，并说明为什么 CLIP 在此规模下极易 OOM。</li>
+<li>在 <strong>CLIP</strong>（行切分全局相似度计算）中，每张 GPU 需通过 <code>AllGather</code> 收集多少字节的嵌入数据？单卡局部生成的相似度矩阵维度是多少，在 FP32 下（保证 Softmax 数值稳定）仅该矩阵前向激活占多少显存？</li>
+<li>在 <strong>SigLIP</strong>（分块环形并行）中，每步点对点环形通信单卡发送多少字节？单卡任意时刻仅驻留多大的相似度分块矩阵，FP32 显存占多少？相比 CLIP 降低多少倍？</li>
+<li>若全局批次扩大到 $B = 524{,}288$（$P = 64$ 不变，$m = 8{,}192$），分别计算 CLIP 与 SigLIP 的单卡相似度矩阵 FP32 显存，并计算此批次规模下 SigLIP 理论零漂移初始偏置 $b^*$。</li>
 </ol>
 <hr>
 <p><strong>完整推导与解答</strong>：</p>
 <ol>
 <li>
-<p><strong>CLIP 核算（$B = 32{,}768, P = 64, m = 512, d_e = 1024$）</strong>：</p>
+<p><strong>CLIP 核算（$B = 32{,}768, P = 64, m = 512, d_e = 1{,}024$）</strong>：</p>
 <ul>
-<li><strong>嵌入通信量</strong>：单卡持有本地图像嵌入 $\mathbf{U}_r \in \mathbb{R}^{512 \times 1024}$ 与文本嵌入 $\mathbf{V}_r \in \mathbb{R}^{512 \times 1024}$。若采用行切分计算 $\mathcal{L}_{I\to T}$ 与 $\mathcal{L}_{T\to I}$，需通过 <code>AllGather</code> 收集全部 $64$ 张卡上的嵌入（实际收发量为 $(P-1)/P \approx 1$ 倍全量）：
-<ul>
-<li>全量图像嵌入大小 $= 32{,}768 \times 1024 \times 2\text{ B} = 67{,}108{,}864\text{ B} = \mathbf{64\text{ MiB}}$；</li>
-<li>若双向同时收集图像和文本嵌入，总收集缓冲区 $= 2 \times 64\text{ MiB} = \mathbf{128\text{ MiB}}$（含 <code>AllGather</code> 通信量约 $126\text{ MiB}$）。</li>
-</ul>
-</li>
-<li><strong>单卡相似度矩阵显存</strong>：若每卡负责 $m = 512$ 行对全部 $B = 32{,}768$ 列（以及对称矩阵 $512 \times 32{,}768$），单卡相似度矩阵形状为 $[512, 32{,}768]$（双向各一或共两份）：
-<ul>
-<li>单份 FP32 显存 $= 512 \times 32{,}768 \times 4\text{ B} = 67{,}108{,}864\text{ B} = \mathbf{64\text{ MiB}}$（双向 $+ $ 反向传播保留概率矩阵通常达数倍，约 $256\text{ MiB}$）。</li>
-</ul>
-</li>
-<li><em>注：若某实现未行切分而在各卡物化完整 $[B, B]$，单矩阵即达 $32768^2 \times 4 = 4\text{ GiB}$。</em></li>
+<li><strong>嵌入通信缓冲区</strong>：单卡需通过 <code>AllGather</code> 汇聚全量图像与文本嵌入：
+\[\text{单模态全量缓冲} = 32{,}768 \times 1{,}024 \times 2\text{ B} = 67{,}108{,}864\text{ B} = \mathbf{64\text{ MiB}}\]
+双向同时汇聚图像和文本嵌入，总缓冲 $= 2 \times 64\text{ MiB} = \mathbf{128\text{ MiB}}$（实际网络接收量 $\frac{63}{64} \times 128 = 126\text{ MiB}$）。</li>
+<li><strong>单卡相似度矩阵显存</strong>：每卡负责本地 $m = 512$ 行对全部 $B = 32{,}768$ 列，形状 $[512, 32{,}768]$：
+\[\text{单份 FP32 显存} = 512 \times 32{,}768 \times 4\text{ B} = 67{,}108{,}864\text{ B} = \mathbf{64\text{ MiB}}\]
+计入对称方向（$T\to I$）及反向传播 Softmax 概率缓存，实际开销约 $2\text{–}4\times$（$128\text{–}256\text{ MiB}$）。（若未行切分而在各卡物化完整 $[B, B]$，单矩阵即达 $32768^2 \times 4\text{ B} = 4\text{ GiB}$。）</li>
 </ul>
 </li>
 <li>
 <p><strong>SigLIP 分块环形并行核算</strong>：</p>
 <ul>
-<li><strong>单步 P2P 通信量</strong>：每步环移仅发送一个本地文本分块 $\mathbf{V}_{\text{chunk}} \in \mathbb{R}^{512 \times 1024}$（BF16）：
-\[512 \times 1024 \times 2\text{ B} = 1{,}048{,}576\text{ B} = \mathbf{1\text{ MiB/step}}\]
-全轮 $63$ 步总通信量 $63\text{ MiB}$，且每步通信与上一分块的 MatMul 及 <code>log_sigmoid</code> 反向梯度计算异步重叠，无需全量 <code>AllGather</code> 缓冲区！</li>
-<li><strong>单卡峰值相似度矩阵显存</strong>：每步仅计算 $m \times m = [512, 512]$ 局部块，算完损失与梯度立刻释放（或重计算）：
+<li><strong>单步 P2P 环移通信量</strong>：每步仅传递一个本地文本块 $\mathbf{V}_{\text{chunk}} \in \mathbb{R}^{512 \times 1024}$（BF16）：
+\[512 \times 1{,}024 \times 2\text{ B} = 1{,}048{,}576\text{ B} = \mathbf{1\text{ MiB/step}}\]
+全轮 $63$ 步累计 $63\text{ MiB}$，且全程与本地矩阵乘及 <code>log_sigmoid</code> 反向计算异步重叠，无需 $128\text{ MiB}$ 全量聚集缓冲。</li>
+<li><strong>单卡峰值相似度矩阵显存</strong>：仅驻留当前 $m \times m = [512, 512]$ 局部块，算完即释：
 \[512 \times 512 \times 4\text{ B} = 1{,}048{,}576\text{ B} = \mathbf{1\text{ MiB}}\]
-相比行切分 CLIP 降低 <strong>$64\times$（即设备数 $P$ 倍）</strong>，相比全量物化降低 $4096\times$。</li>
+相比行切分 CLIP 降低 <strong>$64\times$（即设备数 $P$ 倍）</strong>，相比全量物化降低 $4{,}096\times$。</li>
 </ul>
 </li>
 <li>
-<p><strong>极端超大批次（$B = 524{,}288, P = 64, m = 8{,}192$）对比</strong>：</p>
+<p><strong>极端超大批次（$B = 524{,}288, P = 64, m = 8{,}192$）与最优初始偏置 $b^*$</strong>：</p>
 <ul>
-<li><strong>CLIP（行切分）</strong>：单卡单个 $[8{,}192, 524{,}288]$ FP32 Logit 矩阵 $= 8192 \times 524288 \times 4\text{ B} = 16\text{ GiB}$！加上对称方向（$T\to I$）及 Softmax 前向激活/梯度缓存（通常需 $2\sim 3\times$ 缓冲），单单一个损失层就吞掉 <strong>$32\sim 48\text{ GiB}$ HBM</strong>，叠加 ViT/Text-Encoder 的高分辨率激活图必然直接 OOM。</li>
-<li><strong>SigLIP（环形分块）</strong>：单步局部块 $[8{,}192, 8{,}192]$ FP32 显存仅为：
-\[8192 \times 8192 \times 4\text{ B} = 268{,}435{,}456\text{ B} = \mathbf{256\text{ MiB}}\]
-（若进一步在单卡内对 $8192$ 再切分微块 $1024 \times 1024$，峰值可压至 <strong>$4\text{ MiB}$</strong>）。这就是 SigLIP 能够轻松扩展到 1M Batch Size 的系统根源。</li>
+<li><strong>CLIP（行切分）</strong>：单份 $[8{,}192, 524{,}288]$ FP32 矩阵 $= 8{,}192 \times 524{,}288 \times 4\text{ B} = \mathbf{16\text{ GiB}}$；叠加双向与 Softmax 反向图后仅损失层即吞掉 <strong>$32\text{–}48\text{ GiB}$ HBM</strong>，极易直接 OOM。</li>
+<li><strong>SigLIP（环形分块）</strong>：单步局部块 $[8{,}192, 8{,}192]$ FP32 显存仅为 $8{,}192^2 \times 4\text{ B} = \mathbf{256\text{ MiB}}$（若在卡内再做微块切分如 $1{,}024\times 1{,}024$，峰值仅 <strong>$4\text{ MiB}$</strong>）。</li>
+<li><strong>理论零漂移初始偏置</strong>：
+\[b^* = -\ln(B - 1) = -\ln(524{,}287) \approx \mathbf{-13.17}\]</li>
 </ul>
 </li>
 </ol>
 </div></details>
-<details class="problem-details"><summary>练习 2：视觉 Token 爆炸、KV Cache 与 Prefill 注意力算力对比（72B GQA 模型）</summary><div class="details-body"><p><strong>题目</strong>：考虑一个 72B 规模的多模态解码器（类似 Qwen2-72B 架构：$L = 80$ 层，$n_{\text{kv}} = 8$ 个 KV 头，$d_{\text{head}} = 128$，采用 BF16 存储 KV Cache，即 $2\text{ Bytes/elem}$）。现需处理一张高分辨率网页长截图，尺寸为 $W = 1092, H = 8204$ 像素。</p>
+<details class="problem-details"><summary>练习 2：高分辨率长图视觉 Token 爆炸、72B GQA KV Cache 与 Prefill 注意力算力核算</summary><div class="details-body"><p><strong>题目</strong>：考虑一个 72B 规模的多模态解码器（如 Qwen2-72B 架构：$L = 80$ 层，$n_{\text{kv}} = 8$ 个 KV 头，$d_{\text{head}} = 128$，$d_{\text{model}} = 8{,}192$，BF16 存储 KV Cache，即 $2\text{ Bytes/elem}$）。现需处理一张高分辨率网页长截图，尺寸为 $W = 1{,}092, H = 8{,}204$ 像素。</p>
 <ol>
-<li>计算该 LLM 每存储 <strong>1 个 Token</strong> 的 KV Cache 需要占用多少 Bytes（及 MiB）显存？</li>
-<li>分别计算以下三种视觉处理方案生成的视觉 Token 数 $S_{\text{vis}}$，以及该单张图片对应的 <strong>LLM 端 KV Cache 显存</strong>与 <strong>单层自我注意力矩阵 $QK^\top$ 的纯点积 FLOPs</strong>（仅考虑该图像部分自注意力 $2 \cdot S_{\text{vis}}^2 \cdot d_{\text{model}}$，取 $d_{\text{model}} = 8192$）：
+<li>计算该 LLM 每存储 <strong>1 个 Token</strong> 的 KV Cache 占用多少字节（与 KiB）？</li>
+<li>分别计算以下四种视觉方案产生的视觉 Token 数 $S_{\text{vis}}$、该单张图片对应的 <strong>LLM 端 KV Cache 显存</strong>以及 <strong>单层自注意力 $QK^\top$ 点积 FLOPs</strong>（按 $2 S_{\text{vis}}^2 d_{\text{model}}$ 核算）：
 <ul>
-<li><strong>方案 A</strong>：固定裁剪 <code>ViT-L/14@336px</code>（忽略 <code>[CLS]</code>，共 $576$ Tokens）；</li>
+<li><strong>方案 A</strong>：固定裁剪 <code>ViT-L/14@336px</code>（$576$ Tokens）；</li>
 <li><strong>方案 B</strong>：LLaVA-OneVision AnyRes（达到单图上限 $7{,}290$ Tokens）；</li>
-<li><strong>方案 C</strong>：原生动态分辨率 <code>ViT/14</code> <strong>不经</strong> $2\times 2$ 空间合并（直接输入 $14\times 14$ Patch）；</li>
-<li><strong>方案 D</strong>：Qwen2-VL 原生动态分辨率 <strong>经</strong> $2\times 2$ 空间合并（$11{,}427$ Tokens，外加 2 个边界符共 $11{,}429$ Tokens，本题按 $11{,}427$ 计算）。</li>
+<li><strong>方案 C</strong>：原生动态分辨率 <code>ViT/14</code> <strong>不做</strong> $2\times 2$ 空间合并；</li>
+<li><strong>方案 D</strong>：Qwen2-VL 原生动态分辨率 <strong>经</strong> $2\times 2$ 空间合并（忽略 2 个边界符，按纯视觉网格计算）。</li>
 </ul>
 </li>
-<li>解释为什么方案 D 相比方案 C 在 KV Cache 和 Attention FLOPs 上分别实现了 $4\times$ 与 $16\times$ 的缩减，而相比方案 A 却保留了极高文字可读性。</li>
+<li>从计算复杂度与特征抽取时机两个角度，解释为何方案 D 既能相对方案 C 缩减 $4\times$ KV Cache 与 $16\times$ Attention FLOPs，又能在长图 OCR 上远胜方案 A。</li>
 </ol>
 <hr>
 <p><strong>完整推导与解答</strong>：</p>
 <ol>
 <li>
-<p><strong>单个 Token 在 72B GQA 模型上的 KV Cache 占用</strong>：
-\[\text{KV/token} = 2 \text{ (K and V)} \times L \times n_{\text{kv}} \times d_{\text{head}} \times 2\text{ B} = 2 \times 80 \times 8 \times 128 \times 2\text{ B} = \mathbf{327{,}680\text{ Bytes}} = \mathbf{320\text{ KiB}} = 0.3125\text{ MiB}\]</p>
+<p><strong>单 Token KV Cache 显存占用</strong>：
+\[\text{KV/token} = 2\text{ (K,V)} \times 80 \times 8 \times 128 \times 2\text{ B} = \mathbf{327{,}680\text{ Bytes}} = \mathbf{320\text{ KiB}} = 0.3125\text{ MiB}\]</p>
 </li>
 <li>
-<p><strong>各方案 Token 数、KV Cache 与 Attention $QK^\top$ FLOPs</strong>：
-对于自注意力中仅 $QK^\top$（与乘 $V$ 合起来通常为 $4 S^2 d_{\text{model}}$，此处按题意聚焦单步 $QK^\top$ 即 $2 S_{\text{vis}}^2 d_{\text{model}}$，其中 $d_{\text{model}} = 8192$）：</p>
+<p><strong>四种方案的精确账本对比</strong>：</p>
 <ul>
 <li><strong>方案 A（<code>ViT-L/14@336px</code>，$S_{\text{vis}} = 576$）</strong>：
 <ul>
-<li>$\text{KV Cache} = 576 \times 320\text{ KiB} = 184{,}320\text{ KiB} = \mathbf{180\text{ MiB}}$；</li>
-<li>单层 $QK^\top$ FLOPs $= 2 \times 576^2 \times 8192 \approx \mathbf{5.44 \times 10^9\text{ FLOPs (5.44 GFLOPs)}}$。</li>
+<li>$\text{KV Cache} = 576 \times 320\text{ KiB} = \mathbf{180\text{ MiB}}$；</li>
+<li>单层 $QK^\top$ FLOPs $= 2 \times 576^2 \times 8{,}192 \approx \mathbf{5.44\text{ GFLOPs}}$。</li>
 </ul>
 </li>
-<li><strong>方案 B（LLaVA AnyRes 上限，$S_{\text{vis}} = 7{,}290$）</strong>：
+<li><strong>方案 B（LLaVA-OneVision AnyRes 上限，$S_{\text{vis}} = 7{,}290$）</strong>：
 <ul>
 <li>$\text{KV Cache} = 7{,}290 \times 320\text{ KiB} = 2{,}332{,}800\text{ KiB} \approx \mathbf{2.22\text{ GiB}}$；</li>
-<li>单层 $QK^\top$ FLOPs $= 2 \times 7{,}290^2 \times 8192 \approx \mathbf{8.71 \times 10^{11}\text{ FLOPs (871 GFLOPs)}}$。</li>
+<li>单层 $QK^\top$ FLOPs $= 2 \times 7{,}290^2 \times 8{,}192 \approx \mathbf{871\text{ GFLOPs}}$。</li>
 </ul>
 </li>
 <li><strong>方案 C（原生 <code>ViT/14</code> 不合并）</strong>：
 <ul>
-<li>$S_{\text{vis}} = \frac{8204}{14} \times \frac{1092}{14} = 586 \times 78 = \mathbf{45{,}708}$ Tokens；</li>
-<li>$\text{KV Cache} = 45{,}708 \times 320\text{ KiB} = 14{,}626{,}560\text{ KiB} \approx \mathbf{13.95\text{ GiB}}$（单张图几乎占满多张卡 KV 空间，全 80 层计算量惊人）；</li>
-<li>单层 $QK^\top$ FLOPs $= 2 \times 45{,}708^2 \times 8192 \approx \mathbf{3.42 \times 10^{13}\text{ FLOPs (34.2 TFLOPs)}}$；全 80 层仅 $QK^\top$ 即高达 $2.74\text{ PFLOPs}$！</li>
+<li>$S_{\text{vis}} = \frac{8{,}204}{14} \times \frac{1{,}092}{14} = 586 \times 78 = \mathbf{45{,}708}$ Tokens；</li>
+<li>$\text{KV Cache} = 45{,}708 \times 320\text{ KiB} \approx \mathbf{13.95\text{ GiB}}$；</li>
+<li>单层 $QK^\top$ FLOPs $= 2 \times 45{,}708^2 \times 8{,}192 \approx \mathbf{34.2\text{ TFLOPs}}$（全 80 层仅 $QK^\top$ 就达 $2.74\text{ PFLOPs}$！）。</li>
 </ul>
 </li>
 <li><strong>方案 D（Qwen2-VL 原生动态分辨率 + $2\times 2$ 合并）</strong>：
 <ul>
-<li>$S_{\text{vis}} = \frac{8204}{28} \times \frac{1092}{28} = 293 \times 39 = \mathbf{11{,}427}$ Tokens；</li>
-<li>$\text{KV Cache} = 11{,}427 \times 320\text{ KiB} = 3{,}656{,}640\text{ KiB} \approx \mathbf{3.49\text{ GiB}}$；</li>
-<li>单层 $QK^\top$ FLOPs $= 2 \times 11{,}427^2 \times 8192 \approx \mathbf{2.14 \times 10^{12}\text{ FLOPs (2.14 TFLOPs)}}$。</li>
+<li>$S_{\text{vis}} = \frac{8{,}204}{28} \times \frac{1{,}092}{28} = 293 \times 39 = \mathbf{11{,}427}$ Tokens；</li>
+<li>$\text{KV Cache} = 11{,}427 \times 320\text{ KiB} \approx \mathbf{3.49\text{ GiB}}$；</li>
+<li>单层 $QK^\top$ FLOPs $= 2 \times 11{,}427^2 \times 8{,}192 \approx \mathbf{2.14\text{ TFLOPs}}$。</li>
 </ul>
 </li>
 </ul>
 </li>
 <li>
-<p><strong>系统结论</strong>：</p>
+<p><strong>系统原理解析</strong>：</p>
 <ul>
-<li>将空间上相邻 $2\times 2 = 4$ 个 $14\times 14$ Patch 经 MLP 拼接融合后，序列长度压缩为原来的 $1/4$：
-<ul>
-<li><strong>线性开销项（KV Cache、FFN 与线性投影 FLOPs）直接下降 $4\times$</strong>（$13.95\text{ GiB} \to 3.49\text{ GiB}$）；</li>
-<li><strong>二次方开销项（自注意力 $QK^\top$ 与 $PV$ FLOPs）直接下降 $4^2 = 16\times$</strong>（$34.2\text{ TFLOPs} \to 2.14\text{ TFLOPs}$）。</li>
-</ul>
-</li>
-<li>同时，$2\times 2$ MLP 合并是在 <strong>ViT 已充分提取局部 $14\times 14$ 像素特征并做完多层全局自注意力交互之后</strong> 才压缩通道维度的，并未丢弃 $14\times 14$ 颗粒度的文字笔画语义（只是把 $4$ 个相邻语义向量拼接压缩进同一高维特征向量），因此相比强行缩放到 $336\times 336$ 的方案 A，在长图 OCR 上保留了近乎无损的可读性。</li>
+<li>将空间相邻的 $2\times 2 = 4$ 个 Patch 经 MLP 融合后，LLM 侧序列长度降至 $1/4$，因此<strong>线性开销项（KV Cache、QKV/FFN 投影）下降 $4\times$</strong>，<strong>二次方开销项（$QK^\top$ 与 $PV$ 注意力算力）下降 $4^2 = 16\times$</strong>；</li>
+<li>关键在于 $2\times 2$ 合并发生在 <strong>ViT 完成全部 $14\times 14$ 细粒度卷积切块与多层全局自注意力交互之后</strong>，四个相邻局部语义向量被拼接进高维向量中并未发生像素级混叠销毁；而方案 A 在像素入口直接把 $8{,}204$ 像素压成 $336$ 像素（缩放超 $24\times$），字符笔画在进入网络前即已彻底糊掉。</li>
 </ul>
 </li>
 </ol>
 </div></details>
-<details class="problem-details"><summary>练习 3：Chameleon 早期融合中的 z-loss 梯度推导与 VQ-VAE 信息压缩核算</summary><div class="details-body"><p><strong>题目</strong>：在 Chameleon 混合模态预训练中，设某一预测位置的词表未归一化对数几率为 $\mathbf{z} \in \mathbb{R}^V$（词表总大小 $V = 65{,}536$，其中 $57{,}344$ 个文本 Token + $8{,}192$ 个 VQ 图像 Token），目标真实类别索引为 $y$。标准交叉熵加 z-loss 的联合损失定义为：</p>
-<p>\[
-\mathcal{L}(\mathbf{z}, y) = -\log \frac{\exp(z_y)}{Z} + \lambda_z (\log Z)^2, \qquad Z = \sum_{v=1}^{V} \exp(z_v)
-\]</p>
+<details class="problem-details"><summary>练习 3：Interleaved M-RoPE 波长频谱边界与平方根归一化梯度平衡推导</summary><div class="details-body"><p><strong>题目</strong>：</p>
 <ol>
-<li>推导损失 $\mathcal{L}(\mathbf{z}, y)$ 对第 $v$ 维 Logit $z_v$ 的梯度 $\frac{\partial \mathcal{L}}{\partial z_v}$，并证明 $\sum_{v=1}^V \frac{\partial \mathcal{L}}{\partial z_v}$ 不再恒等于 $0$（对比纯交叉熵），从而解释其如何消除“Logit 漂移（Logit Drift）”。</li>
-<li>设某 $512 \times 512$ 图像输入 Chameleon VQ-VAE，编码为 $32 \times 32$ 网格的离散码字索引（码本 $K = 8{,}192$）。对比一张连续存储的 BF16 ViT 网格特征（假设如 SigLIP 保留 $27\times 27$ 网格，每向量 $d = 1152$ 维 BF16 浮点），计算二者的总比特容量差异，并解释为什么离散化会显著削弱 OCR 任务性能。</li>
+<li>设注意力头维度 $d_{\text{head}} = 128$（共 $M = 64$ 个旋转对），RoPE 基频 $b = 10^6$。若采用三轴分块 M-RoPE，给时间轴 $t$ 分配 $k \in [0, 15]$、高度轴 $h$ 分配 $k \in [16, 39]$、宽度轴 $w$ 分配 $k \in [40, 63]$，计算宽度轴 $w$ 的<strong>最小波长</strong> $\lambda_{\min}^{(w)}$ 与时间轴 $t$ 的<strong>最大波长</strong> $\lambda_{\max}^{(t)}$。再计算采用 Qwen3-VL 交错排布（$k \equiv 0, 1, 2 \pmod 3$）后宽度轴 $w$ 的最小与最大波长区间。</li>
+<li>设某多模态训练批次仅含 2 条样本：样本 1 为短图文问答（$N_1 = 64$ 个有效监督 Token），样本 2 为超长视频理解（$N_2 = 16{,}384$ 个有效监督 Token）。分别计算在 <strong>Token-level Mean</strong>、<strong>Sample-level Mean</strong> 与 <strong>Qwen3-VL 平方根归一化</strong>下，样本 2 与样本 1 的总损失权重比，以及样本 1 单个 Token 相对样本 2 单个 Token 的梯度放大倍数。</li>
 </ol>
 <hr>
 <p><strong>完整推导与解答</strong>：</p>
 <ol>
 <li>
-<p><strong>z-loss 梯度推导与漂移抑制机理</strong>：
-设归一化概率分布为 $p_v = \frac{\exp(z_v)}{Z}$。
-首先计算 $\log Z$ 对 $z_v$ 的偏导数：
-\[\frac{\partial \log Z}{\partial z_v} = \frac{1}{Z} \exp(z_v) = p_v\]
-交叉熵部分 $\mathcal{L}_{\text{CE}} = -z_y + \log Z$ 的梯度为：
-\[\frac{\partial \mathcal{L}_{\text{CE}}}{\partial z_v} = p_v - \mathbb{I}[v = y]\]
-对所有 $v$ 求和：$\sum_{v=1}^V (p_v - \mathbb{I}[v = y]) = 1 - 1 = 0$。这正是纯交叉熵具备全局平移自由度（梯度向量与全 1 向量 $\mathbf{1}$ 正交，$\mathbf{1}^\top \nabla_{\mathbf{z}}\mathcal{L}_{\text{CE}} = 0$）的数学根源——优化器无法感知所有 Logits 同时加上一个常数偏移 $c$！</p>
-<p>加入 z-loss 项 $\mathcal{L}_z = \lambda_z (\log Z)^2$ 后，求导得：
-\[\frac{\partial \mathcal{L}_z}{\partial z_v} = 2\lambda_z (\log Z) \cdot \frac{\partial \log Z}{\partial z_v} = 2\lambda_z (\log Z) p_v\]
-因此联合梯度的完整表达式为：
-\[\frac{\partial \mathcal{L}}{\partial z_v} = \left(1 + 2\lambda_z \log Z\right) p_v - \mathbb{I}[v = y]\]
-对全词表求和：
-\[\sum_{v=1}^{V} \frac{\partial \mathcal{L}}{\partial z_v} = 2\lambda_z \log Z \sum_{v=1}^V p_v = 2\lambda_z \log Z\]
-<strong>物理意义</strong>：</p>
+<p><strong>M-RoPE 波长区间对比</strong>（$\lambda_k = 2\pi \cdot (10^6)^{k/64} = 2\pi \cdot 10^{6k/64}$）：</p>
 <ul>
-<li>当混合模态训练导致某模态输出 Logits 整体正向漂移（$Z \gg 1 \implies \log Z > 0$）时，全词表梯度之和为正，优化器将沿负梯度方向统一拉低全部 Logits，直至 $\log Z \to 0$；</li>
-<li>当整体负向漂移（$\log Z < 0$）时，梯度之和为负，优化器统一抬升 Logits。z-loss 犹如给配分函数 $\log Z$ 装上了一根弹簧，精确锚定数值尺度以防止 BF16 溢出。</li>
+<li><strong>分块式 M-RoPE</strong>：
+<ul>
+<li>时间轴最大波长（$k = 15$）：
+\[\lambda_{\max}^{(t)} = 2\pi \cdot 10^{90/64} = 2\pi \cdot 10^{1.40625} \approx 2\pi \times 25.48 \approx \mathbf{160.1}\]
+视频帧跨度一旦超过百余步，时间轴缺乏低频长程通道。</li>
+<li>宽度轴最小波长（$k = 40$）：
+\[\lambda_{\min}^{(w)} = 2\pi \cdot 10^{240/64} = 2\pi \cdot 10^{3.75} \approx 2\pi \times 5{,}623.4 \approx \mathbf{35{,}333}\]
+宽度轴完全丧失高频局部解析度，相邻网格点相位差微乎其微。</li>
+</ul>
+</li>
+<li><strong>交错式 M-RoPE</strong>（宽度轴 $w$ 对应 $k \in \{1, 4, 7, \dots, 61\}$）：
+<ul>
+<li>最小波长（$k = 1$）：$\lambda_{\min}^{(w)} = 2\pi \cdot 10^{6/64} \approx 2\pi \times 1.241 \approx \mathbf{7.80}$（精准捕获紧邻字符/Patch 相对位置）；</li>
+<li>最大波长（$k = 61$）：$\lambda_{\max}^{(w)} = 2\pi \cdot 10^{366/64} \approx 2\pi \times 5.23 \times 10^5 \approx \mathbf{3.29 \times 10^6}$（轻松覆盖 256K 超长上下文外推）。</li>
+</ul>
+</li>
 </ul>
 </li>
 <li>
-<p><strong>比特容量对比与 OCR 性能解释</strong>：</p>
+<p><strong>长短样本梯度权重比核算</strong>（$N_1 = 64, N_2 = 16{,}384 \implies N_2/N_1 = 256$）：</p>
 <ul>
-<li><strong>Chameleon 离散 VQ-VAE 表征</strong>：每个空间位置只能从 $K = 8{,}192 = 2^{13}$ 个固定原型向量中挑 1 个，携带信息量严格受限于 $\log_2 K = 13\text{ bits/token}$。总信息容量为：
-\[1{,}024 \times 13\text{ bits} = 13{,}312\text{ bits} \approx \mathbf{1.66\text{ KB}}\]</li>
-<li><strong>连续 ViT 网格表征（SigLIP 级别）</strong>：$27 \times 27 = 729$ 个连续向量，每个向量 $1152$ 维 BF16（$16\text{ bits/dim}$），总表征比特容量为：
-\[729 \times 1152 \times 16\text{ bits} = 13{,}436{,}928\text{ bits} \approx \mathbf{1.68\text{ MB}}\]</li>
-<li><strong>差异与后果</strong>：连续特征的信道表征容量比 VQ-VAE 离散索引高出约 <strong>$1{,}000\times$</strong>（即便考虑连续浮点的有效信息冗余，也至少高出两个数量级）。在密集 OCR 场景下，一个 $16 \times 16$ 像素的 VQ Patch 里可能同时包含好几个微小的字母笔画、标点符号与背景纹理；$8{,}192$ 个固定视觉码字根本无法覆盖所有可能的字符组合变体，量化过程只能保留大致的对比度与笔触轮廓而抹掉具体字符形状，导致模型从源头上就丢失了识别精细文字所需的高频视觉证据。</li>
+<li><strong>Token-level Mean（$\alpha = 0$）</strong>：
+<ul>
+<li>样本总权重比 $= N_2 / N_1 = \mathbf{256 : 1}$（长视频彻底压倒短问答）；</li>
+<li>单 Token 梯度比（样本 1 vs 样本 2）$= 1 : 1$。</li>
+</ul>
+</li>
+<li><strong>Sample-level Mean（$\alpha = 1$）</strong>：
+<ul>
+<li>样本总权重比 $= \mathbf{1 : 1}$；</li>
+<li>单 Token 梯度比（样本 1 vs 样本 2）$= (1/64) / (1/16{,}384) = \mathbf{256 : 1}$（短样本单个噪点 Token 的梯度被放大 256 倍，方差激增）。</li>
+</ul>
+</li>
+<li><strong>Qwen3-VL 平方根归一化（$\alpha = 1/2$）</strong>：
+<ul>
+<li>样本总权重比 $= \sqrt{N_2} / \sqrt{N_1} = 128 / 8 = \mathbf{16 : 1}$；</li>
+<li>单 Token 梯度比（样本 1 vs 样本 2）$= (1/\sqrt{64}) / (1/\sqrt{16{,}384}) = 128 / 8 = \mathbf{16 : 1}$。
+可见平方根归一化正好落在两种极端方案的<strong>几何平均点</strong>上，以 $16 : 1$ 的对称折中同时规避了“长序列垄断”与“短序列单点方差爆炸”。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>练习 4：Chameleon 早期融合中的 z-loss 二次曲率分析与 VQ-VAE 量化瓶颈</summary><div class="details-body"><p><strong>题目</strong>：在 Chameleon 混合模态预训练中，词表大小 $V = 65{,}536$（$57{,}344$ 文本词元 $+ 8{,}192$ VQ 图像词元）。联合损失写作：</p>
+<p>\[
+\mathcal{L}(\mathbf{z}, y) = -\log \frac{\exp(z_y)}{Z} + \lambda_z (\log Z)^2, \qquad Z = \sum_{v=1}^{V} \exp(z_v)
+\]</p>
+<ol>
+<li>假设所有 Logits 同时发生常数漂移 $\mathbf{z} \mapsto \mathbf{z} + c\cdot\mathbf{1}$。计算漂移后 $\log Z$ 的改变量，并求损失函数 $\mathcal{L}(\mathbf{z} + c\cdot\mathbf{1}, y)$ 关于平移量 $c$ 的一阶导数与二阶导数，证明 z-loss 在平移方向上构成了严格强凸的二次势阱。</li>
+<li>若希望在 512×512 图像上把 VQ-VAE 的比特压缩率从 $472.6\times$ 降至接近 $100\times$，在不改变视觉 Token 数量（保持 $1{,}024$ 个 Token）的前提下，码本大小 $K$ 需要扩大到多少？说明为什么工程上不能靠暴力扩大码本 $K$ 来解决离散视觉分词的 OCR 瓶颈。</li>
+</ol>
+<hr>
+<p><strong>完整推导与解答</strong>：</p>
+<ol>
+<li>
+<p><strong>平移方向 $c$ 上的强凸势阱证明</strong>：
+令 $\mathbf{z}' = \mathbf{z} + c\cdot\mathbf{1}$，新配分函数为：
+\[Z' = \sum_{v=1}^{V} \exp(z_v + c) = e^c \sum_{v=1}^{V} \exp(z_v) = e^c Z \quad \Longrightarrow \quad \log Z' = \log Z + c\]
+代入联合损失：
+\[\mathcal{L}(\mathbf{z} + c\cdot\mathbf{1}, y) = -(z_y + c) + (\log Z + c) + \lambda_z (\log Z + c)^2 = \mathcal{L}_{\text{CE}}(\mathbf{z}, y) + \lambda_z (\log Z + c)^2\]
+注意交叉熵项中的 $-c$ 与 $+c$ 严格抵消！对平移量 $c$ 求一阶与二阶导数：
+\[\frac{\partial \mathcal{L}}{\partial c} = 2\lambda_z (\log Z + c), \qquad \frac{\partial^2 \mathcal{L}}{\partial c^2} = 2\lambda_z > 0\]
+因此，尽管纯交叉熵沿 $\mathbf{1}$ 方向曲率为 $0$（完全平坦，任何微小模态梯度偏差都会累积为巨幅 Logit 漂移），z-loss 沿平移方向施加了恒定正曲率 $2\lambda_z$ 的<strong>严格强凸二次势阱</strong>，唯一极小值点满足 $\log Z + c = 0$（即 $Z = 1$）。</p>
+</li>
+<li>
+<p><strong>暴力扩大码本 $K$ 的组合爆炸灾难</strong>：</p>
+<ul>
+<li>目标总比特预算：$B_{\text{target}} = \frac{6{,}291{,}456}{100} \approx 62{,}915\text{ bits}$；</li>
+<li>保持 $1{,}024$ 个视觉 Token 不变，则每个 Token 需承载 $\frac{62{,}915}{1{,}024} \approx \mathbf{61.44\text{ bits}}$；</li>
+<li>对应所需单码本大小：
+\[K = 2^{61.44} \approx \mathbf{3.1 \times 10^{18}}\]</li>
+<li><strong>工程不可行性</strong>：即便只把每 Token 信息量翻倍到 $26\text{ bits}$（压缩率仍高达 $236\times$），码本就已膨胀至 $K = 2^{26} \approx 6{,}710\text{ 万}$，这不仅会让 VQ-VAE 遭遇严重的码本坍缩（Codebook Collapse，99.9% 码字永远得不到梯度），更会让 Transformer 的 Embedding 与 LM Head 矩阵（$d_{\text{model}} \times K$）显存与 Softmax 计算彻底爆炸。这从信息论上直接解释了为何前沿全模态模型不再指望单一离散码本，而是转向<strong>连续视觉编码器 + 连续扩散/流匹配生成头</strong>的混合架构。</li>
 </ul>
 </li>
 </ol>
@@ -521,7 +983,7 @@ q(z = k \mid x) = \begin{cases} 1, & k = \arg\min_j \| z_e(x) - \mathbf{e}_j \|_
         <a class="pager-card next" href="../asst1-basics/"><span class="pager-dir">下一章 (Asst 1) →</span><span class="pager-title">A1 BPE、Transformer 与 B200 榜单</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#系统全景两条多模态演进路线的硬件与数据流对比">系统全景：两条多模态演进路线的硬件与数据流对比</a></li><li class="toc-h2"><a href="#一对比学习缩放动力学clip-infonce-vs-siglip-sigmoid">一、对比学习缩放动力学：CLIP InfoNCE vs SigLIP Sigmoid</a></li><li class="toc-h3"><a href="#11-clip-的全局-softmax-耦合瓶颈">1.1 CLIP 的全局 Softmax 耦合瓶颈</a></li><li class="toc-h3"><a href="#12-siglip-的逐对解耦与环形分块并行chunked-ring-exchange">1.2 SigLIP 的逐对解耦与环形分块并行（Chunked Ring Exchange）</a></li><li class="toc-h3"><a href="#13-从-center-crop-到-naflex-原生纵横比">1.3 从 Center Crop 到 NaFlex / 原生纵横比</a></li><li class="toc-h2"><a href="#二视觉-token-爆炸数学anyres-与-m-rope-频谱剖析">二、视觉 Token 爆炸数学、AnyRes 与 M-RoPE 频谱剖析</a></li><li class="toc-h3"><a href="#21-三代视觉-token-化方案的数学与显存账本">2.1 三代视觉 Token 化方案的数学与显存账本</a></li><li class="toc-h3"><a href="#22-m-rope-与交错式-m-ropeinterleaved-m-rope的频谱数学">2.2 M-RoPE 与交错式 M-RoPE（Interleaved M-RoPE）的频谱数学</a></li><li class="toc-h3"><a href="#23-平方根归一化逐-token-损失square-root-normalized-per-token-loss">2.3 平方根归一化逐 Token 损失（Square-Root-Normalized Per-Token Loss）</a></li><li class="toc-h2"><a href="#三早期融合原生全模态vq-vae-压缩代价与训练稳定性机制">三、早期融合原生全模态：VQ-VAE 压缩代价与训练稳定性机制</a></li><li class="toc-h3"><a href="#31-vq-vae-的直线估计器与-472times-有损比特压缩">3.1 VQ-VAE 的直线估计器与 $472\times$ 有损比特压缩</a></li><li class="toc-h3"><a href="#32-跨模态熵不对称logit-漂移与-qk-norm-z-loss-救赎">3.2 跨模态熵不对称、Logit 漂移与 QK-Norm / z-loss 救赎</a></li><li class="toc-h2"><a href="#三深度推导与系统核算练习含完整解答">三、深度推导与系统核算练习（含完整解答）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-视觉对比编码器clip-全局-softmax-与-siglip-环形解耦">1. 视觉对比编码器：CLIP 全局 Softmax 与 SigLIP 环形解耦</a></li><li class="toc-h3"><a href="#11-clip双塔对比学习架构规格与计算效率消融">1.1 CLIP：双塔对比学习、架构规格与计算效率消融</a></li><li class="toc-h3"><a href="#12-siglip逐对-sigmoid-解耦最优初始偏置与环形分块并行">1.2 SigLIP：逐对 Sigmoid 解耦、最优初始偏置与环形分块并行</a></li><li class="toc-h2"><a href="#2-视觉注入大语言模型llava-与-llava-onevision">2. 视觉注入大语言模型：LLaVA 与 LLaVA-OneVision</a></li><li class="toc-h3"><a href="#21-llava极简线性投影与-gpt-4-合成视觉指令">2.1 LLaVA：极简线性投影与 GPT-4 合成视觉指令</a></li><li class="toc-h3"><a href="#22-llava-onevisionanyres-高分辨率切片三模态预算均衡与跨模态迁移">2.2 LLaVA-OneVision：AnyRes 高分辨率切片、三模态预算均衡与跨模态迁移</a></li><li class="toc-h2"><a href="#3-原生动态分辨率与三维旋转位置编码qwen-vl-架构三代演进">3. 原生动态分辨率与三维旋转位置编码：Qwen-VL 架构三代演进</a></li><li class="toc-h3"><a href="#31-qwen-vl256-固定查询压缩器与结构化定位词元">3.1 Qwen-VL：256 固定查询压缩器与结构化定位词元</a></li><li class="toc-h3"><a href="#32-qwen2-vl原生动态分辨率2times-2-空间合并与-m-rope">3.2 Qwen2-VL：原生动态分辨率、$2\times 2$ 空间合并与 M-RoPE</a></li><li class="toc-h3"><a href="#33-qwen3-vl交错式-m-ropedeepstack-与平方根损失归一化">3.3 Qwen3-VL：交错式 M-RoPE、DeepStack 与平方根损失归一化</a></li><li class="toc-h2"><a href="#4-迈向原生全模态vq-vae-离散量化与-chameleon-稳定性工程">4. 迈向原生全模态：VQ-VAE 离散量化与 Chameleon 稳定性工程</a></li><li class="toc-h3"><a href="#41-vq-vae-离散视觉分词器与-4726times-有损比特压缩代价">4.1 VQ-VAE 离散视觉分词器与 $472.6\times$ 有损比特压缩代价</a></li><li class="toc-h3"><a href="#42-联合预训练配比跨模态熵不对称与-qk-norm-z-loss-救赎">4.2 联合预训练配比、跨模态熵不对称与 QK-Norm / z-loss 救赎</a></li><li class="toc-h2"><a href="#5-全讲系统总结与前沿架构收敛">5. 全讲系统总结与前沿架构收敛</a></li><li class="toc-h2"><a href="#6-深度推导与系统核算练习含完整解答">6. 深度推导与系统核算练习（含完整解答）</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

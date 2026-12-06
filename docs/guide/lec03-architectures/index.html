@@ -75,30 +75,85 @@
           <a href="../../lec03-architectures/">切换至完整讲义版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本精学指南面向系统工程与算法双重视角，对 Lecture 3（<em>Transformer 核心架构设计与超参数经验规律</em>）进行深度拆解。相比于逐页对照幻灯片，本页重点补全课堂上被浓缩的<strong>梯度方差推导、内存带宽与算子融合账本、SwiGLU 参数等价性与 Tensor Core 维度对齐、RoPE $SO(2)$ 李群旋转谱分析</strong>，以及与现代 2025–2026 模型紧密相关的 <strong>QK-Norm、WSD 学习率调度与 Muon vs AdamW 优化器协同机制</strong>。</p>
-<h2 id="1-全栈定位为什么架构微调决定训练稳定性与推理上限">1. 全栈定位：为什么架构微调决定训练稳定性与推理上限</h2>
-<p>在 CS336 的完整系统栈中，Lecture 3 处于<strong>算法原语（L01–L02）</strong>与<strong>底层硬件/分布式扩展（L05–L11）</strong>的枢纽位置：</p>
+      <article class="prose"><p>本讲（<em>Everything You Didn't Want to Know About LM Architecture and Hyperparameters</em>，Tatsunori Hashimoto）从系统工程与实证统计双重视角，全面拆解现代大语言模型（LLM）稠密 Transformer 架构的设计共识、关键变体、超参数经验规律与训练稳定性工程。核心方法论遵循讲义主题：<strong>获取架构直觉的第一路径是亲手实现与消融，第二路径是从已公开的数十个前沿模型及消融论文中提炼规律</strong>。</p>
+<p>在 CS336 课程体系中，本讲承接 <a href="../lec01-overview-tokenization/">Lecture 1 分词</a> 与 <a href="../lec02-pytorch-accounting/">Lecture 2 PyTorch 与资源核算</a>，为 <a href="../asst1-basics/">Assignment 1 从零实现 Transformer</a> 中的每一项架构选择提供硬件与数学依据，并向下衔接 <a href="../lec04-attention-moe/">Lecture 4 注意力变体与 MoE</a>、<a href="../lec05-gpus-tpus/">Lecture 5 GPU/TPU 微架构</a> 与 <a href="../lec10-inference/">Lecture 10 LLM 推理系统</a>。</p>
+<div class="intuition-box">
+<div class="box-label">本讲四大核心议题（lecture_03.pdf，Slides 1–67）</div>
+<ol>
+<li><strong>核心架构演进</strong>：归一化位置（Post-Norm / Pre-Norm / Sandwich / Non-Residual Post-Norm）、归一化算子（LayerNorm vs RMSNorm）、无偏置设计、门控激活（SwiGLU / GeGLU）、串行 vs 并行块与旋转位置编码（RoPE / p-RoPE）；</li>
+<li><strong>超参数经验规律</strong>：前馈扩张比 $d_{\text{ff}}/d_{\text{model}}$、注意力头维度比 $(n_{\text{heads}} \cdot d_{\text{head}})/d_{\text{model}}$、模型纵横比 $d_{\text{model}}/n_{\text{layer}}$、词表规模 $|V|$ 与 Dropout / Weight Decay 的真实优化动力学；</li>
+<li><strong>训练稳定性三件套</strong>：解决输出层与注意力层 Softmax 数值爆炸的 <strong>z-loss</strong>、<strong>QK-Norm</strong> 与 <strong>Logit Soft-Capping</strong>；</li>
+<li><strong>推理与长上下文注意力架构</strong>：从算术强度（Arithmetic Intensity）第一性原理推导 <strong>MQA / GQA</strong>，并解析 <strong>SWA + Full</strong> 交替混合注意力（Command A、Gemma 4、OLMo 3、Qwen 3.5）。</li>
+</ol>
+</div>
+<hr>
+<h2 id="1-起点与演进全景从原始-transformer-到-20242026-现代范式">1. 起点与演进全景：从原始 Transformer 到 2024–2026 现代范式</h2>
+<h3 id="11-原始-transformer-与现代基线的四大结构性差异">1.1 原始 Transformer 与现代基线的四大结构性差异</h3>
+<p>对比 Vaswani et al. (2017) 原始架构（Slide 3）与 <a href="../asst1-basics/">Assignment 1</a> 所实现的现代精简 Decoder 架构（Slide 4）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">组件模块</th>
+<th style="text-align:left">原始 Transformer (2017)</th>
+<th style="text-align:left">现代标准基线（LLaMA 风格 / Asst 1）</th>
+<th style="text-align:left">演进驱动力</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>归一化位置</strong></td>
+<td style="text-align:left"><strong>Post-Norm</strong>（嵌入主残差流内部）</td>
+<td style="text-align:left"><strong>Pre-Norm</strong>（置于子层入口，顶部加 Final Norm）</td>
+<td style="text-align:left">保护恒等梯度通路、支持更大峰值学习率</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>归一化类型</strong></td>
+<td style="text-align:left"><strong>LayerNorm</strong>（减均值 + 除标准差 + 仿射 $\gamma, \beta$）</td>
+<td style="text-align:left"><strong>RMSNorm</strong>（无均值中心化、无偏置 $\beta$）</td>
+<td style="text-align:left">减少低算术强度算子的 HBM 数据搬运</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>位置编码</strong></td>
+<td style="text-align:left">加性固定正弦/余弦编码（仅输入层注入）</td>
+<td style="text-align:left"><strong>RoPE</strong>（每层注意力对 $Q, K$ 执行 $SO(2)$ 旋转）</td>
+<td style="text-align:left">严格相对位置不变性、消除加性交叉项</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>前馈网络 FFN</strong></td>
+<td style="text-align:left">ReLU 两矩阵：$\max(0, xW_1 + b_1)W_2 + b_2$</td>
+<td style="text-align:left"><strong>SwiGLU</strong> 三矩阵：$d_{\text{ff}} \approx \frac{8}{3} d_{\text{model}}$</td>
+<td style="text-align:left">等参数/等 FLOPs 下更优的非线性表达与收敛损失</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>线性层偏置项</strong></td>
+<td style="text-align:left">线性投影与 LayerNorm 均含偏置 $b, \beta$</td>
+<td style="text-align:left"><strong>全面移除偏置项</strong>（No Bias）</td>
+<td style="text-align:left">减少访存事务并改善大规模训练数值稳定性</td>
+</tr>
+</tbody>
+</table></div>
+<p>2024–2026 年间公开发布的稠密模型超过 19 个主要系列（Slides 5–9）。统计跨模型架构谱系可以得出两条顶层结论：</p>
 <ul>
-<li><strong>向下约束硬件利用率</strong>：激活函数是否支持矩阵合并（如 SwiGLU 融合 <code>gate_proj</code> 与 <code>up_proj</code>）、维度是否为 <code>64/128/256</code> 的整数倍、归一化层是否消除两遍归约，直接决定 GPU Tensor Core 的 MFU（Model FLOPs Utilization）与 HBM 带宽压力。</li>
-<li><strong>向上决定长上下文与推理吞吐</strong>：GQA 分组数与混合滑动窗口（SWA）决定 Decode 阶段的算术强度下界；RoPE 旋转频率基数与 QK-Norm 决定模型在 $10^5$ 级上下文及 FP8/BF16 低精度下的数值稳定性。</li>
+<li><strong>主体收敛于 LLaMA-like 范式</strong>：Pre-RMSNorm + 无偏置线性层 + SwiGLU/GeGLU + RoPE + GQA 成为事实默认骨架；</li>
+<li><strong>2024–2026 的三大增量演进方向</strong>：<strong>QK-Norm</strong> 普及化、<strong>分支出口归一化</strong>（Non-Residual Post-Norm / Sandwich Norm）回归，以及面向长上下文与推理吞吐的 <strong>混合交替注意力</strong>（SWA/Linear + Full Attention）。</li>
 </ul>
-<h3 id="现代-decoder-block-数据流总览llama-qwen-olmo-23-deepseek-通用范式">现代 Decoder Block 数据流总览（Llama / Qwen / OLMo 2–3 / DeepSeek 通用范式）</h3>
+<h3 id="12-现代-decoder-block-数据流总览">1.2 现代 Decoder Block 数据流总览</h3>
 <pre><code class="hljs language-text">输入隐状态 X_l  [shape: (B, S, d_model)]  &lt;=== 主残差流（无 Norm 阻断的恒等通道）
    │
    ├──────────────────────────────────────────────────────────────────────┐
    ▼                                                                      │
-[Pre-RMSNorm]  y = x / sqrt(mean(x^2)+eps) * gamma  (仅 1 次 sum-of-sq)    │
+[Pre-RMSNorm]  y = x / sqrt(mean(x^2) + eps) * gamma  (单遍归约，无偏置)    │
    │                                                                      │
    ├──&gt; W_Q (d_model -&gt; h_q * d_head) ──&gt; [可选 QK-Norm] ──&gt; [RoPE(SO(2))] ─┐
-   ├──&gt; W_K (d_model -&gt; h_kv * d_head) ─&gt; [可选 QK-Norm] ──&gt; [RoPE(SO(2))] ─┼─&gt; GQA/SWA
+   ├──&gt; W_K (d_model -&gt; h_kv * d_head) ─&gt; [可选 QK-Norm] ──&gt; [RoPE(SO(2))] ─┼─&gt; GQA / SWA
    └──&gt; W_V (d_model -&gt; h_kv * d_head) ─────────────────────────────────────┘   Attention
                                                                               │
    ┌──────────────────────────────────────────────────────────────────────────┘
    ▼
-[W_O 投影] ──&gt; [可选分支内 Post-Norm (OLMo 2 / Gemma 2)] ──&gt; (+) &lt;──────────┘
-   │                                                          ▲
-   │  H_l = X_l + AttnBranch(X_l)                             │ (纯加法残差流)
-   ├──────────────────────────────────────────────────────────┴───────────┐
+[W_O 投影] ──&gt; [可选分支出口 Post-Norm (OLMo 2/3, Gemma 2/3)] ──&gt; (+) &lt;────┘
+   │                                                               ▲
+   │  H_l = X_l + AttnBranch(X_l)                                  │ (纯加法残差流)
+   ├───────────────────────────────────────────────────────────────┴──────┐
    ▼                                                                      │
 [Pre-RMSNorm]                                                             │
    │                                                                      │
@@ -107,54 +162,80 @@
                                                                      │    │
    ┌─────────────────────────────────────────────────────────────────┘    │
    ▼                                                                      │
-[可选分支内 Post-Norm] ──────────────────────────────────────────&gt; (+) &lt;──┘
+[可选分支出口 Post-Norm] ─────────────────────────────────────────&gt; (+) &lt;──┘
    │
    ▼
-输出隐状态 X_{l+1}  ──&gt; ... ──&gt; [Final RMSNorm] ──&gt; [LM Head] ──&gt; Softmax (+ z-loss)
+输出隐状态 X_{l+1} ──&gt; ... ──&gt; [Final RMSNorm] ──&gt; [LM Head] ──&gt; Softmax (+ z-loss)
 </code></pre>
 <hr>
-<h2 id="2-pre-norm-vs-post-norm-vs-sandwichperi-norm梯度范数与残差通路稳定性">2. Pre-Norm vs Post-Norm vs Sandwich/Peri-Norm：梯度范数与残差通路稳定性</h2>
-<figure class="book-figure"><img src="../../assets/slides/lec03/slide-10.jpg" alt="Pre-Norm 与 Post-Norm 结构与公式对比" loading="lazy" /><figcaption>Pre-Norm 与 Post-Norm 结构与公式对比</figcaption></figure>
-<h3 id="21-数学推导为什么-post-norm-必须-warmup而-pre-norm-天然稳定">2.1 数学推导：为什么 Post-Norm 必须 Warmup，而 Pre-Norm 天然稳定？</h3>
-<p>考虑一个 $L$ 层的残差网络。设第 $l$ 层的变换函数为 $F_l(\cdot)$，损失函数为 $\mathcal{L}$。</p>
-<ol>
-<li>
-<p><strong>Post-Norm 的梯度指数衰减与层间失衡</strong>：
-在 Post-LN 中，主干状态每次更新后都要经过一次非线性归一化：
-\[x_{l+1} = \mathrm{LN}\!\left(x_l + F_l(x_l)\right)\]
-设第 $l$ 层输入协方差尺度为 $\|x_l\|_2 \approx \sigma_l$，由于残差分支与主干近似正交叠加，$\mathrm{Var}(x_l + F_l(x_l)) \approx \mathrm{Var}(x_l) + \mathrm{Var}(F_l(x_l))$。当经过层归一化 $\mathrm{LN}(z) = \frac{z}{\sigma_z}$ 时，其 Jacobian 矩阵引入一个缩减因子 $\frac{1}{\sqrt{1 + c_l}}$（通常每个子层使方差缩放约 $1/2$）。从顶层 $L$ 反向传播到第 $l$ 层的梯度满足：
-\[\frac{\partial \mathcal{L}}{\partial x_l} = \frac{\partial \mathcal{L}}{\partial x_L} \prod_{k=l}^{L-1} J_{\mathrm{LN}, k} \left(I + \frac{\partial F_k}{\partial x_k}\right)\]
-由于 $\prod_{k=l}^{L-1} J_{\mathrm{LN}, k}$ 的特征值随 $(L - l)$ 呈<strong>指数级衰减</strong>（每经过 1 层有 Attention 与 FFN 两次 Post-LN，梯度模长近似乘以 $(1/\sqrt{2})^2 = 1/2$ 级别的缩减），导致<strong>底层参数（如 Layer 1）在初始化时获得的梯度远小于顶层（Layer $L$）</strong>（见 Xiong et al., 2020 的柱状图）。若此时直接施加大步长优化，顶层权重剧烈震荡并引发全局梯度尖峰，训练立刻发散，因此 Post-LN <strong>强依赖学习率 Warmup</strong>。</p>
-</li>
-<li>
-<p><strong>Pre-Norm 的恒等梯度高速公路（无 Warmup 稳定）</strong>：
-在 Pre-LN 中，归一化仅作用于分支输入，主残差流没有任何乘性缩放：
-\[x_L = x_l + \sum_{k=l}^{L-1} F_k(\mathrm{LN}(x_k))\]
-对 $x_l$ 求偏导直接展开为：
-\[\frac{\partial \mathcal{L}}{\partial x_l} = \frac{\partial \mathcal{L}}{\partial x_L} \left( I + \sum_{k=l}^{L-1} \frac{\partial F_k(\mathrm{LN}(x_k))}{\partial x_l} \right)\]
-其中的<strong>恒等项 $I$ 直接把顶层梯度无衰减地传递到任意浅层</strong>！同时由于每个分支输入均经过 $\mathrm{LN}(x_k)$ 归一化，其输入方差恒定为 $O(1)$，不随层数深度增长而膨胀，因而各层参数梯度期望保持一致，无需 Warmup 即可稳定启动且能承受更高的峰值学习率。</p>
-</li>
-<li>
-<p><strong>Pre-Norm 的隐忧与 Sandwich / Peri-Norm（Gemma 2 / Grok / OLMo 2）的诞生</strong>：
-Pre-Norm 虽然保护了梯度，但主干向量自身的方差会随层数线性累加：$\mathrm{Var}(x_l) \approx O(l)$。到极深层（如 80–128 层）时，分支输出 $F_l(\mathrm{LN}(x_l))$ 的相对贡献 $\frac{1}{\sqrt{l}}$ 变小，产生“深层表征退化（representation collapse）”；同时分支输出偶发的异常大激活会直接污染主残差流。
-为此，现代 2024–2026 模型衍生出两种改进范式：</p>
+<h2 id="2-归一化拓扑演进pre-normpost-norm-与分支出口归一化">2. 归一化拓扑演进：Pre-Norm、Post-Norm 与分支出口归一化</h2>
+<figure class="book-figure"><img src="../../assets/slides/lec03/slide-10.jpg" alt="Pre-Norm 与 Post-Norm 结构与公式对比（Xiong et al., 2020）" loading="lazy" /><figcaption>Pre-Norm 与 Post-Norm 结构与公式对比（Xiong et al., 2020）</figcaption></figure>
+<h3 id="21-post-ln-与-pre-ln-的逐子层精确形式">2.1 Post-LN 与 Pre-LN 的逐子层精确形式</h3>
+<p>在 Xiong et al. (2020) 的形式化定义中（Slide 10），两者在单层内的算子次序截然不同：</p>
 <ul>
-<li><strong>Sandwich Norm / Double Non-Residual Norm（Grok、Gemma 2）</strong>：
-\[x_{l+1} = x_l + \mathrm{RMSNorm}_{\text{post}}\!\left(F_l(\mathrm{RMSNorm}_{\text{pre}}(x_l))\right)\]
-既保留了主干恒等通道 $x_l + (\cdots)$，又用分支出口的 $\mathrm{RMSNorm}_{\text{post}}$ 锁死进入主干的激活幅值。</li>
-<li><strong>Non-Residual Post-Norm（OLMo 2 / OLMo 3）</strong>：
-\[x_{l+1} = x_l + \mathrm{RMSNorm}_{\text{post}}\!\left(F_l(x_l)\right)\]
-完全去掉分支入口 Norm，仅在分支输出汇入残差前做归一化（Peri-Norm），在梯度通路与激活尺度控制之间取得更优平衡。</li>
+<li><strong>Post-LN Transformer</strong>（原始 Transformer、BERT，以及一个著名的特例 <strong>OPT-350M</strong>）：
+\[\begin{aligned}
+  x_{l,i}^{\text{post}, 1} &= \mathrm{MultiHeadAtt}(x_{l,i}^{\text{post}}, [x_{l,1}^{\text{post}}, \dots, x_{l,n}^{\text{post}}]) \\
+  x_{l,i}^{\text{post}, 2} &= x_{l,i}^{\text{post}} + x_{l,i}^{\text{post}, 1}, \qquad x_{l,i}^{\text{post}, 3} = \mathrm{LN}(x_{l,i}^{\text{post}, 2}) \\
+  x_{l,i}^{\text{post}, 4} &= \mathrm{FFN}(x_{l,i}^{\text{post}, 3}), \qquad x_{l,i}^{\text{post}, 5} = x_{l,i}^{\text{post}, 3} + x_{l,i}^{\text{post}, 4} \\
+  x_{l+1,i}^{\text{post}} &= \mathrm{LN}(x_{l,i}^{\text{post}, 5})
+  \end{aligned}\]</li>
+<li><strong>Pre-LN Transformer</strong>（GPT-2/3、LLaMA 1/2/3、Qwen 1/2 等 2024 年绝对主流）：
+\[\begin{aligned}
+  x_{l,i}^{\text{pre}, 1} &= \mathrm{LN}(x_{l,i}^{\text{pre}}), \qquad x_{l,i}^{\text{pre}, 2} = \mathrm{MultiHeadAtt}(x_{l,i}^{\text{pre}, 1}, [x_{l,1}^{\text{pre}, 1}, \dots, x_{l,n}^{\text{pre}, 1}]) \\
+  x_{l,i}^{\text{pre}, 3} &= x_{l,i}^{\text{pre}} + x_{l,i}^{\text{pre}, 2}, \qquad x_{l,i}^{\text{pre}, 4} = \mathrm{LN}(x_{l,i}^{\text{pre}, 3}) \\
+  x_{l,i}^{\text{pre}, 5} &= \mathrm{FFN}(x_{l,i}^{\text{pre}, 4}), \qquad x_{l+1,i}^{\text{pre}} = x_{l,i}^{\text{pre}, 5} + x_{l,i}^{\text{pre}, 3} \\
+  x_{\text{Final}, i}^{\text{pre}} &= \mathrm{LN}(x_{L+1, i}^{\text{pre}}) \quad \text{（必须保留顶层 Final Norm）}
+  \end{aligned}\]</li>
 </ul>
-</li>
+<h3 id="22-实证现象与严格梯度方差推导">2.2 实证现象与严格梯度方差推导</h3>
+<p>Slides 11–12 汇总了两项奠基性实证研究：</p>
+<ul>
+<li><strong>Salazar &amp; Nguyen (2019)</strong>（IWSLT 英越翻译）：<code>PostNorm+LayerNorm</code> 的全局梯度范数在训练全程反复爆发剧烈尖峰（对数尺度最高跃升至 $10^3$ 量级）；切换至 <code>PreNorm</code> 后梯度曲线平稳收敛，且即便彻底关闭 Warmup（<code>PreNorm+ScaleNorm+FixNorm+NoWarmup</code>）仍获得最高的验证集 BLEU。</li>
+<li><strong>Xiong et al. (2020)</strong>（IWSLT 与 BERT 预训练）：统计 6 层网络初始化阶段各层 FFN 第一权重矩阵 $W^1$ 的梯度期望幅值发现：<strong>Post-LN 的梯度从顶层到底层急剧衰减</strong>（第 6 层 $> 1.2$，而第 1 层跌至 $\approx 0.06$，跨层差距超过 $20\times$）；而 <strong>Pre-LN 在全部 6 层保持近乎恒定的梯度期望</strong>（约 $0.2$）。</li>
+</ul>
+<p>早期论文强调 Pre-Norm 的优势是 <strong>免除学习率 Warmup</strong>；而在当代超大规模网络中，其核心价值转向 <strong>全局训练稳定性</strong> 与 <strong>容许更高的峰值学习率</strong>。</p>
+<div class="formula-card">
+<div class="box-label">数学推导：Post-LN 梯度指数衰减 vs Pre-LN 恒等通路与方差累积</div>
+<p>设 $L$ 层残差网络的第 $k$ 个子层变换为 $F_k(\cdot)$，损失函数为 $\mathcal{L}$。在初始化阶段，设输入向量与分支输出近似零均值且近似正交，方差均为 $\sigma^2$。</p>
+<p><strong>1. Post-LN 的梯度指数衰减与跨层失衡</strong></p>
+<p>Post-LN 每次残差相加后立即进入归一化：
+\[x_{k+1} = \mathrm{LN}(z_k), \quad z_k = x_k + F_k(x_k)\]
+由于正交叠加，$\mathrm{Var}(z_k) = \mathrm{Var}(x_k) + \mathrm{Var}(F_k(x_k)) \approx 2\sigma^2$，即标准差放大为 $\sigma_{z_k} = \sqrt{2}\,\sigma$。对于无仿射缩放的归一化算子 $\mathrm{LN}(z) = \frac{z}{\mathrm{RMS}(z)}$，其对输入 $z$ 的 Jacobian 矩阵为：
+\[J_{\mathrm{LN}}(z) = \frac{1}{\mathrm{RMS}(z)}\left(I - \frac{1}{d}\,\hat{z}\hat{z}^T\right), \quad \hat{z} = \frac{z}{\mathrm{RMS}(z)}\]
+在垂直于 $\hat{z}$ 的 $(d-1)$ 维子空间上，Jacobian 特征值恒为 $\frac{1}{\mathrm{RMS}(z)} \approx \frac{1}{\sqrt{2}}$。因此，将顶层梯度 $\frac{\partial \mathcal{L}}{\partial x_L}$ 反向传播至浅层 $l$ 时，必须连乘 $(L-l)$ 个子层的归一化 Jacobian：
+\[\frac{\partial \mathcal{L}}{\partial x_l} = \frac{\partial \mathcal{L}}{\partial x_L} \prod_{k=l}^{L-1} J_{\mathrm{LN}}(z_k) \left(I + \frac{\partial F_k}{\partial x_k}\right)\]
+当网络包含 Attention 与 FFN 两个子层时，每向下穿越 1 个完整 Transformer Block，主路径梯度范数近似乘以 $\left(\frac{1}{\sqrt{2}}\right)^2 = \frac{1}{2}$ 级别的衰减因子。这导致初始化时 <strong>顶层权重梯度远大于底层</strong>——若直接施加大学习率，顶层权重剧烈震荡并触发全局梯度爆炸，因此 Post-LN 必须依赖极小初始步长的 Warmup 缓慢重塑权重尺度。</p>
+<p><strong>2. Pre-LN 的恒等梯度通路</strong></p>
+<p>Pre-LN 将归一化移出主残差流，展开 $x_L$ 可得纯加法累加形式：
+\[x_L = x_l + \sum_{k=l}^{L-1} F_k(\mathrm{LN}(x_k))\]
+对 $x_l$ 直接求导：
+\[\frac{\partial \mathcal{L}}{\partial x_l} = \frac{\partial \mathcal{L}}{\partial x_L} \left(I + \sum_{k=l}^{L-1} \frac{\partial F_k(\mathrm{LN}(x_k))}{\partial x_l}\right)\]
+恒等项 $I$ 将顶层梯度 <strong>无衰减地直达任意浅层</strong>；同时每个子层的输入 $\mathrm{LN}(x_k)$ 方差恒锁定为 $O(1)$，不随层号膨胀，因而各层权重梯度保持均匀量级。</p>
+<p><strong>3. Pre-LN 的深层隐忧：主残差方差线性膨胀</strong></p>
+<p>尽管 Pre-LN 保护了反向梯度，但在前向传播中，各分支输出持续叠加到未归一化的主残差流上：
+\[\mathrm{Var}(x_l) = \mathrm{Var}(x_0) + \sum_{k=0}^{l-1} \mathrm{Var}\!\left(F_k(\mathrm{LN}(x_k))\right) = O(l)\]
+因此主干激活范数按 $\|x_l\|_2 \sim O(\sqrt{l})$ 增长，而第 $l$ 层新分支输出的相对扰动幅度被稀释为：
+\[\frac{\|F_l(\mathrm{LN}(x_l))\|_2}{\|x_l\|_2} \sim O\!\left(\frac{1}{\sqrt{l}}\right)\]
+在极深网络（80–128 层）中，深层子层对主干的边际贡献衰减，且一旦某个子层输出突发异常大激活，就会直接污染主残差流。</p>
+</div>
+<h3 id="23-20242026-新范式分支出口归一化与双归一化">2.3 2024–2026 新范式：分支出口归一化与双归一化</h3>
+<figure class="book-figure"><img src="../../assets/slides/lec03/slide-13.jpg" alt="Double Norm（Sandwich Norm）与 Non-Residual Post-Norm 拓扑对比" loading="lazy" /><figcaption>Double Norm（Sandwich Norm）与 Non-Residual Post-Norm 拓扑对比</figcaption></figure>
+<p>Slide 13 提出了一个直接的拓扑解法：<strong>既然把 LayerNorm 放进主残差流里会阻断恒等通路，为什么不把 Post-Norm 放在主残差流之外（子层分支的出口处）？</strong></p>
+<p>由此催生了 2024–2026 年的两大变体：</p>
+<ol>
+<li><strong>Double Norm / Sandwich Norm</strong>（Grok、Gemma 2、Gemma 3）：在分支入口和出口各放一个归一化，同时保留外侧恒等残差直通：
+\[x_{l+1} = x_l + \mathrm{RMSNorm}_{\text{post}}\!\left(F_l(\mathrm{RMSNorm}_{\text{pre}}(x_l))\right)\]</li>
+<li><strong>Non-Residual Post-Norm / Peri-Norm</strong>（OLMo 2、OLMo 3）：彻底去掉分支入口 Norm，<strong>仅对子层输出做归一化</strong>后再并入残差流：
+\[x_{l+1} = x_l + \mathrm{RMSNorm}_{\text{post}}\!\left(F_l(x_l)\right)\]</li>
 </ol>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">归一化拓扑</th>
 <th style="text-align:center">残差恒等通路</th>
-<th style="text-align:center">跨层梯度稳定性</th>
-<th style="text-align:center">深层激活尺度控制</th>
+<th style="text-align:center">跨层梯度均匀性</th>
+<th style="text-align:center">深层激活尖峰抑制</th>
 <th style="text-align:center">Warmup 依赖</th>
 <th style="text-align:left">代表模型</th>
 </tr>
@@ -165,243 +246,1242 @@ Pre-Norm 虽然保护了梯度，但主干向量自身的方差会随层数线�
 <td style="text-align:center">被 Norm 阻断</td>
 <td style="text-align:center">浅层梯度指数衰减</td>
 <td style="text-align:center">强（每层强制压回）</td>
-<td style="text-align:center">极强（无则易炸）</td>
-<td style="text-align:left">Original Transformer, BERT, OPT-350M</td>
+<td style="text-align:center">极强</td>
+<td style="text-align:left">原始 Transformer, BERT, OPT-350M</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>Pre-Norm</strong></td>
 <td style="text-align:center">完整恒等直通</td>
 <td style="text-align:center">各层梯度均匀</td>
-<td style="text-align:center">弱（方差随深度线性累积）</td>
-<td style="text-align:center">低（可无 Warmup）</td>
+<td style="text-align:center">弱（主干方差 $O(l)$ 累积）</td>
+<td style="text-align:center">低</td>
 <td style="text-align:left">GPT-2/3, LLaMA 1/2/3, Qwen 1/2</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Sandwich Norm</strong></td>
+<td style="text-align:left"><strong>Sandwich / Double Norm</strong></td>
 <td style="text-align:center">完整恒等直通</td>
 <td style="text-align:center">均匀且可控</td>
-<td style="text-align:center">强（分支出口锁幅值）</td>
+<td style="text-align:center">强（入口+出口双锁定）</td>
 <td style="text-align:center">低</td>
-<td style="text-align:left">Grok, Gemma 2</td>
+<td style="text-align:left">Grok, Gemma 2, Gemma 3</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>Non-Residual Post-Norm</strong></td>
 <td style="text-align:center">完整恒等直通</td>
 <td style="text-align:center">均匀且可控</td>
-<td style="text-align:center">强（仅分支出口归一化）</td>
+<td style="text-align:center">强（仅子层出口归一化）</td>
 <td style="text-align:center">低</td>
 <td style="text-align:left">OLMo 2, OLMo 3</td>
 </tr>
 </tbody>
 </table></div>
-<div class="callout"><p><strong>系统与数值双视角结论：</strong>永远不要在主残差累加路径上串联任何缩放/归一化算子。Pre-Norm 是安全基线；在百层以上或 FP8/BF16 易发生激活尖峰的模型中，推荐在分支出口增加受约束的 <code>RMSNorm_post</code>（Sandwich 或 Non-Residual Post-Norm）以同时锁住梯度与激活量级。</p>
+<hr>
+<h2 id="3-layernorm-vs-rmsnorm-与去偏置设计算子成本的硬件真相">3. LayerNorm vs RMSNorm 与去偏置设计：算子成本的硬件真相</h2>
+<h3 id="31-算子定义与主流模型阵营">3.1 算子定义与主流模型阵营</h3>
+<p>沿隐藏维度 $d = d_{\text{model}}$ 对单 token 激活向量 $x \in \mathbb{R}^d$ 执行归一化（Slide 14）：</p>
+<ul>
+<li><strong>LayerNorm</strong>（GPT-1/2/3、OPT、GPT-J、BLOOM）：
+\[y = \frac{x - \mathbb{E}[x]}{\sqrt{\mathrm{Var}[x] + \epsilon}} \odot \gamma + \beta, \quad \mathbb{E}[x] = \frac{1}{d}\sum_{i=1}^{d} x_i, \quad \mathrm{Var}[x] = \frac{1}{d}\sum_{i=1}^{d}(x_i - \mathbb{E}[x])^2\]</li>
+<li><strong>RMSNorm</strong>（LLaMA 系列、PaLM、Chinchilla、T5；Zhang &amp; Sennrich, 2019）：去掉均值平移与可学习偏置 $\beta$，仅按均方根（Root Mean Square）缩放：
+\[y = \frac{x}{\sqrt{\frac{1}{d}\|x\|_2^2 + \epsilon}} \odot \gamma = \frac{x}{\mathrm{RMS}(x)} \odot \gamma\]</li>
+</ul>
+<h3 id="32-为什么-017-的-flops-消耗了-255-的运行时间">3.2 为什么 0.17% 的 FLOPs 消耗了 25.5% 的运行时间？</h3>
+<figure class="book-figure"><img src="../../assets/slides/lec03/slide-16.jpg" alt="Ivanov et al. (2023) 算子 FLOPs 占比、运行时间占比与算术强度分解" loading="lazy" /><figcaption>Ivanov et al. (2023) 算子 FLOPs 占比、运行时间占比与算术强度分解</figcaption></figure>
+<p>通常直觉认为“RMSNorm 省去了均值计算与偏置参数所以更快”。但 Slide 15 紧接着反问：在 Transformer 中，矩阵乘（Tensor Contraction）占整网 <strong>99.80% 的 FLOPs</strong>，归一化算子仅占 <strong>0.17% 的 FLOPs</strong>——缩减 $0.17\%$ 里的算术量，凭什么能带来可观的端到端提速？</p>
+<p><strong>核心硬件教训：FLOPs $\neq$ Runtime！</strong> Ivanov et al. (2023) 对 Transformer 算子分类的实测数据（Slide 16）揭示了真正瓶颈——<strong>数据搬运（Data Movement）</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">算子类别</th>
+<th style="text-align:left">典型代表与单块 FLOPs</th>
+<th style="text-align:center">算术强度（FLOP/Byte）</th>
+<th style="text-align:center">占总 FLOPs 比例</th>
+<th style="text-align:center">占总 Runtime 比例</th>
+<th style="text-align:left">硬件瓶颈区域</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>张量缩并（Tensor Contraction）</strong></td>
+<td style="text-align:left">MHA (<code>43G</code> FLOPs)、MLP GEMM</td>
+<td style="text-align:center"><code>153</code></td>
+<td style="text-align:center"><strong>99.80%</strong></td>
+<td style="text-align:center"><strong>61.0%</strong></td>
+<td style="text-align:left">计算受限（Tensor Core）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>统计归一化（Stat. Normalization）</strong></td>
+<td style="text-align:left">LayerNorm (<code>29M</code> FLOPs)</td>
+<td style="text-align:center"><strong><code>3.5</code></strong></td>
+<td style="text-align:center"><strong>0.17%</strong></td>
+<td style="text-align:center"><strong>25.5%</strong></td>
+<td style="text-align:left">极度访存带宽受限（HBM）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>逐元素算子（Element-wise）</strong></td>
+<td style="text-align:left">Dropout (<code>4M</code>)、Add (<code>4M</code>)</td>
+<td style="text-align:center"><strong><code>1/3</code></strong></td>
+<td style="text-align:center"><strong>0.03%</strong></td>
+<td style="text-align:center"><strong>13.5%</strong></td>
+<td style="text-align:left">极度访存带宽受限（HBM）</td>
+</tr>
+</tbody>
+</table></div>
+<p>从 GPU Roofline 模型分析（以 H100 SXM BF16 为例，计算/带宽拐点为 $989\text{ TFLOP/s} / 3.35\text{ TB/s} \approx 295\text{ FLOP/Byte}$）：</p>
+<ol>
+<li><strong>未融合 LayerNorm 的多次 HBM 往返</strong>：朴素实现需读 $x$ 求均值 $\mu$、再读 $x$ 求方差 $\sigma^2$、再读 $x, \gamma, \beta$ 并写出 $y$，产生多遍全局显存事务与线程块同步栅栏；即便使用单遍 Welford 融合核，仍需额外维护均值归约与偏置张量 $\beta$ 的加载/梯度更新。</li>
+<li><strong>RMSNorm 的内存事务优势</strong>：只需一次 <code>sum(x^2)</code> 归约，彻底消除 $\beta$ 参数与优化器状态搬运，且极易与前级 Residual Add 融合为单次 HBM 读写的 Triton/CUDA Kernel（详见 <a href="../lec06-kernels-triton/">Lecture 6 Triton 融合核</a>）。</li>
+</ol>
+<h3 id="33-rmsnorm-实证对比与全面去偏置原则">3.3 RMSNorm 实证对比与全面去偏置原则</h3>
+<p>Narang et al. (2020) 在等参数（<code>223M</code>）、等算力（<code>11.1T Ops</code>）条件下对比多种归一化方案（Slide 17）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型变体</th>
+<th style="text-align:center">Params</th>
+<th style="text-align:center">Ops</th>
+<th style="text-align:center">吞吐（Step/s）</th>
+<th style="text-align:center">Early Loss</th>
+<th style="text-align:center">Final Loss</th>
+<th style="text-align:center">SGLUE</th>
+<th style="text-align:center">XSum</th>
+<th style="text-align:center">WebQ</th>
+<th style="text-align:center">WMT EnDe</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">Vanilla Transformer (LN)</td>
+<td style="text-align:center">223M</td>
+<td style="text-align:center">11.1T</td>
+<td style="text-align:center">3.50</td>
+<td style="text-align:center">$2.182 \pm 0.005$</td>
+<td style="text-align:center">1.838</td>
+<td style="text-align:center">71.66</td>
+<td style="text-align:center">17.78</td>
+<td style="text-align:center">23.02</td>
+<td style="text-align:center">26.62</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>RMSNorm</strong></td>
+<td style="text-align:center">223M</td>
+<td style="text-align:center">11.1T</td>
+<td style="text-align:center"><strong>3.68 (+5.1%)</strong></td>
+<td style="text-align:center"><strong>$2.167 \pm 0.008$</strong></td>
+<td style="text-align:center"><strong>1.821</strong></td>
+<td style="text-align:center"><strong>75.45</strong></td>
+<td style="text-align:center"><strong>17.94</strong></td>
+<td style="text-align:center"><strong>24.07</strong></td>
+<td style="text-align:center"><strong>27.14</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">ReZero</td>
+<td style="text-align:center">223M</td>
+<td style="text-align:center">11.1T</td>
+<td style="text-align:center">3.51</td>
+<td style="text-align:center">$2.262 \pm 0.003$</td>
+<td style="text-align:center">1.939</td>
+<td style="text-align:center">61.69</td>
+<td style="text-align:center">15.64</td>
+<td style="text-align:center">20.90</td>
+<td style="text-align:center">26.37</td>
+</tr>
+<tr>
+<td style="text-align:left">ReZero + LayerNorm</td>
+<td style="text-align:center">223M</td>
+<td style="text-align:center">11.1T</td>
+<td style="text-align:center">3.26</td>
+<td style="text-align:center">$2.223 \pm 0.006$</td>
+<td style="text-align:center">1.858</td>
+<td style="text-align:center">70.42</td>
+<td style="text-align:center">17.58</td>
+<td style="text-align:center">23.02</td>
+<td style="text-align:center">26.29</td>
+</tr>
+<tr>
+<td style="text-align:left">ReZero + RMSNorm</td>
+<td style="text-align:center">223M</td>
+<td style="text-align:center">11.1T</td>
+<td style="text-align:center">3.34</td>
+<td style="text-align:center">$2.221 \pm 0.009$</td>
+<td style="text-align:center">1.875</td>
+<td style="text-align:center">70.33</td>
+<td style="text-align:center">17.32</td>
+<td style="text-align:center">23.02</td>
+<td style="text-align:center">26.19</td>
+</tr>
+<tr>
+<td style="text-align:left">Fixup</td>
+<td style="text-align:center">223M</td>
+<td style="text-align:center">11.1T</td>
+<td style="text-align:center">2.95</td>
+<td style="text-align:center">$2.382 \pm 0.012$</td>
+<td style="text-align:center">2.067</td>
+<td style="text-align:center">58.56</td>
+<td style="text-align:center">14.42</td>
+<td style="text-align:center">23.02</td>
+<td style="text-align:center">26.31</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>推广至全网：移除线性层偏置项（Dropping Bias Terms，Slide 18）</strong></p>
+<p>原始 Transformer 写为 $\mathrm{FFN}(x) = \max(0, xW_1 + b_1)W_2 + b_2$，而绝大多数现代无门控或门控架构均直接移除 $b_1, b_2$ 及注意力投影偏置：
+\[\mathrm{FFN}(x) = \sigma(xW_1)W_2\]
+原因与 RMSNorm 同源：</p>
+<ol>
+<li><strong>访存效率</strong>：偏置加法属于算术强度极低的逐元素访存操作，计算/参数收益比极差；</li>
+<li><strong>优化稳定性</strong>：大规模训练中无约束偏置项易积累直流漂移并诱发训练震荡（PaLM、LLaMA 等明确报告去偏置改善了训练稳定性；少数模型如 Qwen 2/2.5 仅在注意力 QKV 投影中保留偏置以增强长度外推适应性）。</li>
+</ol>
+<hr>
+<h2 id="4-激活函数门控线性单元glu与串行并行块设计">4. 激活函数、门控线性单元（*GLU）与串行/并行块设计</h2>
+<h3 id="41-从-relu-gelu-到门控线性单元glu">4.1 从 ReLU / GeLU 到门控线性单元（*GLU）</h3>
+<p>Transformer 文献中演化出庞大的激活函数谱系：ReLU、GeLU、Swish、ELU、GLU、GeGLU、ReGLU、SeLU、SwiGLU、LiGLU 与 Squared ReLU（Slides 20–26）。其中核心代际跃迁是从 <strong>标准两矩阵 FFN</strong> 演进到 <strong>双分支门控三矩阵 FFN（*GLU）</strong>（Shazeer, 2020）：</p>
+<ul>
+<li><strong>ReLU FFN</strong>（原始 Transformer、T5、Gopher、Chinchilla、OPT）：
+\[\mathrm{FFN}_{\text{ReLU}}(x) = \max(0, xW_1)W_2\]</li>
+<li><strong>GeLU FFN</strong>（GPT-1/2/3、GPT-J、GPT-NeoX、BLOOM）：
+\[\mathrm{FFN}_{\text{GeLU}}(x) = \mathrm{GELU}(xW_1)W_2, \quad \mathrm{GELU}(x) := x\,\Phi(x)\]
+其中 $\Phi(x)$ 为标准正态累积分布函数。</li>
+<li><strong>*GLU 门控机制</strong>：在第一层升维投影旁并行增加一个线性门控投影 $xV$，经逐元素乘积（Hadamard 积 $\otimes$）调制后再做降维投影 $W_2$：
+<ul>
+<li><strong>ReGLU</strong>：$\mathrm{FFN}_{\text{ReGLU}}(x) = \left(\max(0, xW_1) \otimes xV\right) W_2$</li>
+<li><strong>GeGLU</strong>（T5 v1.1、mT5、LaMDA、Phi-3、Gemma 2/3/4）：
+\[\mathrm{FFN}_{\text{GeGLU}}(x) = \left(\mathrm{GELU}(xW) \otimes xV\right) W_2\]</li>
+<li><strong>SwiGLU</strong>（LLaMA 1/2/3、PaLM、Mistral、OLMo 及 2023 年后绝大多数模型）：
+\[\mathrm{FFN}_{\text{SwiGLU}}(x) = \left(\mathrm{Swish}_1(xW) \otimes xV\right) W_2, \quad \mathrm{Swish}_1(x) = \mathrm{SiLU}(x) = x \cdot \sigma(x) = \frac{x}{1 + e^{-x}}\]</li>
+</ul>
+</li>
+<li><strong>非门控特例</strong>：<strong>Nemotron-4 340B</strong> 采用 <strong>Squared ReLU</strong>（$\max(0, x)^2$），在不引入第三个矩阵的前提下提高激活稀疏性与高阶非线性。</li>
+</ul>
+<div class="formula-card">
+<div class="box-label">数学推导：为什么 \*GLU 的隐层维度按 2/3 缩放为 8/3 d_model，且工程上从不取整值？</div>
+<p>记 $d = d_{\text{model}}$，忽略偏置项与逐元素激活的低阶算力，比较单层 FFN 在批大小 $B$、序列长度 $S$ 下的参数量与前向矩阵乘 FLOPs：</p>
+<ol>
+<li>
+<p><strong>标准两矩阵 FFN</strong>（$W_1 \in \mathbb{R}^{d \times d_{\text{ff}}^{\text{std}}}$，$W_2 \in \mathbb{R}^{d_{\text{ff}}^{\text{std}} \times d}$）：
+\[P_{\text{std}} = 2\,d\,d_{\text{ff}}^{\text{std}}, \qquad \mathrm{FLOPs}_{\text{std}} = 2(BS)\cdot P_{\text{std}} = 4\,BS\,d\,d_{\text{ff}}^{\text{std}}\]
+代入行业标准扩张比 $d_{\text{ff}}^{\text{std}} = 4d$，得 $P_{\text{std}} = 8d^2$，$\mathrm{FLOPs}_{\text{std}} = 16\,BS\,d^2$。</p>
+</li>
+<li>
+<p><strong>三矩阵 *GLU FFN</strong>（$W, V \in \mathbb{R}^{d \times d_{\text{ff}}^{\text{glu}}}$，$W_2 \in \mathbb{R}^{d_{\text{ff}}^{\text{glu}} \times d}$）：
+\[P_{\text{glu}} = 3\,d\,d_{\text{ff}}^{\text{glu}}, \qquad \mathrm{FLOPs}_{\text{glu}} = 2(BS)\cdot P_{\text{glu}} = 6\,BS\,d\,d_{\text{ff}}^{\text{glu}}\]</p>
+</li>
+<li>
+<p><strong>等参数 / 等 FLOPs 约束求解</strong>：
+令 $P_{\text{glu}} = P_{\text{std}}$（此时矩阵乘 FLOPs 自动严格相等）：
+\[3\,d\,d_{\text{ff}}^{\text{glu}} = 2\,d\,(4d) = 8d^2 \implies d_{\text{ff}}^{\text{glu}} = \frac{2}{3}\,(4d) = \frac{8}{3}\,d_{\text{model}} \approx 2.6667\,d_{\text{model}}\]</p>
+</li>
+<li>
+<p><strong>GPU Tensor Core 硬件对齐修正</strong>：
+若直接按 $\frac{8}{3}$ 取整，对于 LLaMA-1 7B（$d = 4096$），$\frac{8}{3}\times 4096 = 10922.67$ 既非偶数也非 <code>64/128/256</code> 倍数，会破坏 Tensor Core <code>m16n8k16</code> 分块与 <code>128-bit</code>（8 个 BF16）向量化访存，引发尾部 Tile 填充浪费。工业界统一将其 <strong>向上取整到 128 或 256 的整数倍</strong>：</p>
+<ul>
+<li><strong>LLaMA-1 7B</strong>（$d = 4096$）：$10922.67 \to 11008 = 43 \times 256$（实测比值 <code>2.6875</code>）；</li>
+<li><strong>LLaMA-1 65B / DeepSeek 67B</strong>（$d = 8192$）：$21845.33 \to 22016 = 86 \times 256$（实测比值 <code>2.6875</code>）；</li>
+<li><strong>Qwen 14B</strong>（$d = 5120$）：$13653.33 \to 13696 = 107 \times 128$（实测比值 <code>2.675</code>）；</li>
+<li><strong>GEMM 融合优化</strong>：前向推理与训练中将 $W$ 与 $V$ 沿列拼接为单一矩阵 $W_{\text{gate\_up}} \in \mathbb{R}^{d \times 2 d_{\text{ff}}}$，以 <strong>单次大 GEMM</strong> 替代两次小矩阵乘，再送入融合的 <code>SiLU_and_Mul</code> 内核。</li>
+</ul>
+</li>
+</ol>
+</div>
+<h3 id="42-门控线性单元的两组权威实证对比">4.2 门控线性单元的两组权威实证对比</h3>
+<p><strong>实验 1：Shazeer (2020) GLUE 基准等算力对比（Slide 24）</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">FFN 变体</th>
+<th style="text-align:center">Score Average</th>
+<th style="text-align:center">CoLA MCC</th>
+<th style="text-align:center">SST-2 Acc</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">$\mathrm{FFN}_{\text{ReLU}}$</td>
+<td style="text-align:center">83.80</td>
+<td style="text-align:center">51.32</td>
+<td style="text-align:center">94.04</td>
+</tr>
+<tr>
+<td style="text-align:left">$\mathrm{FFN}_{\text{GELU}}$</td>
+<td style="text-align:center">83.86</td>
+<td style="text-align:center">53.48</td>
+<td style="text-align:center">94.04</td>
+</tr>
+<tr>
+<td style="text-align:left">$\mathrm{FFN}_{\text{Swish}}$</td>
+<td style="text-align:center">83.60</td>
+<td style="text-align:center">49.79</td>
+<td style="text-align:center">93.69</td>
+</tr>
+<tr>
+<td style="text-align:left">$\mathrm{FFN}_{\text{GLU}}$</td>
+<td style="text-align:center">84.20</td>
+<td style="text-align:center">49.16</td>
+<td style="text-align:center">94.27</td>
+</tr>
+<tr>
+<td style="text-align:left">$\mathrm{FFN}_{\text{GEGLU}}$</td>
+<td style="text-align:center">84.12</td>
+<td style="text-align:center">53.65</td>
+<td style="text-align:center">93.92</td>
+</tr>
+<tr>
+<td style="text-align:left">$\mathrm{FFN}_{\text{Bilinear}}$</td>
+<td style="text-align:center">83.79</td>
+<td style="text-align:center">51.02</td>
+<td style="text-align:center"><strong>94.38</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>$\mathrm{FFN}_{\text{SwiGLU}}$</strong></td>
+<td style="text-align:center"><strong>84.36</strong></td>
+<td style="text-align:center">51.59</td>
+<td style="text-align:center">93.92</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>$\mathrm{FFN}_{\text{ReGLU}}$</strong></td>
+<td style="text-align:center"><strong>84.67</strong></td>
+<td style="text-align:center"><strong>56.16</strong></td>
+<td style="text-align:center"><strong>94.38</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">基线 [Raffel et al., 2019]（标准差）</td>
+<td style="text-align:center">83.28 (0.235)</td>
+<td style="text-align:center">53.84 (1.111)</td>
+<td style="text-align:center">92.68 (0.569)</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>实验 2：Narang et al. (2020) 全谱系 223M 模型消融（Slide 25，11.1T Ops）</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">激活变体</th>
+<th style="text-align:center">Step/s</th>
+<th style="text-align:center">Early Loss</th>
+<th style="text-align:center">Final Loss</th>
+<th style="text-align:center">SGLUE</th>
+<th style="text-align:center">XSum</th>
+<th style="text-align:center">WebQ</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">Vanilla Transformer (ReLU)</td>
+<td style="text-align:center">3.50</td>
+<td style="text-align:center">$2.182 \pm 0.005$</td>
+<td style="text-align:center">1.838</td>
+<td style="text-align:center">71.66</td>
+<td style="text-align:center">17.78</td>
+<td style="text-align:center">23.02</td>
+</tr>
+<tr>
+<td style="text-align:left">GeLU</td>
+<td style="text-align:center">3.58</td>
+<td style="text-align:center">$2.179 \pm 0.003$</td>
+<td style="text-align:center">1.838</td>
+<td style="text-align:center"><strong>75.79</strong></td>
+<td style="text-align:center"><strong>17.86</strong></td>
+<td style="text-align:center"><strong>25.13</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">Swish</td>
+<td style="text-align:center">3.62</td>
+<td style="text-align:center">$2.186 \pm 0.003$</td>
+<td style="text-align:center">1.847</td>
+<td style="text-align:center"><strong>73.77</strong></td>
+<td style="text-align:center">17.74</td>
+<td style="text-align:center"><strong>24.34</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">ELU</td>
+<td style="text-align:center">3.56</td>
+<td style="text-align:center">$2.270 \pm 0.007$</td>
+<td style="text-align:center">1.932</td>
+<td style="text-align:center">67.83</td>
+<td style="text-align:center">16.73</td>
+<td style="text-align:center">23.02</td>
+</tr>
+<tr>
+<td style="text-align:left">SeLU</td>
+<td style="text-align:center">3.55</td>
+<td style="text-align:center">$2.315 \pm 0.004$</td>
+<td style="text-align:center">1.948</td>
+<td style="text-align:center">68.76</td>
+<td style="text-align:center">16.76</td>
+<td style="text-align:center">22.75</td>
+</tr>
+<tr>
+<td style="text-align:left">Sigmoid / Softplus</td>
+<td style="text-align:center">3.63 / 3.47</td>
+<td style="text-align:center">2.291 / 2.207</td>
+<td style="text-align:center">1.867 / 1.850</td>
+<td style="text-align:center">74.31 / 72.45</td>
+<td style="text-align:center">17.51 / 17.65</td>
+<td style="text-align:center">23.02 / 24.34</td>
+</tr>
+<tr>
+<td style="text-align:left">GLU</td>
+<td style="text-align:center">3.59</td>
+<td style="text-align:center">$2.174 \pm 0.003$</td>
+<td style="text-align:center"><strong>1.814</strong></td>
+<td style="text-align:center"><strong>74.20</strong></td>
+<td style="text-align:center"><strong>17.42</strong></td>
+<td style="text-align:center">24.34</td>
+</tr>
+<tr>
+<td style="text-align:left">LiGLU</td>
+<td style="text-align:center">3.59</td>
+<td style="text-align:center">$2.149 \pm 0.005$</td>
+<td style="text-align:center"><strong>1.798</strong></td>
+<td style="text-align:center"><strong>75.34</strong></td>
+<td style="text-align:center"><strong>17.97</strong></td>
+<td style="text-align:center"><strong>24.34</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>ReGLU</strong></td>
+<td style="text-align:center">3.57</td>
+<td style="text-align:center">$2.145 \pm 0.004$</td>
+<td style="text-align:center"><strong>1.803</strong></td>
+<td style="text-align:center"><strong>76.17</strong></td>
+<td style="text-align:center"><strong>18.36</strong></td>
+<td style="text-align:center"><strong>24.87</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GeGLU</strong></td>
+<td style="text-align:center">3.55</td>
+<td style="text-align:center">$2.130 \pm 0.006$</td>
+<td style="text-align:center"><strong>1.792</strong></td>
+<td style="text-align:center"><strong>75.96</strong></td>
+<td style="text-align:center"><strong>18.27</strong></td>
+<td style="text-align:center"><strong>24.87</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SwiGLU</strong></td>
+<td style="text-align:center">3.53</td>
+<td style="text-align:center"><strong>$2.127 \pm 0.003$</strong></td>
+<td style="text-align:center"><strong>1.789</strong></td>
+<td style="text-align:center"><strong>76.00</strong></td>
+<td style="text-align:center"><strong>18.20</strong></td>
+<td style="text-align:center"><strong>24.34</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>两组独立消融高度一致：<strong>门控家族（SwiGLU / GeGLU / ReGLU）在同等参数与步速下稳定降低最终预训练损失约 <code>0.04–0.05</code> 并全面提升下游指标</strong>。</p>
+<h3 id="43-串行块-vs-并行块serial-vs-parallel-layers">4.3 串行块 vs 并行块（Serial vs Parallel Layers）</h3>
+<figure class="book-figure"><img src="../../assets/slides/lec03/slide-28.jpg" alt="串行块与并行块公式对比（PaLM / GPT-J）" loading="lazy" /><figcaption>串行块与并行块公式对比（PaLM / GPT-J）</figcaption></figure>
+<p>标准 Transformer 块顺序执行 Attention 与 MLP（Slide 27–28）：</p>
+<ul>
+<li><strong>串行块（Serial）</strong>：
+\[y = x + \mathrm{MLP}\!\left(\mathrm{LN}\!\left(x + \mathrm{Attention}(\mathrm{LN}(x))\right)\right)\]</li>
+<li><strong>并行块（Parallel）</strong>（首创于 GPT-J，Wang &amp; Komatsuzaki 2021；后续被 PaLM、GPT-NeoX、Falcon 2 11B、Cohere Command R+、Command A 采用）：
+\[y = x + \mathrm{MLP}(\mathrm{LN}(x)) + \mathrm{Attention}(\mathrm{LN}(x))\]</li>
+</ul>
+<p><strong>系统与质量权衡</strong>：</p>
+<ul>
+<li><strong>系统加速</strong>：MLP 与 Attention 共享同一份输入 $\mathrm{LN}(x)$，输入投影矩阵 $[W_Q, W_K, W_V, W_{\text{gate}}, W_{\text{up}}]$ 可融合为单次更大规模的 GEMM，且在张量并行下将每层两次 <code>AllReduce</code> 合并为一次。PaLM 实测在大规模下获得 <strong>约 15% 的训练提速</strong>。</li>
+<li><strong>质量与当前共识</strong>：PaLM 消融显示并行块在 <code>8B</code> 规模存在轻微质量下降，但在 <code>62B</code> 规模无损（外推至 <code>540B</code> 中性）。然而，考虑到中小规模模型的表达力与工程通用性，<strong>当代绝大多数模型仍默认采用串行块</strong>。</li>
+</ul>
+<div class="takeaway">
+<p><strong>核心骨架阶段小结（Slide 29）</strong>：（1）所有现代模型（除 OPT-350M 外）均采用 <strong>非残差主干归一化</strong>（Pre-Norm 或分支出口 Post-Norm）；（2）<strong>RMSNorm</strong> 凭借更少的数据搬运提供明确的墙钟加速且质量不降反升；（3）<strong>SwiGLU / GeGLU</strong> 与 <strong>去偏置线性层</strong> 成为行业共识；（4）多数现代模型保持 <strong>串行块</strong> 结构。</p>
 </div>
 <hr>
-<h2 id="3-layernorm-vs-rmsnorm为什么-017-的-flops-决定了-255-的运行时间">3. LayerNorm vs RMSNorm：为什么 0.17% 的 FLOPs 决定了 25.5% 的运行时间？</h2>
-<figure class="book-figure"><img src="../../assets/slides/lec03/slide-16.jpg" alt="LayerNorm vs RMSNorm 算子运行时间与算术强度剖析" loading="lazy" /><figcaption>LayerNorm vs RMSNorm 算子运行时间与算术强度剖析</figcaption></figure>
-<h3 id="31-从-roofline-与硬件内存事务理解-rmsnorm-的-90-加速潜力">3.1 从 Roofline 与硬件内存事务理解 RMSNorm 的 90%+ 加速潜力</h3>
-<p>在 Lecture 2 与 Slide 15–16 中，我们看到一个看似反直觉的现象（Ivanov et al., 2023）：</p>
+<h2 id="5-位置编码演进与-rope旋转位置编码严格推导">5. 位置编码演进与 RoPE（旋转位置编码）严格推导</h2>
+<h3 id="51-四代位置编码与相对位置不变性判据">5.1 四代位置编码与相对位置不变性判据</h3>
+<p>Slide 30–31 对比了四类位置编码机制：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">代际类别</th>
+<th style="text-align:left">数学形式</th>
+<th style="text-align:left">代表模型</th>
+<th style="text-align:left">相对位置缺陷</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>固定正弦/余弦</strong></td>
+<td style="text-align:left">$\mathrm{Embed}(x, i) = v_x + PE_i$，其中 $PE_{(i,2k)} = \sin(i/10000^{2k/d})$，$PE_{(i,2k+1)} = \cos(i/10000^{2k/d})$</td>
+<td style="text-align:left">原始 Transformer</td>
+<td style="text-align:left">内积展开产生依赖绝对位置的交叉项</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>可学习绝对编码</strong></td>
+<td style="text-align:left">$\mathrm{Embed}(x, i) = v_x + u_i$</td>
+<td style="text-align:left">GPT-1/2/3, OPT</td>
+<td style="text-align:left">显式绝对位置，无法外推至训练长度之外</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>加性相对位置偏置</strong></td>
+<td style="text-align:left">$e_{ij} = \frac{x_i W^Q (x_j W^K + a_{ij}^K)^T}{\sqrt{d_z}}$（或 ALiBi 线性斜率偏置）</td>
+<td style="text-align:left">T5, Gopher, Chinchilla, BLOOM</td>
+<td style="text-align:left">破坏纯向量内积结构，不利于 KV Cache 与标准核融合</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>RoPE 旋转位置编码</strong></td>
+<td style="text-align:left">$f_{\{q,k\}}(x_m, m) = R_{\Theta, m}^d W_{\{q,k\}} x_m$</td>
+<td style="text-align:left">GPT-J, PaLM, LLaMA, 绝大多数 2024+ 模型</td>
+<td style="text-align:left">严格满足纯内积相对不变性，无交叉项</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>第一性原理判据（Slide 31）</strong>：理想的相对位置编码函数 $f(x, i)$ 应使得位于位置 $i$ 的词元 $x$ 与位于位置 $j$ 的词元 $y$ 的内积 <strong>仅依赖于词元语义与相对位移 $(i - j)$</strong>：
+\[\langle f(x, i), f(y, j) \rangle = g(x, y, i - j)\]</p>
+<p>验证加性正弦编码为何失效——直接展开内积：
+\[\langle v_x + PE_i,\; v_y + PE_j \rangle = \underbrace{\langle v_x, v_y \rangle}_{\text{纯语义}} + \underbrace{\langle v_x, PE_j \rangle + \langle PE_i, v_y \rangle}_{\text{绝对位置交叉项！}} + \underbrace{\langle PE_i, PE_j \rangle}_{\text{仅此项依赖 } i-j}\]
+中间两项把语义向量与绝对位置编码耦合在一起，彻底破坏了平移不变性。</p>
+<h3 id="52-rope-的-so2-几何构造块对角矩阵与复数证明">5.2 RoPE 的 $SO(2)$ 几何构造、块对角矩阵与复数证明</h3>
+<figure class="book-figure"><img src="../../assets/slides/lec03/slide-34.jpg" alt="RoPE 块对角旋转矩阵公式（Su et al., 2021）" loading="lazy" /><figcaption>RoPE 块对角旋转矩阵公式（Su et al., 2021）</figcaption></figure>
+<p>解决思路直接来自欧氏几何（Slide 32–33）：<strong>向量内积在任意正交旋转下严格不变</strong>。若把词元 <code>&quot;we&quot;</code> 和 <code>&quot;know&quot;</code> 分别按其位置索引旋转对应角度——在 <code>&quot;of course we know&quot;</code> 中将 <code>&quot;we&quot;</code> 旋转 $2\theta$、<code>&quot;know&quot;</code> 旋转 $3\theta$，在 <code>&quot;we know that&quot;</code> 中将 <code>&quot;we&quot;</code> 旋转 $0\theta$、<code>&quot;know&quot;</code> 旋转 $1\theta$——两者夹角变化量严格恒为 $1\theta$，内积完全一致！</p>
+<div class="formula-card">
+<div class="box-label">数学推导：RoPE 块对角旋转矩阵、复数相对不变性证明与 O(d) 稀疏实现</div>
+<p>将单头 Query/Key 向量（维度 $d = d_{\text{head}}$，偶数）两两配对为 $d/2$ 个二维平面子空间，定义几何递减角频率：
+\[\theta_k = \Theta_{\text{base}}^{-2(k-1)/d}, \quad k = 1, 2, \dots, \frac{d}{2} \quad \text{（原始基频 }\Theta_{\text{base}} = 10{,}000\text{）}\]</p>
+<p><strong>1. $d \times d$ 分块对角正交旋转矩阵（Eq. 14–15）</strong></p>
+<p>\[f_{\{q,k\}}(x_m, m) = R_{\Theta, m}^d W_{\{q,k\}} x_m\]
+\[R_{\Theta, m}^d = \begin{pmatrix}
+\cos m\theta_1 & -\sin m\theta_1 & 0 & 0 & \cdots & 0 & 0 \\
+\sin m\theta_1 & \cos m\theta_1 & 0 & 0 & \cdots & 0 & 0 \\
+0 & 0 & \cos m\theta_2 & -\sin m\theta_2 & \cdots & 0 & 0 \\
+0 & 0 & \sin m\theta_2 & \cos m\theta_2 & \cdots & 0 & 0 \\
+\vdots & \vdots & \vdots & \vdots & \ddots & \vdots & \vdots \\
+0 & 0 & 0 & 0 & \cdots & \cos m\theta_{d/2} & -\sin m\theta_{d/2} \\
+0 & 0 & 0 & 0 & \cdots & \sin m\theta_{d/2} & \cos m\theta_{d/2}
+\end{pmatrix}\]</p>
+<p><strong>2. 相对位置不变性的严格证明（$SO(2)$ 群同态与复数表示）</strong></p>
+<p>取第 $k$ 个二维块 $R(m\theta_k) \in SO(2)$，检验 $R(m\theta_k)^T R(n\theta_k)$：
+\[\begin{aligned}
+R(m\theta_k)^T R(n\theta_k) &= \begin{pmatrix} \cos m\theta_k & \sin m\theta_k \\ -\sin m\theta_k & \cos m\theta_k \end{pmatrix} \begin{pmatrix} \cos n\theta_k & -\sin n\theta_k \\ \sin n\theta_k & \cos n\theta_k \end{pmatrix} \\
+&= \begin{pmatrix} \cos(n-m)\theta_k & -\sin(n-m)\theta_k \\ \sin(n-m)\theta_k & \cos(n-m)\theta_k \end{pmatrix} = R\!\left((n - m)\theta_k\right)
+\end{aligned}\]
+利用复数同构 $z_q^{(k)} = q_{2k-1} + i q_{2k}$、$z_k^{(k)} = k_{2k-1} + i k_{2k}$ 更加直观：二维旋转等价于乘以单位复数 $e^{im\theta_k}$，故内积为：
+\[\langle R_{\Theta, m}^d q,\; R_{\Theta, n}^d k \rangle = \sum_{k=1}^{d/2} \mathrm{Re}\!\left[\left(z_q^{(k)} e^{im\theta_k}\right)^* \left(z_k^{(k)} e^{in\theta_k}\right)\right] = \sum_{k=1}^{d/2} \mathrm{Re}\!\left[(z_q^{(k)})^* z_k^{(k)}\, e^{i(n-m)\theta_k}\right] = q^T R_{\Theta, n-m}^d k\]
+内积严格消除了所有绝对位置项，仅依赖 $(q, k, n-m)$。</p>
+<p><strong>3. $O(d)$ 稀疏逐元素计算恒等式（避免 $O(d^2)$ 矩阵乘）</strong></p>
+<p>由于 $R_{\Theta, m}^d$ 极度稀疏，实际代码从不显式构造 $d\times d$ 矩阵，而是通过两次逐元素向量乘加完成：
+\[R_{\Theta, m}^d x = \begin{pmatrix} x_1 \\ x_2 \\ \vdots \\ x_{d-1} \\ x_d \end{pmatrix} \odot \begin{pmatrix} \cos m\theta_1 \\ \cos m\theta_1 \\ \vdots \\ \cos m\theta_{d/2} \\ \cos m\theta_{d/2} \end{pmatrix} + \begin{pmatrix} -x_2 \\ x_1 \\ \vdots \\ -x_d \\ x_{d-1} \end{pmatrix} \odot \begin{pmatrix} \sin m\theta_1 \\ \sin m\theta_1 \\ \vdots \\ \sin m\theta_{d/2} \\ \sin m\theta_{d/2} \end{pmatrix}\]
+（注：HuggingFace 等实现常将前后两半维度 $(x_i, x_{i + d/2})$ 配对而非相邻维度 $(x_{2i}, x_{2i+1})$，在数学上仅差一个固定坐标置换矩阵，完全等价。）</p>
+</div>
+<h3 id="53-rope-代码实现与-20252026-长上下文演进abf-yarn-p-rope">5.3 RoPE 代码实现与 2025–2026 长上下文演进（ABF / YaRN / p-RoPE）</h3>
+<p>Slide 35 给出了现代注意力层注入 RoPE 的标准实现路径：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># 1. 常规线性投影（注意 GQA 下 K/V 头数可小于 Q 头数）</span>
+query_states = <span class="hljs-variable language_">self</span>.q_proj(hidden_states)
+key_states   = <span class="hljs-variable language_">self</span>.k_proj(hidden_states)
+value_states = <span class="hljs-variable language_">self</span>.v_proj(hidden_states)
+
+<span class="hljs-comment"># 2. 重排为 (bsz, num_heads, seq_len, head_dim)</span>
+query_states = query_states.view(bsz, q_len, <span class="hljs-variable language_">self</span>.num_heads, <span class="hljs-variable language_">self</span>.head_dim).transpose(<span class="hljs-number">1</span>, <span class="hljs-number">2</span>)
+key_states   = key_states.view(bsz, q_len, <span class="hljs-variable language_">self</span>.num_key_value_heads, <span class="hljs-variable language_">self</span>.head_dim).transpose(<span class="hljs-number">1</span>, <span class="hljs-number">2</span>)
+value_states = value_states.view(bsz, q_len, <span class="hljs-variable language_">self</span>.num_key_value_heads, <span class="hljs-variable language_">self</span>.head_dim).transpose(<span class="hljs-number">1</span>, <span class="hljs-number">2</span>)
+
+<span class="hljs-comment"># 3. 按当前 position_ids 生成 cos/sin 表，并仅对 Q、K 执行旋转（V 不旋转！）</span>
+cos, sin = <span class="hljs-variable language_">self</span>.rotary_emb(value_states, position_ids)
+query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
+
+<span class="hljs-comment"># 4. 后续执行标准缩放点积注意力 / FlashAttention</span>
+</code></pre>
+<p><strong>关键实现要点（Slide 35）</strong>：RoPE <strong>必须在每一层注意力计算内部重复施加于 $Q$ 和 $K$</strong>（而非仅在词嵌入层加一次），以保证经过多层非线性 MLP 变换后，各层注意力依然严格维持相对位置不变性。</p>
+<p><strong>频率谱与 2025–2026 长上下文变体</strong>：</p>
 <ul>
-<li>矩阵乘（Tensor Contraction）占整网 <strong>99.80% FLOPs</strong>，却只占 <strong>61.0% Runtime</strong>；</li>
-<li>统计归一化（LayerNorm）仅占 <strong>0.17% FLOPs</strong>，却吞噬了 <strong>25.5% Runtime</strong>！</li>
+<li><strong>高频 vs 低频分工</strong>：第 $k=1$ 对坐标角频率 $\theta_1 = 1\text{ rad/token}$（波长仅 $2\pi \approx 6.28$ token），负责捕捉精细局部词序；最低频分量波长可达 $2\pi \cdot \Theta_{\text{base}}$，承载长距离语义对齐。</li>
+<li><strong>调大基频 $\Theta_{\text{base}}$ 与 YaRN</strong>：当目标上下文超越预训练窗口时，低频分量进入未训练过的相位扇区会导致注意力坍塌。LLaMA 3、OLMo 3 等将 $\Theta_{\text{base}}$ 从 $10{,}000$ 调大至 $5 \times 10^5 \sim 10^6$，并在全局注意力层配合 <strong>YaRN</strong>（按波长分段缩放：保持高频不变、平滑插值低频）。</li>
+<li><strong>Partial RoPE（p-RoPE，Slide 33 &amp; Slide 66）</strong>：<strong>Gemma 4</strong> 与 <strong>Qwen 3.5</strong> 仅对前一部分高/中频坐标对施加旋转（如 Slide 33 所示“仅旋转高频对”），将其余维度保留为纯粹的位置无关语义通道，在长距离检索上兼具局部精度与无衰减全局泛化。</li>
 </ul>
-<p>原因在于 GPU 的<strong>算术强度（Arithmetic Intensity, AI = FLOPs / Bytes）</strong>与 H100/A100 的 Roofline 拐点（H100 BF16 约 $989\text{ TFLOPS} / 3.35\text{ TB/s} \approx 295\text{ FLOP/Byte}$）：</p>
-<ul>
-<li><code>MHA</code> 矩阵乘的算术强度高达 $153$，接近计算受限区；</li>
-<li>而 <code>LayerNorm</code> 的算术强度仅有 $3.5$，处于<strong>极度受限的内存带宽区（Memory-Bandwidth Bound）</strong>！</li>
-</ul>
-<p>分析一条长度为 $d_{\text{model}}$ 的 BF16 向量 $x$ 在未融合（unfused）与融合（fused）CUDA Kernel 下的 HBM 读写次数：</p>
-<ol>
-<li><strong>标准 LayerNorm</strong>：
-\[y = \frac{x - \mu}{\sqrt{\sigma^2 + \epsilon}} \odot \gamma + \beta, \quad \mu = \frac{1}{d}\sum_{i=1}^d x_i, \quad \sigma^2 = \frac{1}{d}\sum_{i=1}^d (x_i - \mu)^2\]
-<ul>
-<li>若以朴素多核实现（未融合）：第 1 遍读 $x$ 求 $\mu$；第 2 遍读 $x$ 求 $\sigma^2$；第 3 遍读 $x, \gamma, \beta$ 并写回 $y$ —— 高达 <strong>4 次全张量 HBM 事务</strong>，加上同步栅栏（barrier）与 kernel launch 开销，以及两份仿射权重 $(\gamma, \beta)$ 的读取。</li>
-<li>即便采用 Welford 在线单遍算法（Single-pass Welford）或融合 Kernel，计算均值 $\mu$ 与方差 $\sigma^2$ 仍需要更多的寄存器与 Warp Shuffle 归约指令，且需要维护 $\beta$ 的读写与梯度累积。</li>
-</ul>
-</li>
-<li><strong>RMSNorm（移除均值中心化与偏置 $\beta$）</strong>：
-\[y = \frac{x}{\sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2 + \epsilon}} \odot \gamma\]
-<ul>
-<li><strong>消除均值归约 Pass</strong>：仅需一次 <code>sum(x^2)</code> 归约（单次 Warp/Block Reduce），无需减去均值再求平方差；</li>
-<li><strong>消除偏置参数 $\beta$</strong>：少加载并更新一份参数张量与优化器状态；</li>
-<li><strong>极易与前一层残差相加（Residual Add）融合</strong>：在一个 Triton / CUDA Kernel 内完成 <code>h = x + branch_out; rms = rsqrt(mean(h^2) + eps); y = h * rms * gamma</code>，将原本“Residual Add + Dropout + LayerNorm”三次独立的 HBM 往返压缩为<strong>单次读写</strong>。在优化良好的融合算子库（如 Apex / FlashInfer / Triton）中，归一化阶段本身的延迟可削减至原来的 <strong>10% 左右（即 90%+ 加速）</strong>，从而使整网端到端 <code>step/s</code> 在 Narang et al. (2020) 中直接提升 $5.1\%$（3.50 $\to$ 3.68 step/s），且精度更优。</li>
-</ul>
-</li>
-</ol>
 <hr>
-<h2 id="4-swiglu-门控-mlpdtextff-frac83-dtextmodel-等价性证明与-bf16-硬件对齐">4. SwiGLU 门控 MLP：$d_{\text{ff}} = \frac{8}{3} d_{\text{model}}$ 等价性证明与 BF16 硬件对齐</h2>
-<h3 id="41-严格参数量与-flops-等价性证明">4.1 严格参数量与 FLOPs 等价性证明</h3>
-<p>对比两种无偏置前馈网络（输入形状 $(B, S, d)$，令 $d = d_{\text{model}}$）：</p>
+<h2 id="6-大模型超参数经验规律与正则化动力学">6. 大模型超参数经验规律与正则化动力学</h2>
+<p>Slide 36 提出了构建 Transformer 时最核心的五个超参数问题：FFN 宽度倍率、注意力总维度比、深度-宽度纵横比、词表规模，以及单遍海量语料训练下是否还需要正则化。</p>
+<h3 id="61-前馈扩张比dtextff-dtextmodelslides-3741">6.1 前馈扩张比：$d_{\text{ff}} / d_{\text{model}}$（Slides 37–41）</h3>
+<ul>
+<li><strong>核心经验法则</strong>：非门控 FFN 取 $d_{\text{ff}} = 4\,d_{\text{model}}$；门控 *GLU 按 $\frac{2}{3}$ 缩放取 $d_{\text{ff}} = \frac{8}{3}\,d_{\text{model}} \approx 2.67\,d_{\text{model}}$。</li>
+<li><strong>主流 *GLU 模型的实际配置（Slide 38）</strong>：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型</th>
+<th style="text-align:center">$d_{\text{ff}} / d_{\text{model}}$</th>
+<th style="text-align:left">说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>PaLM</strong></td>
+<td style="text-align:center"><code>4.00</code></td>
+<td style="text-align:left">门控但维持 4× 宽 FFN</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Mistral 7B / LLaMA-2 70B</strong></td>
+<td style="text-align:center"><code>3.50</code></td>
+<td style="text-align:left">面向过训练扩容 FFN 知识密度</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Yi 34B</strong></td>
+<td style="text-align:center"><code>2.85</code></td>
+<td style="text-align:left">略高于标准 $\frac{8}{3}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>LLaMA 70B / DeepSeek 67B</strong></td>
+<td style="text-align:center"><code>2.68</code></td>
+<td style="text-align:left">$\frac{8}{3}$ 向上对齐至 256 倍数（<code>2.6875</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Qwen 14B</strong></td>
+<td style="text-align:center"><code>2.67</code></td>
+<td style="text-align:left">$\frac{8}{3}$ 向上对齐至 128 倍数（<code>2.675</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>T5 v1.1</strong></td>
+<td style="text-align:center"><code>2.50</code></td>
+<td style="text-align:left">从原始 T5 的极端 64× 回调至标准区间</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>激进特例与平缓损失盆地（Slides 39–40）</strong>：
+<ul>
+<li><strong>T5 11B</strong>（Raffel et al., 2020）大胆采用 $d_{\text{ff}} = 65{,}536$、$d_{\text{model}} = 1024$（高达 <strong>64 倍</strong>扩张！），证明这一比例并非不可逾越的硬约束；但改进版 <strong>T5 v1.1</strong> 随即回归 <code>2.5×</code> GeGLU，说明 <code>64×</code> 明显偏离最优区。近期偏宽特例还包括 <strong>Gemma 2</strong>（<code>8×</code>）与 <strong>SmolLM / Gemma 3 / Gemma 4</strong>（GLU 下采用 <code>4×</code>）。</li>
+<li><strong>Kaplan et al. (2020)</strong> 在 50M 参数消融中揭示了原因（Slide 40）：$d_{\text{ff}} / d_{\text{model}}$ 在 <strong><code>[1, 10]</code> 区间内存在一个宽阔平坦的近似最优盆地</strong>（损失增量 $< 1\%\sim 2\%$），只有当倍率超过 <code>20–40×</code> 时损失才陡增 $5\%\sim 8\%$ 以上。</li>
+</ul>
+</li>
+</ul>
+<h3 id="62-注意力头总维度比ntextheads-cdot-dtexthead-dtextmodelslides-4243">6.2 注意力头总维度比：$(n_{\text{heads}} \cdot d_{\text{head}}) / d_{\text{model}}$（Slides 42–43）</h3>
+<p>数学上 $n_{\text{heads}} \cdot d_{\text{head}}$ 完全不必等于 $d_{\text{model}}$（投影矩阵 $W_Q, W_O$ 可自由映射维度），但绝大多数模型仍默认令比值为 <code>1</code>（少数 Google 及近期前沿模型打破了该约束）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型</th>
+<th style="text-align:center">$n_{\text{heads}}$</th>
+<th style="text-align:center">$d_{\text{head}}$</th>
+<th style="text-align:center">$d_{\text{model}}$</th>
+<th style="text-align:center">Slide 43 比值</th>
+<th style="text-align:left">备注</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>GPT-3 (175B)</strong></td>
+<td style="text-align:center">96</td>
+<td style="text-align:center">128</td>
+<td style="text-align:center">12288</td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:left">严格相等</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>T5 (11B)</strong></td>
+<td style="text-align:center">128</td>
+<td style="text-align:center">128</td>
+<td style="text-align:center">1024</td>
+<td style="text-align:center"><strong><code>16</code></strong></td>
+<td style="text-align:left">极窄主干配极宽注意力投影</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>T5 v1.1</strong></td>
+<td style="text-align:center">64</td>
+<td style="text-align:center">64</td>
+<td style="text-align:center">4096</td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:left">回归标准比值 1</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>LaMDA</strong></td>
+<td style="text-align:center">128</td>
+<td style="text-align:center">128</td>
+<td style="text-align:center">8192</td>
+<td style="text-align:center"><strong><code>2</code></strong></td>
+<td style="text-align:left">注意力总维度为 $2\,d_{\text{model}}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>PaLM (540B)</strong></td>
+<td style="text-align:center">48</td>
+<td style="text-align:center">258*</td>
+<td style="text-align:center">18432</td>
+<td style="text-align:center"><code>1.48</code>*</td>
+<td style="text-align:left">*原论文 <code>head_dim=256</code>，$(48\times 256)/18432 = 0.67$（Slide 列其倒数 $18432/(48\times 258) \approx 1.48$）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>LLaMA-2 (70B)</strong></td>
+<td style="text-align:center">64</td>
+<td style="text-align:center">128</td>
+<td style="text-align:center">8192</td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:left">严格相等</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Qwen 3.5 (27B)</strong></td>
+<td style="text-align:center">24</td>
+<td style="text-align:center">256</td>
+<td style="text-align:center">5120</td>
+<td style="text-align:center"><strong><code>1.2</code></strong></td>
+<td style="text-align:left">增大单头维度至 256</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="63-纵横比-dtextmodel-ntextlayer由硬件并行性决定的甜点区slides-4446">6.3 纵横比 $d_{\text{model}} / n_{\text{layer}}$：由硬件并行性决定的甜点区（Slides 44–46）</h3>
+<p>模型应该做“深而窄”还是“宽而浅”？跨代模型统计显示纵横比高度集中在 <strong><code>100–200</code></strong> 的甜点带（Slide 44）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型</th>
+<th style="text-align:center">$d_{\text{model}} / n_{\text{layer}}$</th>
+<th style="text-align:left">区间定位</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>BLOOM (176B)</strong></td>
+<td style="text-align:center"><code>205</code></td>
+<td style="text-align:left">偏宽</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>T5 v1.1</strong></td>
+<td style="text-align:center"><code>171</code></td>
+<td style="text-align:left">甜点上沿</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>PaLM (540B)</strong></td>
+<td style="text-align:center"><code>156</code></td>
+<td style="text-align:left">甜点区</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPT-3 / OPT / Mistral / Qwen / OLMo 3</strong></td>
+<td style="text-align:center"><strong><code>128</code></strong></td>
+<td style="text-align:left">经典黄金比</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>LLaMA / LLaMA-2</strong></td>
+<td style="text-align:center"><code>102</code></td>
+<td style="text-align:left">甜点下沿</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Gemma 3 / Gemma 4</strong></td>
+<td style="text-align:center"><code>87</code> / <code>61</code></td>
+<td style="text-align:left">偏深（配合小模型/SWA）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>T5 (11B)</strong></td>
+<td style="text-align:center"><code>33</code></td>
+<td style="text-align:left">极深窄特例</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>算法与系统的双重证据（Slides 45–46）</strong>：</p>
+<ul>
+<li><strong>算法层面</strong>：Kaplan et al. (2020) 在 50M / 274M / 1.5B 三个量级上验证，纵横比在 <strong><code>10</code> 到 <code>300</code> 的极大跨度内损失几乎无差异</strong>；Tay et al. (2021) 的 <em>DeepNarrow</em> 研究表明加深网络在小 FLOPs 下的 SuperGLUE 精度略有优势。</li>
+<li><strong>系统决定论（Slide 45）</strong>：Tay et al. (2021) 同时指出了深度的硬上限——<strong>层间计算严格串行，无法跨设备并行</strong>（第 $l$ 层必须等待第 $l-1$ 层完成前向输出，导致流水线并行气泡与更高的单步推理延迟）；相反，<strong>宽度（$d_{\text{model}}$）可以通过张量并行轻松切分到多卡并维持高矩阵乘算术强度</strong>。因此，是 <strong>分布式系统与推理延迟约束</strong> 最终把主流纵横比锚定在 <code>100–200</code>（特别是 <code>128</code> 附近）。</li>
+</ul>
+<h3 id="64-词表规模单语-30k50k-vs-多语生产级-100k250kslide-47">6.4 词表规模：单语 30k–50k vs 多语生产级 100k–250k+（Slide 47）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">单语 / 早期模型（30k–50k）</th>
+<th style="text-align:center">词表大小 $\|V\|$</th>
+<th style="text-align:left">多语 / 生产级模型（64k–262k）</th>
+<th style="text-align:center">词表大小 $\|V\|$</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">原始 Transformer</td>
+<td style="text-align:center"><code>37,000</code></td>
+<td style="text-align:left"><strong>Yi</strong></td>
+<td style="text-align:center"><code>64,000</code></td>
+</tr>
+<tr>
+<td style="text-align:left">GPT-1</td>
+<td style="text-align:center"><code>40,257</code></td>
+<td style="text-align:left"><strong>DeepSeek</strong></td>
+<td style="text-align:center"><code>100,000</code></td>
+</tr>
+<tr>
+<td style="text-align:left">GPT-2 / GPT-3</td>
+<td style="text-align:center"><code>50,257</code></td>
+<td style="text-align:left"><strong>GPT-4</strong></td>
+<td style="text-align:center"><code>100,276</code></td>
+</tr>
+<tr>
+<td style="text-align:left">T5 / T5 v1.1</td>
+<td style="text-align:center"><code>32,128</code></td>
+<td style="text-align:left"><strong>Qwen (15B/系列)</strong></td>
+<td style="text-align:center"><code>152,064</code></td>
+</tr>
+<tr>
+<td style="text-align:left">LLaMA-1 / 2</td>
+<td style="text-align:center"><code>32,000</code></td>
+<td style="text-align:left"><strong>mT5</strong></td>
+<td style="text-align:center"><code>250,000</code></td>
+</tr>
+<tr>
+<td style="text-align:left">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:left"><strong>PaLM</strong></td>
+<td style="text-align:center"><code>256,000</code></td>
+</tr>
+<tr>
+<td style="text-align:left">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:left"><strong>Gemma 4</strong></td>
+<td style="text-align:center"><code>262,144</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>单语英语模型 <code>32k–50k</code> 已足够压缩高频词根；而多语言与代码模型必须扩张至 <code>100k–262k</code>，否则非拉丁语系会退化为接近字节级切分，导致序列长度暴涨并触发二次注意力算力与 KV Cache 灾难（详见 <a href="../lec01-overview-tokenization/">Lecture 1 BPE 压缩分析</a>）。</p>
+<h3 id="65-dropoutweight-decay-与现代优化动力学slides-4850">6.5 Dropout、Weight Decay 与现代优化动力学（Slides 48–50）</h3>
+<p>预训练语料动辄数万亿 Token（$D \gg N$），SGD 仅做单遍扫描（Single-pass），传统意义上的“样本记忆过拟合”极难发生。那么工程实践如何选择正则化？（Slide 49）</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型</th>
+<th style="text-align:center">Dropout*</th>
+<th style="text-align:center">Weight Decay ($\lambda_{\mathrm{WD}}$)</th>
+<th style="text-align:left">阶段趋势</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">原始 Transformer / T5</td>
+<td style="text-align:center"><code>0.1</code></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:left">早期依赖 Dropout</td>
+</tr>
+<tr>
+<td style="text-align:left">GPT-2 / GPT-3 / OPT</td>
+<td style="text-align:center"><code>0.1</code></td>
+<td style="text-align:center"><code>0.1</code></td>
+<td style="text-align:left">两者并用</td>
+</tr>
+<tr>
+<td style="text-align:left">T5 v1.1</td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:left">全面移除</td>
+</tr>
+<tr>
+<td style="text-align:left">PaLM</td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center">可变（随步数缩放）</td>
+<td style="text-align:left">去 Dropout、保留 WD</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>LLaMA 1/2/3</strong></td>
+<td style="text-align:center"><strong><code>0</code></strong></td>
+<td style="text-align:center"><strong><code>0.1</code></strong></td>
+<td style="text-align:left"><strong>现代开源主流：去 Dropout、仅用 WD</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Qwen 14B</strong></td>
+<td style="text-align:center"><code>0.1</code></td>
+<td style="text-align:center"><code>0.1</code></td>
+<td style="text-align:left">少数保留 Dropout 的现代系列</td>
+</tr>
+</tbody>
+</table></div>
+<p>（*注：多数闭源论文未披露 Dropout，而在开源模型中“未提及”通常对应关闭 Dropout。）</p>
+<p><strong>关键洞察：既然不存在过拟合，为什么 LLM 仍然需要 Weight Decay？（Slide 50）</strong></p>
+<p>Andriushchenko et al. (2023) 通过两组对照实验打破了常规认知：</p>
 <ol>
-<li>
-<p><strong>标准 2 矩阵 FFN（ReLU / GeLU）</strong>：
-\[\mathrm{FFN}_{\text{std}}(x) = \sigma(xW_1)W_2, \quad W_1 \in \mathbb{R}^{d \times d_{\text{ff}}^{\text{std}}}, \quad W_2 \in \mathbb{R}^{d_{\text{ff}}^{\text{std}} \times d}\]</p>
+<li><strong>与过拟合无关</strong>：绘制 $\lambda_{\mathrm{WD}} \in \{0.0, 0.1, 0.3\}$ 的验证集损失 vs 训练集损失散点图，所有点严格重合在同一条 $y = x$ 对角线上——Weight Decay 并未缩小泛化间隔。</li>
+<li><strong>本质是与学习率调度协同的优化动力学</strong>：
 <ul>
-<li>总参数量：
-\[P_{\text{std}} = 2 \cdot d \cdot d_{\text{ff}}^{\text{std}}\]</li>
-<li>按行业标准取 $d_{\text{ff}}^{\text{std}} = 4d$，则单层 FFN 参数量为 $8d^2$，前向矩阵乘算力为 $2 \cdot (B S) \cdot (8d^2) = 16 BS d^2\text{ FLOPs}$。</li>
+<li>在 <strong>Cosine 学习率衰减</strong> 或 <strong>恒定学习率后退火</strong>（<code>w_t -&gt; tiny LR</code>）实验中，高学习率阶段较大的 $\lambda_{\mathrm{WD}}$ 虽然使当前训练损失略高，但通过持续收缩权重范数 $\|W\|_2$，维持了更高的 <strong>有效步长</strong>（对尺度不变层 $\eta_{\text{eff}} \propto \eta / \|W\|_2^2$），阻止参数过早陷入次优浅谷；</li>
+<li>一旦进入学习率退火末期，高 $\lambda_{\mathrm{WD}}$ 曲线反超 $\lambda_{\mathrm{WD}} = 0$，<strong>获得更低的最终训练损失与验证损失</strong>。</li>
 </ul>
-</li>
-<li>
-<p><strong>门控 3 矩阵 FFN（SwiGLU / GeGLU）</strong>：
-\[\mathrm{FFN}_{\text{SwiGLU}}(x) = \left(\mathrm{SiLU}(xW_{\text{gate}}) \otimes (xW_{\text{up}})\right) W_{\text{down}}\]
-其中 $W_{\text{gate}}, W_{\text{up}} \in \mathbb{R}^{d \times d_{\text{ff}}^{\text{glu}}}$，$W_{\text{down}} \in \mathbb{R}^{d_{\text{ff}}^{\text{glu}} \times d}$。</p>
-<ul>
-<li>总参数量：
-\[P_{\text{glu}} = 3 \cdot d \cdot d_{\text{ff}}^{\text{glu}}\]</li>
-<li>前向矩阵乘算力（忽略低阶的 $\mathrm{SiLU}$ 与 $\otimes$ 逐元素算子）为 $2 \cdot (BS) \cdot (3 d \cdot d_{\text{ff}}^{\text{glu}})$。</li>
-</ul>
-</li>
-<li>
-<p><strong>等参数 / 等 FLOPs 求解 $d_{\text{ff}}^{\text{glu}}$</strong>：
-令 $P_{\text{glu}} = P_{\text{std}}$：
-\[3 \cdot d \cdot d_{\text{ff}}^{\text{glu}} = 2 \cdot d \cdot (4d) = 8d^2 \implies d_{\text{ff}}^{\text{glu}} = \frac{8}{3} d_{\text{model}} \approx 2.6667\, d_{\text{model}}\]
-此时 SwiGLU 的权重参数量与矩阵乘 FLOPs 与 $4d$ 标准 FFN <strong>完全相等</strong>，但多出了一个双线性交互门控结构（相当于额外提升了非线性表达容量），因此在 Shazeer (2020) 与 Narang et al. (2020) 的等算力对比中实现稳定超越。</p>
 </li>
 </ol>
-<h3 id="42-工程关键为什么实际模型的-dtextff-从不设为精确的-lfloor-frac83-dtextmodel-rfloor">4.2 工程关键：为什么实际模型的 $d_{\text{ff}}$ 从不设为精确的 $\lfloor \frac{8}{3} d_{\text{model}} \rfloor$？</h3>
-<p>如果直接按 $\frac{8}{3}$ 计算：</p>
-<ul>
-<li>对于 LLaMA-1 7B（$d_{\text{model}} = 4096$）：$\frac{8}{3} \times 4096 = 10922.67 \approx 10923$（奇数！）。</li>
-<li>如果把 <code>10923</code> 交给 GPU 的 BF16 Tensor Core（如 <code>mma.sync.aligned.m16n8k16</code> 或 cuBLAS/CUTLASS 的 <code>128x128</code> / <code>256x128</code> 分块矩阵乘），非对齐的维度会触发<strong>尾部 Tile 填充、无法使用 <code>128-bit</code>（8 个 BF16）向量化 <code>ld.global.v4</code> 访存指令</strong>，造成严重带宽降级与 Wave 量化浪费！</li>
-</ul>
-<p>因此，所有工业级模型都会把 $\frac{8}{3} d_{\text{model}}$ <strong>向上对齐到 64、128 或 256 的整数倍</strong>：</p>
-<ul>
-<li><strong>LLaMA-1 7B</strong>（$d_{\text{model}} = 4096$）：$10922.67 \xrightarrow{\text{对齐 } 256} 11008 = 43 \times 256$（实际比值 $11008 / 4096 = 2.6875$，这正是 Slide 38 表中 <code>2.68</code> 的来历！）。</li>
-<li><strong>LLaMA-1 65B / DeepSeek 67B</strong>（$d_{\text{model}} = 8192$）：$\frac{8}{3} \times 8192 = 21845.33 \xrightarrow{\text{对齐 } 256} 22016 = 86 \times 256$（比值 <code>2.6875</code>）。</li>
-<li><strong>Qwen 14B</strong>（$d_{\text{model}} = 5120$）：$\frac{8}{3} \times 5120 = 13653.33 \xrightarrow{\text{对齐 } 128} 13696 = 107 \times 128$（比值 <code>2.675</code>）。</li>
-<li><strong>张量并行（TP）合并优化</strong>：工程实现中通常把 $W_{\text{gate}}$ 和 $W_{\text{up}}$ 沿列方向拼接为一个形状为 $(d_{\text{model}}, 2 d_{\text{ff}})$ 的大权重矩阵 $W_{\text{gate\_up}}$，只需<strong>单次 GEMM</strong>（提高算术强度与 L2 缓存复用），随后 split 进一个融合的 <code>SiLU_and_Mul</code> Triton 内核计算结果。</li>
-</ul>
-<hr>
-<h2 id="5-rope-so2-旋转qk-normwsd-与-muonsoap">5. RoPE ($SO(2)$ 旋转)、QK-Norm、WSD 与 Muon/SOAP</h2>
-<figure class="book-figure"><img src="../../assets/slides/lec03/slide-34.jpg" alt="RoPE 块对角旋转矩阵形式" loading="lazy" /><figcaption>RoPE 块对角旋转矩阵形式</figcaption></figure>
-<h3 id="51-rope-的-so2-正交性频率谱与长上下文外推衰减">5.1 RoPE 的 $SO(2)$ 正交性、频率谱与长上下文外推衰减</h3>
-<p>对于第 $j$ 个二维坐标对（$j \in \{0, 1, \dots, d_{\text{head}}/2 - 1\}$），定义基频角速度为：
-\[\theta_j = \Theta_{\text{base}}^{-2j / d_{\text{head}}}, \quad \text{（原始论文 }\Theta_{\text{base}} = 10{,}000\text{）}\]
-第 $m$ 个位置的二维旋转块 $R(m\theta_j) \in SO(2)$ 为：
-\[R(m\theta_j) = \begin{pmatrix} \cos(m\theta_j) & -\sin(m\theta_j) \\ \sin(m\theta_j) & \cos(m\theta_j) \end{pmatrix}\]
-利用 $SO(2)$ 的群同态性质 $R(\alpha)^T R(\beta) = R(\beta - \alpha)$，Query（位置 $m$）与 Key（位置 $n$）的内积严格满足：
-\[\left(R_{\Theta, m}\, q\right)^T \left(R_{\Theta, n}\, k\right) = q^T R_{\Theta, m}^T R_{\Theta, n}\, k = q^T R_{\Theta, n - m}\, k\]
-内积<strong>纯粹是语义向量 $(q, k)$ 与相对距离 $(n - m)$ 的函数</strong>，彻底消除了加性正弦编码中的交叉项。</p>
-<p><strong>频率谱与外推衰减特性（Frequency Spectrum &amp; Extrapolation Decay）</strong>：</p>
-<ul>
-<li><strong>高频分量（$j \approx 0$，$\theta_0 = 1$ rad/token）</strong>：波长仅 $\sim 2\pi \approx 6.28$ 个 token，对局部词序极度敏感，旋转相位快速震荡并导致远距离点积均值趋向零衰减（长程衰减效应）。</li>
-<li><strong>低频分量（$j \approx d_{\text{head}}/2 - 1$，$\theta_j \approx 10^{-4}$ rad/token）</strong>：波长高达 $\sim 62{,}832$ 个 token，相位变化极其缓慢，主要承载长程语义依赖。</li>
-<li><strong>为什么长上下文模型要把 $\Theta_{\text{base}}$ 从 $10{,}000$ 调大到 $500{,}000 \sim 1{,}000{,}000$（如 LLaMA 3 / OLMo 3 / Qwen），或使用 YaRN / Partial RoPE？</strong>
-当上下文长度 $L_{\text{ctx}}$ 超过低频分量波长的一半时，低频分量在预训练窗口之外会出现<strong>未曾见过的角度分布（OOD 相位）</strong>，导致注意力分数急剧崩溃。调大 $\Theta_{\text{base}}$（ABF, Adjusted Base Frequency）或使用 <strong>YaRN</strong>（按频率波长分段插值，保留高频不缩放、对低频做波长插值）能防止外推坍塌；而 <strong>Partial RoPE（p-RoPE，如 Gemma 4、Qwen 3.5）</strong> 只对前 $25\%\sim 50\%$ 的高/中频维度旋转，将剩余维度留作纯粹的位置无关语义通道（类似隐式 NoPE），兼顾短程精确定位与长程泛化。</li>
-</ul>
-<h3 id="52-softmax-数值稳定三件套qk-normz-loss-与-soft-capping">5.2 Softmax 数值稳定三件套：QK-Norm、z-loss 与 Soft-Capping</h3>
+<div class="intuition-box">
+<div class="box-label">2024–2026 优化配方延伸：WSD 调度与 Muon / SOAP 优化器</div>
+<p>上述“高 LR 探索 + 末期退火”动力学直接催生了当代两项核心优化升级：</p>
 <ol>
-<li><strong>QK-Norm（Dehghani et al., 2023；DCLM、OLMo 2/3、Gemma 2/4、Qwen 3）</strong>：
-\[\tilde{q}_h = \mathrm{RMSNorm}(q_h), \quad \tilde{k}_h = \mathrm{RMSNorm}(k_h), \quad \text{AttentionScore} = \frac{\tilde{q}_h \tilde{k}_h^T}{\sqrt{d_{\text{head}}}}\]
-<strong>物理机理</strong>：在传统注意力中，若某些异常权重不断放大 $\|q_h\|_2$ 或 $\|k_h\|_2$，注意力 logits $s_{ij} \propto \|q\|\|k\| \cos\theta$ 会急剧膨胀，使 $\mathrm{softmax}$ 退化为近似 <code>one-hot</code>（注意力熵坍塌），梯度随之锁死并在 BF16（尾数仅 7 bit、指数 8 bit）下诱发尖峰爆炸。QK-Norm 在点积前强制把每个头（或整个投影）的向量范数稳定在 $\sqrt{d_{\text{head}}} \cdot \|\gamma\|$ 量级，从源头上封死了注意力 logits 爆炸，且在 Slide 56 消融表中将 PPL 从 <code>11.19</code> 降至 <code>10.84</code>。</li>
-<li><strong>z-loss（PaLM、OLMo 2/3）</strong>：
-输出层交叉熵 $\mathcal{L}_{\text{CE}} = \log Z(x) - U_{y}(x)$ 对所有 logits 整体平移不变。加入辅助损失 $\mathcal{L}_z = 10^{-4} \log^2 Z(x)$（其中 $Z(x) = \sum_{v=1}^{|V|} e^{U_v(x)}$）能将 $\log Z(x)$ 锚定在 $0$ 附近，阻止最终层权重无界漂移导致指数溢出。</li>
-<li><strong>Logit Soft-Capping（Gemma 2）</strong>：
-通过 $\mathrm{soft\_cap} \cdot \tanh(\mathrm{logits}/\mathrm{soft\_cap})$ 硬性封顶 logits。尽管数值安全，但它在注意力内核中要求在写入或缩放前插入非线性 <code>tanh</code>，会破坏标准 FlashAttention-2/3 的固定计算流并降低吞吐（且 PPL 略逊于纯 QK-Norm），因此 2025–2026 年主流模型（如 OLMo 3、Qwen 3）更多直接选用 <strong>QK-Norm + z-loss</strong>。</li>
+<li><strong>WSD 学习率调度（Warmup-Stable-Decay，MiniCPM / DeepSeek-V3 / OLMo 2–3）</strong>：相比必须提前锁定总步数 $T_{\max}$ 的 Cosine 调度，WSD 将训练分为预热、恒定高原（配合 Weight Decay 维持稳态权重范数，可随时保存主干并追加数据）与末期 $10\%\sim 20\%$ 退火期，在任意算力预算下均可平稳收尾。</li>
+<li><strong>Muon 与 SOAP 矩阵预条件优化器</strong>：传统 <strong>AdamW</strong> 仅做逐标量对角预条件（需 $8\text{ B/param}$ 维护 FP32 $m_t, v_t$）；<strong>SOAP</strong> 在二阶统计特征基内运行 Adam；而 <strong>Muon</strong>（Jordan et al., 2024；Kimi K2 等采用）对二维隐藏层权重矩阵省去二阶矩 $v_t$，直接对动量矩阵 $M_t$ 做 $K=5$ 步 BF16 <strong>Newton-Schulz 正交化迭代</strong> $X_{k+1} = a X_k + b(X_k X_k^T)X_k + c(X_k X_k^T)^2 X_k$，使所有奇异方向获得谱范数意义下的等尺度更新，兼具 Tensor Core 友好性与更高样本效率（Embedding 与 1D RMSNorm 参数仍使用 AdamW）。</li>
 </ol>
-<h3 id="53-优化动力学延伸weight-decaywsd-学习率调度与-muon-vs-adamw">5.3 优化动力学延伸：Weight Decay、WSD 学习率调度与 Muon vs AdamW</h3>
-<figure class="book-figure"><img src="../../assets/slides/lec03/slide-62.jpg" alt="GQA 与 MQA 结构对比" loading="lazy" /><figcaption>GQA 与 MQA 结构对比</figcaption></figure>
-<p>结合 Slide 50 关于正则化动力学的核心洞察，当代大模型训练配方（2024–2026）在优化器与学习率调度上完成了两项关键演进：</p>
+</div>
+<h3 id="交互实验架构参数规模-n单遍语料量-d-与集群算力账本">交互实验：架构参数规模 $N$、单遍语料量 $D$ 与集群算力账本</h3>
+<p>结合前文对参数规模（$d_{\text{model}}, d_{\text{ff}}, |V|$）与单遍万亿 Token 训练（$D \gg N$）的讨论，使用下方交互组件定量观察架构尺度与训练预算的耦合关系：</p>
+<div class="interactive-widget" data-widget="cs336-accounting"></div>
+<div class="intuition-box">
+<div class="box-label">动手实验：验证现代架构尺度与过训练预算的三个临界点</div>
 <ol>
-<li>
-<p><strong>WSD 学习率调度（Warmup-Stable-Decay，MiniCPM / DeepSeek-V3 / OLMo 2–3）</strong>：</p>
-<ul>
-<li>传统 <strong>Cosine Decay</strong> 必须提前写死总训练步数 $T_{\max}$：若在 $0.7 T_{\max}$ 处停止，模型尚未完成充分衰减（损失偏高）；若想继续追加训练（Continual Pretraining），学习率已归零无法重启。</li>
-<li><strong>WSD（预热-恒定-衰减）</strong> 将训练拆分为三段：
-<ul>
-<li><strong>Warmup</strong>：线性升温至峰值 $\eta_{\max}$；</li>
-<li><strong>Stable（高原期）</strong>：在 $\eta_{\max}$ 上长期稳定运行（配合适当的 Weight Decay $\lambda_{\mathrm{WD}}$ 控制权重范数处于稳态，防止过早收敛），随时可以保存“未退火主干检查点（Base Checkpoint）”继续扩展数据量；</li>
-<li><strong>Decay（退火期）</strong>：在最后 $10\%\sim 20\%$ 算力预算内快速线性或反平方根衰减至接近 0（常配合高质量数据做 Mid-training 退火），在<strong>任何时刻终止都能获得与完整 Cosine 调度相当甚至更优的最终损失</strong>。</li>
-</ul>
-</li>
-</ul>
-</li>
-<li>
-<p><strong>AdamW vs Muon（MomentUm Orthogonalized by Newton-Schulz）与 SOAP</strong>：</p>
-<ul>
-<li><strong>AdamW</strong> 对每个标量参数维护一阶矩 $m_t$ 与二阶矩 $v_t$（相当于对角矩阵预条件器），需要额外保存两份 FP32 状态（$8\text{ Bytes/param}$）。它对各坐标独立缩放，但无法修正同一个二维权重矩阵行/列方向之间的病态曲率耦合。</li>
-<li><strong>SOAP（Shampoo with Adam in Preconditioner's eigenbasis）</strong>：在二阶统计矩阵的特征空间内运行 Adam，近似全矩阵预条件，收敛步数明显少于 AdamW，但维护 Kronecker 因子矩阵与特征分解的显存/算力开销较大。</li>
-<li><strong>Muon（Jordan et al., 2024；已被 Kimi K2、Moonlight 等 2025–2026 前沿模型大规模采用）</strong>：
-针对 Transformer 中的<strong>二维隐藏层权重矩阵 $W \in \mathbb{R}^{m \times n}$</strong>（Attention $Q,K,V,O$ 与 MLP 矩阵），先计算动量矩阵 $M_t = \mu M_{t-1} + G_t$，然后不维护二阶矩 $v_t$，而是直接通过 $K=5$ 步<strong>牛顿-舒尔茨（Newton-Schulz）矩阵迭代</strong>将其近似正交化为最接近的半正交矩阵（即提取矩阵符号函数 $\mathrm{msign}(M_t) = U V^T$，令所有非零奇异值归一）：
-\[X_0 = \frac{M_t}{\|M_t\|_F}, \quad X_{k+1} = a X_k + b (X_k X_k^T) X_k + c (X_k X_k^T)^2 X_k\]
-<ul>
-<li><strong>系统收益</strong>：完全省去二阶矩 $v_t$ 显存（优化器状态减半），且迭代纯由高算术强度的 <code>BF16</code> 矩阵乘组成，完美契合 GPU Tensor Core；</li>
-<li><strong>优化收益</strong>：将更新步在谱范数（Spectral Norm）意义下等尺度地分配给所有奇异方向，配合与参数矩阵尺寸相关的学习率缩放（如 $\sqrt{\max(m, n)/m}$）以及 Weight Decay，在同等训练 Token 下通常取得显著优于 AdamW 的样本效率（Embedding 与 1D RMSNorm $\gamma$ 参数仍沿用 AdamW）。</li>
-</ul>
-</li>
-</ul>
-</li>
+<li><strong>检验“单遍海量数据无过拟合”区间</strong>：将参数量设为 <code>7 B</code>、Token 量从 <code>0.1 T</code>（$D/N \approx 14$）拉至 <code>15.0 T</code>（LLaMA-3 级别，$D/N \approx 2143$），观察 $D/N$ 飙升两个数量级时，静态显存（<code>112 GB</code>）纹丝不动，而总算力 $6ND$ 线性暴涨至 $630 \times 10^{21}\text{ FLOPs}$；</li>
+<li><strong>对比中型 vs 旗舰稠密模型</strong>：在 <code>512 卡</code> H100（45% MFU）下对比 <code>8 B</code>（$d_{\text{model}}=4096, d_{\text{ff}}=14336$）与 <code>70 B</code>（$d_{\text{model}}=8192$）跑 <code>15 T</code> Token 的训练天数与最小切分卡数，理解为何大模型架构选择（如 GQA、RMSNorm、SwiGLU 对齐）哪怕带来 5% 吞吐增益也等价于数周集群成本。</li>
 </ol>
-<div class="callout"><p><strong>2025–2026 现代稠密 / MoE 基础模型“黄金默认配方”：</strong>
-<code>Pre-RMSNorm</code>（深层或混合架构可加分支出口 Norm）+ <code>无偏置线性层</code> + <code>SwiGLU (d_ff ≈ 8/3 d_model 对齐至 128/256 倍数)</code> + <code>GQA (4~8 查询共享 1 组 KV)</code> + <code>QK-Norm</code> + <code>RoPE (大基频或 SWA/Full 交替)</code> + <code>WSD 调度</code> + <code>AdamW / Muon</code>。</p>
 </div>
 <hr>
-<h2 id="6-深度推导与自测思考题">6. 深度推导与自测思考题</h2>
-<details class="problem-details"><summary>思考题 1：为什么 Ivanov et al. (2023) 统计中 LayerNorm 仅占 0.17% FLOPs 却消耗 25.5% Runtime？请通过算术强度与 H100 硬件指标定量估算。</summary><div class="details-body"><p><strong>题目</strong>：假设模型隐层维度 $d_{\text{model}} = 4096$，批大小乘序列长度 $B \cdot S = 4096$，数据类型为 BF16（2 Bytes）。分别估算（1）一次线性层投影 <code>X @ W</code>（$W \in \mathbb{R}^{4096 \times 4096}$）与（2）一次未融合的朴素 <code>LayerNorm</code> 的算术强度（FLOP/Byte），并与 H100 SXM（BF16 算力 $989\text{ TFLOPS}$，HBM3 带宽 $3.35\text{ TB/s}$）的 Roofline 拐点对比。</p>
+<h2 id="7-训练稳定性工程驯服-softmax-数值爆炸">7. 训练稳定性工程：驯服 Softmax 数值爆炸</h2>
+<figure class="book-figure"><img src="../../assets/slides/lec03/slide-52.jpg" alt="OLMo 0424 7B 的剧烈损失/梯度尖峰 vs OLMo 2 1124 7B 的平滑收敛" loading="lazy" /><figcaption>OLMo 0424 7B 的剧烈损失/梯度尖峰 vs OLMo 2 1124 7B 的平滑收敛</figcaption></figure>
+<p>大规模预训练中最致命的故障是如 Slide 52 蓝线（OLMo 0424 7B）所示的 <strong>损失尖峰（Loss Spikes）与梯度范数爆炸</strong>（L2 范数反复冲破 <code>3.0</code> 乃至发散），而采用现代稳定性架构后的 OLMo 2（橙线）全程如丝绸般平滑。</p>
+<p><strong>共同病灶：Softmax 的指数非线性（Slide 53）</strong>。无论在输出层词表 Softmax 还是注意力权重 Softmax 中，$\frac{e^{z_i}}{\sum_j e^{z_j}}$ 在 BF16（尾数仅 7 bit）下极易遭遇指数上溢、分母归零或注意力熵坍塌（退化为近似 <code>one-hot</code>）。工业界演化出三套精准对症手段：</p>
+<h3 id="71-输出层-softmax-稳定z-lossslide-54">7.1 输出层 Softmax 稳定：<code>z-loss</code>（Slide 54）</h3>
+<figure class="book-figure"><img src="../../assets/slides/lec03/slide-54.jpg" alt="z-loss 数学形式与 PaLM 实现说明（Devlin 2014 / PaLM）" loading="lazy" /><figcaption>z-loss 数学形式与 PaLM 实现说明（Devlin 2014 / PaLM）</figcaption></figure>
+<div class="formula-card">
+<div class="box-label">数学推导：交叉熵的平移不变性缺陷与 z-loss 锚定机理</div>
+<p>给定输出层未归一化 logits $U_r(x)$（$r = 1, \dots, |V|$），配分函数 $Z(x) = \sum_{r'=1}^{|V|} e^{U_{r'}(x)}$，对数概率为：
+\[\log P(x) = \log\!\left(\frac{e^{U_r(x)}}{Z(x)}\right) = U_r(x) - \log Z(x)\]
+<strong>自由度漂移缺陷</strong>：若给所有词表 logits 同时加上任意常数 $c$（$U_{r'} \mapsto U_{r'} + c$），则 $\log Z(x) \mapsto \log Z(x) + c$，两者在差值 $U_r(x) - \log Z(x)$ 中 <strong>精确抵消</strong>！这意味着标准交叉熵损失对 $\log Z(x)$ 的绝对量级完全“盲视”，训练过程中 $\log Z(x)$ 会沿零梯度方向无界漂移，最终在低精度下引发指数溢出或梯度骤炸。</p>
+<p><strong>z-loss 解法（Devlin et al., 2014；PaLM、Baichuan 2、DCLM、OLMo 2、OLMo 3）</strong>：在目标函数中加入二次锚定惩罚，强制 $\log Z(x) \approx 0$：
+\[\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{CE}} + \alpha \log^2 Z(x)\]
+PaLM 取 $\alpha = 10^{-4}$；OLMo 3 取 $\alpha = 10^{-5}$（Slide 66）。该惩罚项不改变最优概率分布 $P(x)$，仅消除了 logits 的冗余平移自由度。</p>
+</div>
+<h3 id="72-注意力-softmax-稳定qk-normslide-55">7.2 注意力 Softmax 稳定：<code>QK-Norm</code>（Slide 55）</h3>
+<p>源自大规模视觉与多模态模型（Dehghani et al., 2023 ViT-22B；IDEFICS、Chameleon），现已全面普及至文本大模型（<strong>DCLM、OLMo 2/3、Gemma 2/3/4、Qwen 3</strong>）：</p>
+<p>\[\tilde{q}_h = \mathrm{RMSNorm}(q_h), \qquad \tilde{k}_h = \mathrm{RMSNorm}(k_h), \qquad \mathrm{AttnScore} = \frac{\tilde{q}_h \tilde{k}_h^T}{\sqrt{d_{\text{head}}}}\]</p>
+<p><strong>数学机理</strong>：未归一化时，若权重范数持续增长，注意力 logits $s_{ij} = \frac{\|q_i\|_2 \|k_j\|_2 \cos\phi_{ij}}{\sqrt{d_{\text{head}}}}$ 的幅值随之无界膨胀，使 Softmax 熵趋近于 0（单一 token 独占几乎 100% 权重），反向梯度随之产生极端尖峰。<strong>QK-Norm 在点积前将每个 Query/Key 向量范数硬性锁定在 $O(\sqrt{d_{\text{head}}})$ 量级</strong>，直接封死了注意力 logits 爆炸的源头。</p>
+<h3 id="73-logit-soft-capping-与三方案困惑度实测对比slide-56">7.3 <code>Logit Soft-Capping</code> 与三方案困惑度实测对比（Slide 56）</h3>
+<p><strong>Logit Soft-Capping</strong>（Bello et al., 2016；<strong>Gemma 2、Gemma 4</strong>）直接利用有界双曲正切函数对 logits 封顶：
+\[\mathrm{logits} \leftarrow \mathrm{soft\_cap} \cdot \tanh\!\left(\frac{\mathrm{logits}}{\mathrm{soft\_cap}}\right)\]
+Gemma 2 对自注意力层取 $\mathrm{soft\_cap} = 50.0$，对最终 LM Head 输出层取 $\mathrm{soft\_cap} = 30.0$。</p>
+<p>Slide 56 底部 <strong>Table 4</strong>（95% 置信区间 $\pm 0.1$）给出了各稳定性策略在 BF16 训练下的困惑度（Perplexity，越低越好）直接对照：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">稳定性配置</th>
+<th style="text-align:center">BF16 Perplexity ($\pm 0.1$)</th>
+<th style="text-align:center">相对基线变化</th>
+<th style="text-align:left">系统与工程评估</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>bf16 baseline</code></td>
+<td style="text-align:center"><code>11.19</code></td>
+<td style="text-align:center">—</td>
+<td style="text-align:left">高风险出现训练尖峰</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>soft_cap</code></td>
+<td style="text-align:center"><code>11.24</code></td>
+<td style="text-align:center"><code>+0.05</code>（略劣）</td>
+<td style="text-align:left">需在注意力核内插入非线性 <code>tanh</code>，破坏标准 FlashAttention 固定流并拖慢吞吐</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>QK_norm_cap</code></td>
+<td style="text-align:center"><code>11.00</code></td>
+<td style="text-align:center"><code>-0.19</code></td>
+<td style="text-align:left">叠加 soft-cap 反而抵消部分 QK-Norm 收益</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>QK_FC_norm</code></td>
+<td style="text-align:center"><code>10.87</code></td>
+<td style="text-align:center"><code>-0.32</code></td>
+<td style="text-align:left">额外对全连接层归一化，无显著增量收益</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>QKV_norm</code></td>
+<td style="text-align:center"><code>10.85</code></td>
+<td style="text-align:center"><code>-0.34</code></td>
+<td style="text-align:left">与纯 QK-Norm 几乎持平</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>QK_norm</code></strong></td>
+<td style="text-align:center"><strong><code>10.84</code></strong></td>
+<td style="text-align:center"><strong><code>-0.35</code>（最优）</strong></td>
+<td style="text-align:left"><strong>最佳困惑度 + 完美兼容 FlashAttention-2/3，2025–2026 首选</strong></td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="8-注意力架构演进从算术强度推导-mqagqa-到混合交替注意力">8. 注意力架构演进：从算术强度推导 MQA/GQA 到混合交替注意力</h2>
+<p>大多数现代模型并未改写缩放点积注意力的基本形式，但围绕 <strong>推理 KV Cache 访存墙</strong> 与 <strong>长上下文二次复杂度</strong> 演化出两条主线（Slide 57）：（1）减少 KV 头的 <strong>MQA / GQA / MLA</strong>；（2）限制注意力范围的 <strong>稀疏 / 滑动窗口（SWA）与混合交替注意力</strong>（状态空间模型 SSM / Mamba / Gated DeltaNet 详见 <a href="../lec04-attention-moe/">Lecture 4</a>）。</p>
+<h3 id="81-算术强度完整推导为什么-prefill-跑满-gpu而-decode-撞上内存墙">8.1 算术强度完整推导：为什么 Prefill 跑满 GPU，而 Decode 撞上内存墙？</h3>
+<figure class="book-figure"><img src="../../assets/slides/lec03/slide-58.jpg" alt="训练/Prefill 阶段注意力的计算量与访存量分解（Slide 58）" loading="lazy" /><figcaption>训练/Prefill 阶段注意力的计算量与访存量分解（Slide 58）</figcaption></figure>
+<p>设定统一符号（Slide 58）：$b$ 为批大小（batch size），$n$ 为序列长度（取 $n \le d$ 典型区间），$d = d_{\text{model}}$ 为隐藏维度，$h$ 为注意力头数，$k = d / h$ 为单头维度（<code>head_dim</code>）。</p>
+<div class="formula-card">
+<div class="box-label">严格推导：训练/Prefill、MHA 增量解码、MQA 与 GQA 的算术强度公式</div>
+<p><strong>场景 1：并行训练 / Prefill 阶段（Slide 58）</strong></p>
+<p>所有 $n$ 个 token 并行前向传播，权重矩阵仅从 HBM 加载一次即可复用于全部 $b \cdot n$ 个 token：</p>
+<ul>
+<li><strong>总算术量（FLOPs）</strong>：投影矩阵乘 $O(b n d^2)$ + 注意力矩阵乘 $O(b n^2 d)$。在 $n \le d$ 区间内由 $O(b n d^2)$ 主导。</li>
+<li><strong>总访存量（Memory Accesses）</strong>：读取输入激活 $X$（$O(b n d)$）+ 读写注意力 Softmax 矩阵（$O(b h n^2)$）+ 加载投影权重（$O(d^2)$），合计 $O(b n d + b h n^2 + d^2)$。</li>
+<li><strong>算术强度（AI = Compute / Memory）</strong>：
+\[\mathrm{AI}_{\text{train}} = \frac{b n d^2}{b n d + b h n^2 + d^2} = \left(\frac{1}{d} + \frac{h n}{d^2} + \frac{1}{b n}\right)^{-1} = \left(\frac{1}{d} + \frac{n}{d k} + \frac{1}{b n}\right)^{-1}\]
+利用 $d = h k$，当 $n \sim d$ 时 $\frac{n}{dk} \sim \frac{1}{k} \gg \frac{1}{d}$，上式简化为 Slide 58 的核心表达式：
+\[\mathrm{AI}_{\text{train}} = O\!\left(\left(\frac{1}{k} + \frac{1}{b n}\right)^{-1}\right)\]
+由于典型 $k = 128$ 且 $bn \gg 10^3$，算术强度高达 $O(10^2)$，<strong>GPU Tensor Core 处于高效计算受限状态</strong>。</li>
+</ul>
+<hr>
+<p><strong>场景 2：标准 MHA 增量解码（Autoregressive Decode with KV Cache，Slides 59–60）</strong></p>
+<p>自回归生成必须逐 token 串行推进（$t = 1, 2, \dots, n$），无法跨时间步并行。为了避免重复计算历史 token 的 $K, V$，系统将其缓存在 HBM 中构成 <strong>KV Cache</strong>。核算生成完整 $n$ 步的累计开销：</p>
+<ul>
+<li><strong>总算术量</strong>：第 $t$ 步投影 $O(b d^2)$ + 注意力 $O(b t d)$；对 $t = 1 \dots n$ 求和得 $O(b n d^2 + b n^2 d) = O(b n d^2)$（$n \le d$）。</li>
+<li><strong>总访存量（瓶颈爆发点！）</strong>：在 <strong>每一步 $t$</strong>，都必须重新从 HBM 读入全部投影权重 $O(d^2)$，并扫描全部已缓存的 $t$ 步历史 KV Cache $O(b t d)$！对 $t = 1 \dots n$ 累加：
+\[\mathrm{Memory}_{\text{decode, MHA}} = \sum_{t=1}^{n} O(b t d + d^2) = O\!\left(b n^2 d + n d^2\right)\]</li>
+<li><strong>增量算术强度（Slide 60）</strong>：
+\[\mathrm{AI}_{\text{decode, MHA}} = \frac{b n d^2}{b n^2 d + n d^2} = O\!\left(\left(\frac{n}{d} + \frac{1}{b}\right)^{-1}\right)\]
+<strong>致命结论</strong>：权重项 $\frac{1}{b}$ 可以通过增大并发批大小 $b$ 来摊薄；但 <strong>KV Cache 项 $\frac{n}{d}$ 与批大小 $b$ 完全无关</strong>（每个请求拥有独立的上下文历史）！在长上下文 $n > d$ 时，$\mathrm{AI} < 1$，GPU 绝大部分时间空等 HBM 搬运 KV Cache。</li>
+</ul>
+<hr>
+<p><strong>场景 3：MQA（Multi-Query Attention，Shazeer 2019，Slide 61）</strong></p>
+<p>保留 $h$ 个独立的 Query 头，但让所有 Query 头 <strong>共享同一组 Key 和 Value 头</strong>（维度从 $d = hk$ 骤降至 $k$）：</p>
+<ul>
+<li>每步扫描的 KV Cache 从 $O(b t d)$ 锐减 <strong>$h$ 倍</strong> 至 $O(b t k)$；累计 $n$ 步总访存量降为 $O(b n d + b n^2 k + n d^2)$。</li>
+<li><strong>MQA 增量算术强度</strong>：
+\[\mathrm{AI}_{\text{decode, MQA}} = \frac{b n d^2}{b n d + b n^2 k + n d^2} = O\!\left(\left(\frac{1}{d} + \frac{n}{d h} + \frac{1}{b}\right)^{-1}\right)\]
+原本不可化简的 $\frac{n}{d}$ 访存瓶颈被直接压缩为 $\frac{n}{dh}$（缩小 <strong>$h\times$</strong>，例如 32–64 倍），同时单卡可容纳的并发 Batch Size $b$ 同步扩大！</li>
+</ul>
+<hr>
+<p><strong>场景 4：GQA（Grouped-Query Attention，Ainslie et al. 2023，Slide 62）</strong></p>
+<p>MQA 与 MHA 的平滑折中：将 $h$ 个 Query 头划分为 $g$ 组（$1 < g < h$，典型如 $g = 8$，每 4–8 个 Query 共享 1 组 KV），KV Cache 体积与带宽按比例压缩 $h / g$ 倍：
+\[\mathrm{AI}_{\text{decode, GQA}} = O\!\left(\left(\frac{1}{d} + \frac{n \cdot g}{d h} + \frac{1}{b}\right)^{-1}\right)\]
+更进一步的前沿演进是 DeepSeek-V2/V3 提出的 <strong>MLA（Multi-Head Latent Attention）</strong>，通过低秩潜在向量压缩 KV Cache（详见 <a href="../lec04-attention-moe/">Lecture 4</a>）。</p>
+</div>
+<h3 id="82-mqa-gqa-的质量与吞吐权衡实证slides-6263">8.2 MQA / GQA 的质量与吞吐权衡实证（Slides 62–63）</h3>
+<figure class="book-figure"><img src="../../assets/slides/lec03/slide-62.jpg" alt="MHA、GQA 与 MQA 结构拓扑对比" loading="lazy" /><figcaption>MHA、GQA 与 MQA 结构拓扑对比</figcaption></figure>
+<ol>
+<li><strong>MQA 的轻微质量代价（Shazeer 2019，Billion-Word LM 基准 Table 3，Slide 63）</strong>：</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">注意力方案</th>
+<th style="text-align:center">头数 $h$</th>
+<th style="text-align:center">$d_k, d_v$</th>
+<th style="text-align:center">$d_{\text{ff}}$（等参数补偿）</th>
+<th style="text-align:center">Dev Perplexity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Multi-Head (MHA)</strong></td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">128</td>
+<td style="text-align:center">8192</td>
+<td style="text-align:center"><strong><code>29.9</code></strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Multi-Query (MQA)</strong></td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">128</td>
+<td style="text-align:center">9088</td>
+<td style="text-align:center"><strong><code>30.2</code></strong>（仅 +0.3）</td>
+</tr>
+<tr>
+<td style="text-align:left">Multi-Head（缩减头/维）</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">128</td>
+<td style="text-align:center">9984</td>
+<td style="text-align:center"><code>31.2</code></td>
+</tr>
+<tr>
+<td style="text-align:left">Multi-Head（缩减头/维）</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">64</td>
+<td style="text-align:center">9984</td>
+<td style="text-align:center"><code>31.1</code></td>
+</tr>
+<tr>
+<td style="text-align:left">Multi-Head（缩减头/维）</td>
+<td style="text-align:center">4</td>
+<td style="text-align:center">32</td>
+<td style="text-align:center">9984</td>
+<td style="text-align:center"><code>31.0</code></td>
+</tr>
+<tr>
+<td style="text-align:left">Multi-Head（缩减头/维）</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">16</td>
+<td style="text-align:center">9984</td>
+<td style="text-align:center"><code>30.9</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>可见 MQA 仅付出极小的 PPL 代价（<code>29.9 -&gt; 30.2</code>），远优于简单削减注意力头数或单头维度。</p>
+<ol start="2">
+<li><strong>GQA 的零损帕累托最优（Ainslie et al., 2023，Slide 63）</strong>：
+<ul>
+<li>在 XXL 规模模型上，<strong>GQA-XXL 几乎完全追平 MHA-XXL 的任务分数</strong>（~<code>47.2</code>），而单样本推理耗时从 <code>~1.5 ms</code> 断崖式降至 <code>~0.3 ms</code>（几乎贴合 MQA-XXL 下限）；</li>
+<li>扫描分组数 $g \in \{1, 4, 8, 16, 32, 64\}$ 可见，在 <strong>$g = 4$ 或 $g = 8$ 时推理耗时几乎与 MQA 持平</strong>，直到 $g = 32, 64$ 才陡峭攀升至 MHA 水平。这正是 LLaMA-3、Qwen、Mistral、Gemma 普遍采用 <strong>4–8 查询共享 1 组 KV</strong> 的根本原因。</li>
+</ul>
+</li>
+</ol>
+<h3 id="83-稀疏注意力滑动窗口swa与-20252026-混合交替架构">8.3 稀疏注意力、滑动窗口（SWA）与 2025–2026 混合交替架构</h3>
+<p>全局自注意力的 $O(n^2)$ 复杂度催生了早期结构化稀疏注意力（Child et al., 2019 的 Strided 与 Fixed Sparse Transformer，被 GPT-3、GPT-OSS 等借鉴，Slide 64）。而在 2025–2026 年，行业已收敛到一种更简洁高效的工程范式：<strong>将“局部/线性注意力层”与“全局 Full Attention 层”按固定比例交替堆叠（Interleaved Hybrid Attention，Slides 65–66）</strong>。</p>
+<figure class="book-figure"><img src="../../assets/slides/lec03/slide-65.jpg" alt="Cohere Command A 3:1 交替滑动窗口（RoPE）与全局注意力（NoPE）架构" loading="lazy" /><figcaption>Cohere Command A 3:1 交替滑动窗口（RoPE）与全局注意力（NoPE）架构</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/slides/lec03/slide-66.jpg" alt="2025–2026 三大混合交替注意力代表：Gemma 4、OLMo 3 与 Qwen 3.5 / Qwen 3 Next" loading="lazy" /><figcaption>2025–2026 三大混合交替注意力代表：Gemma 4、OLMo 3 与 Qwen 3.5 / Qwen 3 Next</figcaption></figure>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">前沿模型（2025–2026）</th>
+<th style="text-align:center">交替比例（局部/线性 : 全局）</th>
+<th style="text-align:left">局部 / 线性层设计</th>
+<th style="text-align:left">全局层设计</th>
+<th style="text-align:left">稳定性与关键超参亮点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Cohere Command A</strong></td>
+<td style="text-align:center"><strong>3 : 1</strong>（每第 4 层全局）</td>
+<td style="text-align:left">SWA + <strong>RoPE</strong>（专注短程局部依赖）+ GQA</td>
+<td style="text-align:left">Full Attention + <strong>NoPE</strong>（无位置编码，承载长程检索）</td>
+<td style="text-align:left">并行块、无偏置 SwiGLU、共享输入/输出词表（<code>255k</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Gemma 4</strong></td>
+<td style="text-align:center"><strong>4 : 1</strong>（末层强制全局）</td>
+<td style="text-align:left">Local SWA</td>
+<td style="text-align:left">Global Attention：<strong>p-RoPE</strong>（仅旋转高频对）、<strong>注意力维度 $2\times$</strong>、<strong>Keys = Values 共享</strong>（<code>8 Queries / Key</code>）</td>
+<td style="text-align:left">GeGLU（<code>4×</code>）、QK-Norm + Soft-Capping、<code>262k</code> 词表</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>OLMo 3</strong></td>
+<td style="text-align:center"><strong>3 : 1</strong>（3/4 层 SWA）</td>
+<td style="text-align:left">SWA（窗口 <code>4,096</code> tokens）</td>
+<td style="text-align:left">Full Attention + <strong>YaRN</strong>（$\Theta_{\text{base}} = 5 \times 10^5$）</td>
+<td style="text-align:left"><strong>Non-Residual Post-Norm</strong>（仅作用于输出）、<code>z-loss = 10^{-5}</code>、梯度裁剪 <code>1.0</code>、Embedding 不加 WD</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Qwen 3.5 / Qwen 3 Next</strong></td>
+<td style="text-align:center"><strong>3 : 1</strong>（每组 3+1）</td>
+<td style="text-align:left"><strong>3× Gated DeltaNet</strong>（线性递归：Linear → Conv → L2 Norm → Gated Delta Rule → Zero-Centered RMSNorm + SiLU Output Gate）+ MoE</td>
+<td style="text-align:left"><strong>1× Gated Attention</strong>（Zero-Centered RMSNorm QK-Norm → <strong>Partial RoPE</strong> → SDPA + Sigmoid Output Gate）+ MoE</td>
+<td style="text-align:left">将二次全局注意力压缩至 1/4 层数，大幅削减超长上下文 KV Cache</td>
+</tr>
+</tbody>
+</table></div>
+<p>（注：LLaMA 4 与 Gemma 3 同样采用了 SWA + Full 交替策略；关于 Gated DeltaNet、Mamba-2 等线性注意力与 MoE 路由原理，请继续阅读 <a href="../lec04-attention-moe/">Lecture 4 注意力变体与 MoE</a>。）</p>
+<hr>
+<h2 id="9-全讲总结共识-vs-分歧与现代稠密模型参考配方">9. 全讲总结：共识 vs 分歧与现代稠密模型参考配方</h2>
+<p>总结 Slide 67 的跨模型规律，现代 LLM 架构已经形成清晰的“稳态共识层”与“活跃创新层”：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">维度</th>
+<th style="text-align:left">行业稳态共识（直接复用）</th>
+<th style="text-align:left">仍存在显著差异 / 活跃演进区</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>归一化</strong></td>
+<td style="text-align:left">绝不阻断主残差流；首选 <strong>RMSNorm</strong> + <strong>QK-Norm</strong></td>
+<td style="text-align:left">Pre-Norm vs 分支出口 Post-Norm（OLMo 2/3）vs Sandwich Norm（Gemma 2/3）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>FFN 与偏置</strong></td>
+<td style="text-align:left"><strong>无偏置线性层</strong> + 门控激活（SwiGLU / GeGLU），硬件 <code>128/256</code> 对齐</td>
+<td style="text-align:left">扩张比在 <code>2.67×</code>（标准）至 <code>3.5×–4×</code>（过训练宽 FFN）间权衡；MoE 稀疏化</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>位置编码</strong></td>
+<td style="text-align:left">淘汰加性绝对编码；普遍基于 <strong>RoPE</strong> 框架</td>
+<td style="text-align:left">大基频 $\Theta_{\text{base}}$ + YaRN vs <strong>Partial RoPE</strong>（Gemma 4 / Qwen 3.5）vs <strong>SWA-RoPE + Full-NoPE</strong>（Command A）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>注意力与拓扑</strong></td>
+<td style="text-align:left"><strong>GQA</strong>（4–8 查询共享 1 KV）；串行块为主；纵横比 <code>100–200</code></td>
+<td style="text-align:left"><strong>SWA/线性注意力 + Full Attention</strong> 交替配比（3:1 / 4:1）、MLA 低秩压缩、共享 K=V</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>词表与正则</strong></td>
+<td style="text-align:left">丢弃预训练 Dropout；保留 <strong>Weight Decay</strong> 配合退火调度</td>
+<td style="text-align:left">单语 <code>32k–50k</code> vs 多语生产级 <code>100k–262k</code>；Cosine vs WSD；AdamW vs Muon</td>
+</tr>
+</tbody>
+</table></div>
+<div class="takeaway">
+<p><strong>2025–2026 现代稠密 LLM 工程参考配方</strong>：
+<code>Pre-RMSNorm</code>（深层或易尖峰场景升级为分支出口 Post-Norm）+ <code>无偏置线性层</code> + <code>SwiGLU</code>（$d_{\text{ff}} \approx \frac{8}{3} d_{\text{model}} \sim 3.5 d_{\text{model}}$ 并对齐 <code>128/256</code> 倍数）+ <code>GQA</code>（<code>4–8</code> 查询/KV 组）+ <code>QK-Norm</code> + <code>z-loss</code>（$10^{-5}\sim 10^{-4}$）+ <code>RoPE</code>（大基频 $\Theta_{\text{base}} \ge 5\times 10^5$，长上下文配合 SWA/Full 3:1 交替与 YaRN/p-RoPE）+ <code>纵横比 d_model/n_layer ≈ 128</code> + <code>无 Dropout + Weight Decay 0.1</code> + <code>WSD 调度 + AdamW / Muon</code>。</p>
+</div>
+<hr>
+<h2 id="10-深度推导与工程自测题">10. 深度推导与工程自测题</h2>
+<details class="problem-details"><summary>自测题 1：定量验证 Ivanov et al. (2023) 的硬件反常——为何仅占 0.17% FLOPs 的 LayerNorm 消耗了 25.5% 的运行时间？</summary><div class="details-body"><p><strong>题目</strong>：设模型隐层维度 $d_{\text{model}} = 4096$，有效批 token 数 $B \cdot S = 4096$，精度为 BF16（<code>2 Bytes</code>）。在 NVIDIA H100 SXM（BF16 稠密峰值算力 <code>989 TFLOP/s</code>，HBM3 带宽 <code>3.35 TB/s</code>）上，分别估算：</p>
+<ol>
+<li>一次全连接投影 <code>X @ W</code>（$W \in \mathbb{R}^{4096 \times 4096}$）的算术强度（FLOP/Byte）；</li>
+<li>一次未融合朴素 <code>LayerNorm</code> 的算术强度与 HBM 访存总量，并解释为何切换为融合 <code>RMSNorm</code> 能带来显著端到端加速。</li>
+</ol>
 <p><strong>详细解答</strong>：</p>
 <ol>
-<li><strong>计算 H100 Roofline 拐点（Ridge Point）</strong>：
+<li><strong>计算 H100 Roofline 硬件拐点（Ridge Point）</strong>：
 \[\mathrm{AI}_{\text{ridge}} = \frac{989 \times 10^{12}\text{ FLOP/s}}{3.35 \times 10^{12}\text{ Byte/s}} \approx 295.2\text{ FLOP/Byte}\]</li>
 <li><strong>线性投影 <code>X @ W</code></strong>：
 <ul>
-<li>总 FLOPs：$2 \times M \times N \times K = 2 \times 4096^3 \approx 1.374 \times 10^{11}$ FLOPs。</li>
-<li>HBM 读写量（理想分块重用下读取 $X, W$、写出 $Y$）：$3 \times 4096^2 \times 2\text{ Bytes} \approx 1.007 \times 10^8$ Bytes。</li>
-<li>算术强度：$\mathrm{AI}_{\text{GEMM}} = \frac{2 \times 4096}{3 \times 2} \approx 1365\text{ FLOP/Byte} \gg 295.2$，完全处于<strong>计算受限区</strong>，能充分跑满 Tensor Core。</li>
+<li>总 FLOPs：$2 \times 4096^3 \approx 1.374 \times 10^{11}\text{ FLOPs}$。</li>
+<li>理想分块复用下的 HBM 读写量（读 $X, W$、写 $Y$）：$3 \times 4096^2 \times 2\text{ B} \approx 1.007 \times 10^8\text{ Bytes}$。</li>
+<li>算术强度：$\mathrm{AI}_{\text{GEMM}} = \frac{2 \times 4096}{3 \times 2} \approx 1365\text{ FLOP/Byte} \gg 295.2$，完全处于 <strong>计算受限区</strong>，可跑满 Tensor Core。</li>
 </ul>
 </li>
-<li><strong>未融合的朴素 LayerNorm</strong>：
+<li><strong>未融合的朴素 <code>LayerNorm</code></strong>：
 <ul>
-<li>每个元素计算均值、减均值平方、开方归一化并乘 $\gamma$ 加 $\beta$，每元素约 7–10 次标量 FLOPs（总 FLOPs $\approx 10 \times 4096^2 \approx 1.68 \times 10^8$，仅为一次 GEMM 的 $0.12\%$）。</li>
-<li>若未融合且使用两遍/三遍全局访问（读 $X$ 算均值、读 $X$ 算方差、读 $X,\gamma,\beta$ 写 $Y$），HBM 访问量约 $4 \times 4096^2 \times 2\text{ Bytes} \approx 1.34 \times 10^8$ Bytes！</li>
-<li>算术强度：$\mathrm{AI}_{\text{LN}} \approx \frac{10}{8} = 1.25\text{ FLOP/Byte} \ll 295.2$（在 Slide 16 含更多特征维度与融合前统计中约为 $3.5$）。</li>
-<li>更致命的是，虽然 GEMM 的 FLOPs 是 LayerNorm 的 <strong>800 倍</strong>，但两者的 HBM 读写字节数却处于<strong>同一数量级</strong>（$100\text{ MB}$ vs $134\text{ MB}$）！由于 LayerNorm 跑在标量 CUDA Core 上且完全受限于 HBM 带宽（无法享受 Tensor Core 加速），其墙钟耗时甚至可以逼近整块 GEMM 时间的四分之一。改用单遍 <code>RMSNorm</code> 并与残差加法融合后，可将原本多次 HBM 读写压缩为单次读写，大幅消除这部分带宽空转。</li>
+<li>每元素涉及求均值、减均值平方、开方归一、乘 $\gamma$ 加 $\beta$，约 8–10 次标量 FLOPs；总 FLOPs $\approx 10 \times 4096^2 \approx 1.68 \times 10^8$，仅为单次 GEMM 的 <strong><code>0.12%</code></strong>。</li>
+<li>若未融合且分遍扫显存（读 $X$ 算均值、读 $X$ 算方差、读 $X,\gamma,\beta$ 写 $Y$），HBM 读写高达 $4 \times 4096^2 \times 2\text{ B} \approx 1.34 \times 10^8\text{ Bytes}$！</li>
+<li>算术强度：$\mathrm{AI}_{\text{LN}} \approx \frac{10}{8} = 1.25\text{ FLOP/Byte} \ll 295.2$（Slide 16 实测约 <code>3.5</code>）。</li>
+<li><strong>本质原因</strong>：虽然 GEMM 的算术量是 LayerNorm 的 <strong>800 倍</strong>，但两者的 HBM 数据搬运量却处于 <strong>同一量级</strong>（<code>101 MB</code> vs <code>134 MB</code>）！且 LayerNorm 只能跑在标量 CUDA Core 上并被 HBM 带宽死死卡住。换用单遍归约的 <strong>RMSNorm</strong> 并与前级 Residual Add 融合后，多次 HBM 往返压缩为单次读写，直接消除了大量访存空转时间。</li>
 </ul>
 </li>
 </ol>
 </div></details>
-<details class="problem-details"><summary>思考题 2：在 LLaMA-3 8B 架构下，手动验证 SwiGLU 对齐维度与 GQA 对推理 Decode 算术强度的改善倍数。</summary><div class="details-body"><p><strong>题目</strong>：已知 LLaMA-3 8B 的参数配置：$d_{\text{model}} = 4096$，$n_{\text{heads}} = 32$，$d_{\text{head}} = 128$，$n_{\text{kv\_heads}} = 8$（GQA 分组），MLP 使用 SwiGLU。</p>
+<details class="problem-details"><summary>自测题 2：以 LLaMA-3 8B 为例，验证 SwiGLU 维度对齐与 GQA 对 Decode 算术强度的加速倍数</summary><div class="details-body"><p><strong>题目</strong>：已知 LLaMA-3 8B 的核心配置：$d_{\text{model}} = 4096$，$n_{\text{heads}} = 32$，$d_{\text{head}} = 128$，$n_{\text{kv\_heads}} = 8$（GQA 分组），SwiGLU 隐层维度 $d_{\text{ff}} = 14336$。</p>
 <ol>
-<li>计算理论 $\frac{8}{3} d_{\text{model}}$ 的值，并说明为何 LLaMA-3 8B 实际采用 $d_{\text{ff}} = 14336$（$3.5 d_{\text{model}}$，如 Slide 38 中的 Mistral/LLaMA 系列）而非 $11008$。</li>
-<li>在增量解码（Decode）阶段，单步生成时序列长度 $n = 8192$、批大小 $b = 16$，对比传统 MHA（$n_{\text{kv\_heads}} = 32$）与 GQA（$n_{\text{kv\_heads}} = 8$）的注意力阶段 KV Cache 访存量与算术强度变化。</li>
+<li>计算理论等参数维度 $\frac{8}{3} d_{\text{model}}$，并从过训练与张量并行（TP=8）两个维度解释为何实际选用 <code>14336</code> 而非 <code>11008</code>；</li>
+<li>在自回归增量解码阶段，设序列长度 $n = 8192$、批大小 $b = 16$，依据 Slides 60–62 的算术强度公式，定量计算采用 8-KV GQA 相比标准 32-头 MHA 带来的 Decode 算术强度提升倍数。</li>
 </ol>
 <p><strong>详细解答</strong>：</p>
 <ol>
-<li><strong>SwiGLU 维度与现代过参数 FFN 趋势</strong>：
+<li><strong>SwiGLU 维度与 8-Way TP 对齐分析</strong>：
 <ul>
-<li>理论等参数维度为 $\frac{8}{3} \times 4096 = 10922.67$，向上对齐至 256 的倍数为 $11008$（LLaMA-1 7B 即采用此值）。</li>
-<li>LLaMA-3 8B / Mistral 7B 主动将 $d_{\text{ff}}$ 提升至 $14336 = 112 \times 128 = 3.5\, d_{\text{model}}$：一方面在过训练（Over-training，15T tokens）场景下扩大 FFN 容量比增加深度更能低延迟地提升知识存储密度；另一方面 $14336$ 是 $2048 = 16 \times 128$ 的整数倍，在 8-way 张量并行切分时每卡分片恰好为 $14336 / 8 = 1792 = 14 \times 128$，依然严格保持 <strong>128 对齐</strong>！</li>
+<li>理论等参数值为 $\frac{8}{3} \times 4096 = 10922.67$，向上对齐至 256 倍数为 $11008 = 43 \times 256$（LLaMA-1 7B 所采用）。</li>
+<li>LLaMA-3 8B 主动扩张至 $d_{\text{ff}} = 14336 = 3.5\,d_{\text{model}}$：一方面在 <code>15T</code> Token 极度过训练下，适度加宽 FFN 比增加层数更能低延迟地提升知识存储容量；另一方面 $14336 = 112 \times 128$，在 <strong>8-way 张量并行（TP=8）</strong> 下每卡分片恰好为 $14336 / 8 = 1792 = 14 \times 128$，仍然严格满足 GPU Tensor Core 的 <strong>128 对齐</strong>（而 $11008 / 8 = 1376$ 仅能 32 对齐，不能 128 对齐！）。</li>
 </ul>
 </li>
-<li><strong>Decode 阶段算术强度（参考 Slide 58–61 公式）</strong>：
+<li><strong>Decode 算术强度定量对比</strong>：
 <ul>
-<li>在 MHA 下（单步 1 个 Query token 对全部 $n=8192$ 个历史 KV 做注意力）：每个头加载 $2 \times n \times d_{\text{head}}$ 个 BF16 元素，32 个头共加载 $2 \times b \times n \times d_{\text{model}} \times 2\text{ Bytes}$。Slide 60 给出生成 $n$ 步累积的注意力算术强度公式（忽略常数系数）为：
-\[\mathrm{AI}_{\mathrm{MHA}} \sim \left(\frac{n}{d} + \frac{1}{b}\right)^{-1} = \left(\frac{8192}{4096} + \frac{1}{16}\right)^{-1} = \left(2 + 0.0625\right)^{-1} \approx 0.485\]
-可见 KV Cache 项 $\frac{n}{d} = 2$ 完全主导了访存瓶颈（比权重读取项 $\frac{1}{b} = 0.0625$ 大 32 倍！）。</li>
-<li>在 8-KV GQA 下（KV 头数减为 $1/4$，即 $g = 8$ 组，$h/g = 4$）：KV Cache 体积与每次读取量直接缩减为原来的 <strong>$1/4$</strong>，于是 $\frac{n}{d}$ 项缩小 4 倍变为 $\frac{n}{4d} = 0.5$：
-\[\mathrm{AI}_{\mathrm{GQA}} \sim \left(\frac{8192}{4 \times 4096} + \frac{1}{16}\right)^{-1} = \left(0.5 + 0.0625\right)^{-1} \approx 1.778\]
-<strong>Decode 注意力算术强度直接提升 $3.67\times$</strong>，同时单卡能容纳的并发 Batch Size $b$ 也可扩大 $4\times$，双管齐下打破访存墙。</li>
+<li><strong>标准 MHA</strong>（$g = h = 32$）：
+\[\mathrm{AI}_{\text{MHA}} \sim \left(\frac{n}{d} + \frac{1}{b}\right)^{-1} = \left(\frac{8192}{4096} + \frac{1}{16}\right)^{-1} = \left(2 + 0.0625\right)^{-1} \approx 0.485\]
+此时 KV Cache 项 $\frac{n}{d} = 2$ 比权重项 $\frac{1}{b} = 0.0625$ 大 32 倍，完全主导瓶颈。</li>
+<li><strong>8-KV GQA</strong>（$g = 8$，压缩比 $h/g = 4$）：
+\[\mathrm{AI}_{\text{GQA}} \sim \left(\frac{n \cdot g}{d \cdot h} + \frac{1}{b}\right)^{-1} = \left(\frac{8192}{4 \times 4096} + \frac{1}{16}\right)^{-1} = \left(0.5 + 0.0625\right)^{-1} \approx 1.778\]</li>
+<li><strong>结论</strong>：仅改变注意力头共享结构，单步 Decode 的算术强度直接提升 $1.778 / 0.485 \approx \mathbf{3.67\times}$；更重要的是，单卡显存可并发容纳的 Batch Size $b$ 也随之扩大 $4\times$，进一步摊薄权重读取项 $\frac{1}{b}$。</li>
 </ul>
 </li>
 </ol>
 </div></details>
-<details class="problem-details"><summary>思考题 3：严格证明 RoPE 满足相对位置不变性，并分析为何在长上下文中需增大基频 $\Theta_{\text{base}}$。</summary><div class="details-body"><p><strong>题目</strong>：给定二维实向量 $q = (q_1, q_2)^T$ 位于位置 $m$，$k = (k_1, k_2)^T$ 位于位置 $n$，旋转角频率为 $\theta$。</p>
+<details class="problem-details"><summary>自测题 3：严格推导 RoPE 相对位置不变性，并计算不同基频 Θ_base 下的临界波长</summary><div class="details-body"><p><strong>题目</strong>：给定二维实向量 $q = (q_1, q_2)^T$（位于位置 $m$）与 $k = (k_1, k_2)^T$（位于位置 $n$），旋转角速度为 $\theta$。</p>
 <ol>
-<li>利用复数表示 $z_q = q_1 + i q_2$ 与 $z_k = k_1 + i k_2$，证明 $\langle R(m\theta)q, R(n\theta)k \rangle$ 仅依赖于相对位移 $(n - m)$。</li>
-<li>解释当 $\Theta_{\text{base}} = 10{,}000$、$d_{\text{head}} = 128$ 时，为什么在长度超过 $8192$ 时往往需要将 $\Theta_{\text{base}}$ 增大至 $500{,}000$ 以上？</li>
+<li>直接用矩阵乘法和三角函数恒等式验证 $(R(m\theta)q)^T (R(n\theta)k) = q^T R((n-m)\theta) k$；</li>
+<li>已知 $d_{\text{head}} = 128$，对比 $\Theta_{\text{base}} = 10{,}000$ 与 OLMo 3 采用的 $\Theta_{\text{base}} = 5 \times 10^5$ 下最高频与最低频分量的空间波长 $\lambda_k = 2\pi / \theta_k$，并解释为何长上下文扩展必须增大 $\Theta_{\text{base}}$ 或改用 YaRN / Partial RoPE。</li>
 </ol>
 <p><strong>详细解答</strong>：</p>
 <ol>
-<li><strong>复数内积证明</strong>：
-在二维平面中，逆时针旋转角 $\phi$ 等价于乘以单位复数 $e^{i\phi}$。因此：
-\[\tilde{z}_q = z_q e^{im\theta}, \quad \tilde{z}_k = z_k e^{in\theta}\]
-二维实向量内积等于对应复数共轭乘积的实部 $\mathrm{Re}(\tilde{z}_q^* \tilde{z}_k)$：
-\[\langle R(m\theta)q, R(n\theta)k \rangle = \mathrm{Re}\!\left( (z_q e^{im\theta})^* (z_k e^{in\theta}) \right) = \mathrm{Re}\!\left( z_q^* z_k \, e^{i(n-m)\theta} \right)\]
-展开即得：
-\[= (q_1 k_1 + q_2 k_2)\cos((n-m)\theta) - (q_1 k_2 - q_2 k_1)\sin((n-m)\theta) = q^T R((n-m)\theta) k\]
-可见位置索引 $m, n$ 仅以差值 $(n - m)$ 的形式进入内积，不存在任何绝对位置交叉项。将其沿 $d_{\text{head}}/2$ 个二维子空间做直和，即得完整的分块对角矩阵 $R_{\Theta, m}^{d_{\text{head}}}$。</li>
-<li><strong>基频 $\Theta_{\text{base}}$ 与临界波长分析</strong>：
-第 $j$ 对维度的波长为 $\lambda_j = 2\pi \cdot \Theta_{\text{base}}^{2j/d_{\text{head}}}$。当 $\Theta_{\text{base}} = 10{,}000$ 时，最低频维度（$2j/d_{\text{head}} \to 1$）的波长约 $\lambda_{\max} \approx 2\pi \times 10000 \approx 62{,}832$。但在序列长度 $n \approx 8192 \sim 32768$ 时，中低频维度的相角 $m\theta_j$ 在预训练（如 4096 长度）期间仅覆盖了 $[0, 2\pi)$ 的一小段扇区。直接外推到更长序列会导致模型遇到从未训练过的三角函数相位组合，注意力分布失焦。通过将 $\Theta_{\text{base}}$ 增大到 $500{,}000$（如 OLMo 3 与 LLaMA 3），所有中低频分量的角速度被平滑压缩（波长显著拉长），从而在长上下文退火（Mid-training）中能以极低的分布偏移迅速适应 32K–128K 跨度的相对距离编码。</li>
+<li><strong>直接矩阵验证</strong>：
+\[\begin{aligned}
+   R(m\theta)^T R(n\theta) &= \begin{pmatrix} \cos m\theta & \sin m\theta \\ -\sin m\theta & \cos m\theta \end{pmatrix} \begin{pmatrix} \cos n\theta & -\sin n\theta \\ \sin n\theta & \cos n\theta \end{pmatrix} \\
+   &= \begin{pmatrix} \cos m\theta \cos n\theta + \sin m\theta \sin n\theta & -\cos m\theta \sin n\theta + \sin m\theta \cos n\theta \\ -\sin m\theta \cos n\theta + \cos m\theta \sin n\theta & \sin m\theta \sin n\theta + \cos m\theta \cos n\theta \end{pmatrix} \\
+   &= \begin{pmatrix} \cos(n-m)\theta & -\sin(n-m)\theta \\ \sin(n-m)\theta & \cos(n-m)\theta \end{pmatrix} = R\!\left((n-m)\theta\right)
+   \end{aligned}\]
+左右分别乘以 $q^T$ 与 $k$ 即得 $(R(m\theta)q)^T (R(n\theta)k) = q^T R((n-m)\theta) k$，严格不含任何绝对位置交叉项。</li>
+<li><strong>临界波长核算</strong>：
+第 $k$ 对维度的波长为 $\lambda_k = 2\pi \cdot \Theta_{\text{base}}^{2(k-1)/128}$（$k = 1, \dots, 64$）：
+<ul>
+<li><strong>最高频（$k = 1$）</strong>：无论 $\Theta_{\text{base}}$ 取何值，$\lambda_1 = 2\pi \approx 6.28\text{ tokens}$，保留最高局部词序分辨率。</li>
+<li><strong>最低频（$k = 64$，指数 $126/128 = 0.984375$）</strong>：
+<ul>
+<li>$\Theta_{\text{base}} = 10{,}000$ 时：$\lambda_{64} = 2\pi \times 10000^{0.984375} \approx 54{,}410\text{ tokens}$；</li>
+<li>$\Theta_{\text{base}} = 500{,}000$ 时：$\lambda_{64} = 2\pi \times (5\times 10^5)^{0.984375} \approx 2{,}558{,}900\text{ tokens}$（拉长近 $47\times$）。</li>
+</ul>
+</li>
+<li><strong>长上下文失效与修复</strong>：当预训练窗口为 <code>4096</code> 时，低频分量在训练期间只经历过 $[0, 2\pi)$ 中的极窄相位角。若直接外推至 <code>64K–128K</code>，中低频维度将进入未见过的 OOD 相位区间，导致注意力分数崩溃。调大 $\Theta_{\text{base}}$（ABF）能压缩低频角速度，配合 <strong>YaRN</strong>（分段波长缩放）或 <strong>Partial RoPE</strong>（保留不旋转语义通道）即可在极少长上下文退火步数下平滑扩展窗口。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 4：为什么 OLMo 2/3 选择 Non-Residual Post-Norm + QK-Norm + z-loss，而非单独使用 Logit Soft-Capping？</summary><div class="details-body"><p><strong>题目</strong>：综合第 2 节与第 7 节的数学机理与 Slide 56 的 Table 4 实验结果，分析以下两个工程设计决策：</p>
+<ol>
+<li>为什么 OLMo 2/3 将归一化放在子层分支出口（$x_{l+1} = x_l + \mathrm{RMSNorm}(F_l(x_l))$）能同时避开 Post-LN 的梯度衰减与 Pre-LN 的深层激活爆炸？</li>
+<li>为什么 2025–2026 主流开源模型普遍选择 <code>QK-Norm + z-loss</code> 组合，而不是单独采用 <code>Logit Soft-Capping</code>？</li>
+</ol>
+<p><strong>详细解答</strong>：</p>
+<ol>
+<li><strong>Non-Residual Post-Norm 的双重数学收益</strong>：
+<ul>
+<li><strong>反向传播</strong>：由于外层依然是纯加法 $x_{l+1} = x_l + \tilde{F}_l(x_l)$，反向求导保留了完整恒等项 $I$，梯度直达底层，彻底消除了 Post-LN 连乘 $J_{\mathrm{LN}}$ 导致的指数衰减。</li>
+<li><strong>前向传播</strong>：子层输出 $F_l(x_l)$ 在并入主残差流 <strong>之前</strong> 经过 $\mathrm{RMSNorm}$ 强制重标定，无论某个 Attention 或 MLP 子层内部产生多大的瞬时激活尖峰，汇入主干的增量范数始终被锁死在 $O(\sqrt{d_{\text{model}}}\|\gamma\|)$，避免了 Pre-LN 中异常激活直接污染主残差流的连锁失稳。</li>
+</ul>
+</li>
+<li><strong><code>QK-Norm + z-loss</code> 优于单独 <code>Logit Soft-Capping</code> 的三大原因</strong>：
+<ul>
+<li><strong>收敛质量更优</strong>：Slide 56 Table 4 显示，纯 <code>soft_cap</code> 使 BF16 困惑度从基线 <code>11.19</code> 略微恶化至 <code>11.24</code>，而 <code>QK_norm</code> 将困惑度显著改善至 <strong><code>10.84</code></strong>（领先 <code>0.40</code> PPL）；</li>
+<li><strong>硬件内核友好</strong>：<code>soft_cap</code> 要求在注意力分数矩阵写入或 Softmax 前插入逐元素非线性 <code>tanh</code>，打破 FlashAttention-2/3 的标准计算管线并降低 MFU；而 <code>QK-Norm</code> 仅作用于 $O(B S d)$ 规模的 Q/K 向量（而非 $O(B h S^2)$ 的注意力矩阵），计算与访存开销可忽略；</li>
+<li><strong>职责解耦</strong>：<code>QK-Norm</code> 负责锁死所有中间层注意力 Softmax 的输入范数，<code>z-loss</code>（如 OLMo 3 取 $10^{-5}$）负责锚定顶层输出词表 Softmax 的 $\log Z(x) \approx 0$，两处 Softmax 数值风险被无损根除。</li>
+</ul>
+</li>
 </ol>
 </div></details>
 </article>
@@ -411,7 +1491,7 @@ Pre-Norm 虽然保护了梯度，但主干向量自身的方差会随层数线�
         <a class="pager-card next" href="../lec04-attention-moe/"><span class="pager-dir">下一章 (L04) →</span><span class="pager-title">L04 注意力变体与 MoE</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-全栈定位为什么架构微调决定训练稳定性与推理上限">1. 全栈定位：为什么架构微调决定训练稳定性与推理上限</a></li><li class="toc-h3"><a href="#现代-decoder-block-数据流总览llama-qwen-olmo-23-deepseek-通用范式">现代 Decoder Block 数据流总览（Llama / Qwen / OLMo 2–3 / DeepSeek 通用范式）</a></li><li class="toc-h2"><a href="#2-pre-norm-vs-post-norm-vs-sandwichperi-norm梯度范数与残差通路稳定性">2. Pre-Norm vs Post-Norm vs Sandwich/Peri-Norm：梯度范数与残差通路稳定性</a></li><li class="toc-h3"><a href="#21-数学推导为什么-post-norm-必须-warmup而-pre-norm-天然稳定">2.1 数学推导：为什么 Post-Norm 必须 Warmup，而 Pre-Norm 天然稳定？</a></li><li class="toc-h2"><a href="#3-layernorm-vs-rmsnorm为什么-017-的-flops-决定了-255-的运行时间">3. LayerNorm vs RMSNorm：为什么 0.17% 的 FLOPs 决定了 25.5% 的运行时间？</a></li><li class="toc-h3"><a href="#31-从-roofline-与硬件内存事务理解-rmsnorm-的-90-加速潜力">3.1 从 Roofline 与硬件内存事务理解 RMSNorm 的 90%+ 加速潜力</a></li><li class="toc-h2"><a href="#4-swiglu-门控-mlpdtextff-frac83-dtextmodel-等价性证明与-bf16-硬件对齐">4. SwiGLU 门控 MLP：$d_{\text{ff}} = \frac{8}{3} d_{\text{model}}$ 等价性证明与 BF16 硬件对齐</a></li><li class="toc-h3"><a href="#41-严格参数量与-flops-等价性证明">4.1 严格参数量与 FLOPs 等价性证明</a></li><li class="toc-h3"><a href="#42-工程关键为什么实际模型的-dtextff-从不设为精确的-lfloor-frac83-dtextmodel-rfloor">4.2 工程关键：为什么实际模型的 $d_{\text{ff}}$ 从不设为精确的 $\lfloor \frac{8}{3} d_{\text{model}} \rfloor$？</a></li><li class="toc-h2"><a href="#5-rope-so2-旋转qk-normwsd-与-muonsoap">5. RoPE ($SO(2)$ 旋转)、QK-Norm、WSD 与 Muon/SOAP</a></li><li class="toc-h3"><a href="#51-rope-的-so2-正交性频率谱与长上下文外推衰减">5.1 RoPE 的 $SO(2)$ 正交性、频率谱与长上下文外推衰减</a></li><li class="toc-h3"><a href="#52-softmax-数值稳定三件套qk-normz-loss-与-soft-capping">5.2 Softmax 数值稳定三件套：QK-Norm、z-loss 与 Soft-Capping</a></li><li class="toc-h3"><a href="#53-优化动力学延伸weight-decaywsd-学习率调度与-muon-vs-adamw">5.3 优化动力学延伸：Weight Decay、WSD 学习率调度与 Muon vs AdamW</a></li><li class="toc-h2"><a href="#6-深度推导与自测思考题">6. 深度推导与自测思考题</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-起点与演进全景从原始-transformer-到-20242026-现代范式">1. 起点与演进全景：从原始 Transformer 到 2024–2026 现代范式</a></li><li class="toc-h3"><a href="#11-原始-transformer-与现代基线的四大结构性差异">1.1 原始 Transformer 与现代基线的四大结构性差异</a></li><li class="toc-h3"><a href="#12-现代-decoder-block-数据流总览">1.2 现代 Decoder Block 数据流总览</a></li><li class="toc-h2"><a href="#2-归一化拓扑演进pre-normpost-norm-与分支出口归一化">2. 归一化拓扑演进：Pre-Norm、Post-Norm 与分支出口归一化</a></li><li class="toc-h3"><a href="#21-post-ln-与-pre-ln-的逐子层精确形式">2.1 Post-LN 与 Pre-LN 的逐子层精确形式</a></li><li class="toc-h3"><a href="#22-实证现象与严格梯度方差推导">2.2 实证现象与严格梯度方差推导</a></li><li class="toc-h3"><a href="#23-20242026-新范式分支出口归一化与双归一化">2.3 2024–2026 新范式：分支出口归一化与双归一化</a></li><li class="toc-h2"><a href="#3-layernorm-vs-rmsnorm-与去偏置设计算子成本的硬件真相">3. LayerNorm vs RMSNorm 与去偏置设计：算子成本的硬件真相</a></li><li class="toc-h3"><a href="#31-算子定义与主流模型阵营">3.1 算子定义与主流模型阵营</a></li><li class="toc-h3"><a href="#32-为什么-017-的-flops-消耗了-255-的运行时间">3.2 为什么 0.17% 的 FLOPs 消耗了 25.5% 的运行时间？</a></li><li class="toc-h3"><a href="#33-rmsnorm-实证对比与全面去偏置原则">3.3 RMSNorm 实证对比与全面去偏置原则</a></li><li class="toc-h2"><a href="#4-激活函数门控线性单元glu与串行并行块设计">4. 激活函数、门控线性单元（*GLU）与串行/并行块设计</a></li><li class="toc-h3"><a href="#41-从-relu-gelu-到门控线性单元glu">4.1 从 ReLU / GeLU 到门控线性单元（*GLU）</a></li><li class="toc-h3"><a href="#42-门控线性单元的两组权威实证对比">4.2 门控线性单元的两组权威实证对比</a></li><li class="toc-h3"><a href="#43-串行块-vs-并行块serial-vs-parallel-layers">4.3 串行块 vs 并行块（Serial vs Parallel Layers）</a></li><li class="toc-h2"><a href="#5-位置编码演进与-rope旋转位置编码严格推导">5. 位置编码演进与 RoPE（旋转位置编码）严格推导</a></li><li class="toc-h3"><a href="#51-四代位置编码与相对位置不变性判据">5.1 四代位置编码与相对位置不变性判据</a></li><li class="toc-h3"><a href="#52-rope-的-so2-几何构造块对角矩阵与复数证明">5.2 RoPE 的 $SO(2)$ 几何构造、块对角矩阵与复数证明</a></li><li class="toc-h3"><a href="#53-rope-代码实现与-20252026-长上下文演进abf-yarn-p-rope">5.3 RoPE 代码实现与 2025–2026 长上下文演进（ABF / YaRN / p-RoPE）</a></li><li class="toc-h2"><a href="#6-大模型超参数经验规律与正则化动力学">6. 大模型超参数经验规律与正则化动力学</a></li><li class="toc-h3"><a href="#61-前馈扩张比dtextff-dtextmodelslides-3741">6.1 前馈扩张比：$d_{\text{ff}} / d_{\text{model}}$（Slides 37–41）</a></li><li class="toc-h3"><a href="#62-注意力头总维度比ntextheads-cdot-dtexthead-dtextmodelslides-4243">6.2 注意力头总维度比：$(n_{\text{heads}} \cdot d_{\text{head}}) / d_{\text{model}}$（Slides 42–43）</a></li><li class="toc-h3"><a href="#63-纵横比-dtextmodel-ntextlayer由硬件并行性决定的甜点区slides-4446">6.3 纵横比 $d_{\text{model}} / n_{\text{layer}}$：由硬件并行性决定的甜点区（Slides 44–46）</a></li><li class="toc-h3"><a href="#64-词表规模单语-30k50k-vs-多语生产级-100k250kslide-47">6.4 词表规模：单语 30k–50k vs 多语生产级 100k–250k+（Slide 47）</a></li><li class="toc-h3"><a href="#65-dropoutweight-decay-与现代优化动力学slides-4850">6.5 Dropout、Weight Decay 与现代优化动力学（Slides 48–50）</a></li><li class="toc-h3"><a href="#交互实验架构参数规模-n单遍语料量-d-与集群算力账本">交互实验：架构参数规模 $N$、单遍语料量 $D$ 与集群算力账本</a></li><li class="toc-h2"><a href="#7-训练稳定性工程驯服-softmax-数值爆炸">7. 训练稳定性工程：驯服 Softmax 数值爆炸</a></li><li class="toc-h3"><a href="#71-输出层-softmax-稳定z-lossslide-54">7.1 输出层 Softmax 稳定：z-loss（Slide 54）</a></li><li class="toc-h3"><a href="#72-注意力-softmax-稳定qk-normslide-55">7.2 注意力 Softmax 稳定：QK-Norm（Slide 55）</a></li><li class="toc-h3"><a href="#73-logit-soft-capping-与三方案困惑度实测对比slide-56">7.3 Logit Soft-Capping 与三方案困惑度实测对比（Slide 56）</a></li><li class="toc-h2"><a href="#8-注意力架构演进从算术强度推导-mqagqa-到混合交替注意力">8. 注意力架构演进：从算术强度推导 MQA/GQA 到混合交替注意力</a></li><li class="toc-h3"><a href="#81-算术强度完整推导为什么-prefill-跑满-gpu而-decode-撞上内存墙">8.1 算术强度完整推导：为什么 Prefill 跑满 GPU，而 Decode 撞上内存墙？</a></li><li class="toc-h3"><a href="#82-mqa-gqa-的质量与吞吐权衡实证slides-6263">8.2 MQA / GQA 的质量与吞吐权衡实证（Slides 62–63）</a></li><li class="toc-h3"><a href="#83-稀疏注意力滑动窗口swa与-20252026-混合交替架构">8.3 稀疏注意力、滑动窗口（SWA）与 2025–2026 混合交替架构</a></li><li class="toc-h2"><a href="#9-全讲总结共识-vs-分歧与现代稠密模型参考配方">9. 全讲总结：共识 vs 分歧与现代稠密模型参考配方</a></li><li class="toc-h2"><a href="#10-深度推导与工程自测题">10. 深度推导与工程自测题</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

@@ -75,418 +75,473 @@
           <a href="../guide/lec12-evaluation/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>在前 11 讲中，我们已经系统探讨了大语言模型（LLM）训练与推理的几乎所有核心组件：模型架构、训练动态、底层系统（GPU/Triton 核与并行通信）以及缩放定律（Scaling Laws）。至此，整个版图中还缺少最关键的一块拼图：<strong>训练数据（Data）</strong>。数据直接塑造了模型的行为特征（擅长写代码、多语言能力还是生物 DNA 序列建模？）。但在决定“应该喂给模型什么数据”之前，我们必须先回答一个前置问题：<strong>我们究竟期望模型具备怎样的行为，以及给定一个训练好的模型，如何科学地度量它到底有多“好”？</strong></p>
-<p>这就是本讲的核心主题：<strong>模型评测（Evaluation）</strong>。表面上看，评测似乎只是一套机械的流水线，但实际上它是一门极其深邃且直接塑造 AI 技术演进方向的核心学科。</p>
+      <article class="prose"><p>前序课程已经完整覆盖了训练大语言模型（LLM）的核心技术栈：模型架构、训练优化、底层系统与缩放定律（Scaling Laws）。至此，完整拼图中最关键的一块空白是：<strong>训练数据</strong>（Data）。数据直接决定了模型的行为边界——它究竟擅长代码生成、多语言理解，还是 DNA 序列建模？但在讨论如何构建和清洗训练数据之前，必须先回答一个前置问题：<strong>我们期望模型展现出怎样的行为，以及给定一个模型，如何界定它有多“好”</strong>？</p>
+<p>这正是<strong>模型评测</strong>（Evaluation）的核心命题。它并非流水线末端的形式化打分，而是直接牵引整个 AI 领域研发方向的底层标尺。</p>
 <hr>
-<h2 id="什么是好模型what-is-quotgoodquot">什么是“好”模型？（What Is &quot;Good&quot;?）</h2>
-<p>从表面上看，评测似乎可以简化为三个机械步骤：</p>
+<h2 id="什么是好模型">什么是“好”模型</h2>
+<p>表面上看，评测似乎只是一个机械的三步流程：</p>
 <ol>
 <li>定义一组提示词（Prompts）；</li>
-<li>将提示词发送给模型并获取响应（Responses）；</li>
+<li>将提示词发送给模型并获取回复（Responses）；</li>
 <li>计算准确率（Accuracy）。</li>
 </ol>
-<p>然而在工程与科研实践中，评测面临着一个根本性的挑战：</p>
+<p>但在实际科研与工程中，评测是一项深邃且高度关键的议题，它深刻塑造了人工智能的发展轨迹。</p>
 <blockquote>
-<p><strong>核心难题（Core Challenge）</strong>：如何将 <strong>抽象构念（Abstract Construct，例如“智能”“推理能力”“真实可用性”）</strong> 可靠地映射为 <strong>具体指标（Concrete Metric）</strong>。</p>
+<p><strong>核心难题</strong>：如何将<strong>抽象构念</strong>（Abstract Construct，如智能、推理、实用性、安全性）准确映射为<strong>具体指标</strong>（Concrete Metric）：
+\[\text{Abstract Construct} \longrightarrow \text{Concrete Metric}\]</p>
 </blockquote>
-<p>在现实的 LLM 生态中，人们对“什么是好模型”存在四种代表性的判定视角与对应排行榜：</p>
+<p>在当下生态中，界定一个模型“好不好”存在四种代表性的判定视角：</p>
 <ol>
-<li><strong>在综合性基准测试上表现优异</strong>：以 <a href="https://artificialanalysis.ai/">Artificial Analysis</a> 为代表，将多项公开推理、代码与专业知识基准聚合为综合智能指数（Artificial Analysis Intelligence Index v4.0 综合了 GDPval-AA、$\tau^2$-Bench Telecom、Terminal-Bench Hard、SciCode、AA-LCR、AA-Omniscience、IFBench、Humanity's Last Exam、GPQA Diamond 与 CritPt 等 10 项评测）。</li>
+<li><strong>在主流基准测试上得分领先</strong>：以 <a href="https://artificialanalysis.ai/">Artificial Analysis</a> 为代表，将多项高难知识、代码、推理与长文本基准聚合为综合智能指数（Intelligence Index），直接对比前沿闭源与开源模型的能力上限。</li>
 </ol>
-<figure class="book-figure"><img src="../assets/images/artificial-analysis.png" alt="Artificial Analysis Intelligence Index v4.0 综合智能指数排行榜（覆盖前沿闭源与开源模型）" loading="lazy" /><figcaption>Artificial Analysis Intelligence Index v4.0 综合智能指数排行榜（覆盖前沿闭源与开源模型）</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/artificial-analysis.png" alt="Artificial Analysis 综合智能指数排行榜" loading="lazy" /><figcaption>Artificial Analysis 综合智能指数排行榜</figcaption></figure>
 <ol start="2">
-<li><strong>在基准测试上表现优异且运行成本低廉</strong>：仅看能力上限远远不够，生产部署必须同时考察“能力-成本”前沿（Capability-Cost Frontier）。Artificial Analysis 统计了运行整套 Intelligence Index 所需的 API 成本（美元，对数坐标），左上角绿色区域为最具性价比的帕累托前沿象限。</li>
+<li><strong>在基准上表现优异且运行成本低廉</strong>：真实生产环境关注能力与推理开销的帕累托前沿（Capability-Cost Frontier）。Artificial Analysis 将综合智能指数与运行整套基准所需的 API 成本（美元，对数坐标）绘于同一二维平面，直观刻画高性价比区间。</li>
 </ol>
-<figure class="book-figure"><img src="../assets/images/artificial-analysis-cost.png" alt="Artificial Analysis 智能指数与运行成本（USD，对数坐标）分布：左上象限代表高性价比前沿" loading="lazy" /><figcaption>Artificial Analysis 智能指数与运行成本（USD，对数坐标）分布：左上象限代表高性价比前沿</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/artificial-analysis-cost.png" alt="Artificial Analysis 智能指数与 API 运行成本分布图" loading="lazy" /><figcaption>Artificial Analysis 智能指数与 API 运行成本分布图</figcaption></figure>
 <ol start="3">
-<li><strong>人类真实偏好其生成的回复</strong>：在 <a href="https://arena.ai/leaderboard">Arena AI（原 Chatbot Arena）</a> 上，真实用户对两个匿名模型的回复进行盲测投票，从而反映开放式交互中的人类主观偏好。</li>
+<li><strong>人类用户主观偏好其回复</strong>：在 <a href="https://arena.ai/leaderboard">Arena AI（原 Chatbot Arena）</a> 上，真实用户对两个匿名模型的回复进行盲测投票，衡量开放式对话场景下的人类偏好胜率。</li>
 </ol>
-<figure class="book-figure"><img src="../assets/images/lmarena-leaderboard.png" alt="Arena AI (LMArena) 文本对话 Elo 排行榜" loading="lazy" /><figcaption>Arena AI (LMArena) 文本对话 Elo 排行榜</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/lmarena-leaderboard.png" alt="Arena AI（原 Chatbot Arena）文本对话排行榜" loading="lazy" /><figcaption>Arena AI（原 Chatbot Arena）文本对话排行榜</figcaption></figure>
 <ol start="4">
-<li><strong>用户愿意持续选用并真金白银为其付费</strong>：如果一个模型在真实应用中具备生产力，开发者与用户会直接在路由平台上消耗大量 Token。<a href="https://openrouter.ai/rankings">OpenRouter 排行榜</a> 直接统计了平台上的真实 Token 调用量，这是一种强生态效度的市场检验。</li>
+<li><strong>用户与开发者实际选用并为其付费</strong>：最直接的市场检验来自真实调用量。<a href="https://openrouter.ai/rankings">OpenRouter 排行榜</a> 统计了平台上的真实 Token 消耗规模，反映开发者在真实业务中“用脚投票”的结果。</li>
 </ol>
-<figure class="book-figure"><img src="../assets/images/openrouter.png" alt="OpenRouter 平台真实 Token 消耗量排行榜（反映市场真实使用需求）" loading="lazy" /><figcaption>OpenRouter 平台真实 Token 消耗量排行榜（反映市场真实使用需求）</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/openrouter.png" alt="OpenRouter 平台真实 Token 调用量排行榜" loading="lazy" /><figcaption>OpenRouter 平台真实 Token 调用量排行榜</figcaption></figure>
 <hr>
-<h2 id="困惑度与语言模型经典评测perplexity">困惑度与语言模型经典评测（Perplexity）</h2>
-<p>回顾语言模型的数学本质：语言模型是定义在 token 序列上的概率分布 $p(x)$。<strong>困惑度（Perplexity, PPL）</strong> 直接度量模型分布 $p$ 是否为测试数据集 $D$ 赋予了高概率：</p>
-<p>\[
-\text{PPL}(D) = \left(\frac{1}{p(D)}\right)^{\frac{1}{|D|}}
-\]</p>
-<p>在预训练阶段，优化目标是最小化训练集上的困惑度；最自然对应的评测方式便是测量<strong>验证集/测试集上的困惑度</strong>。在经典语言建模研究中，人们长期围绕三大标准数据集展开<strong>分布内评测（In-Distribution Evaluation）</strong>——即在某数据集的 <code>train</code> 切分上训练，并在其 <code>test</code> 切分上测试：</p>
+<h2 id="困惑度与语言建模经典评测">困惑度与语言建模经典评测</h2>
+<p>回顾语言模型的数学定义：语言模型是定义在 Token 序列上的概率分布 $p(x)$。<strong>困惑度</strong>（Perplexity, PPL）度量模型分布 $p$ 对测试数据集 $D$ 赋予的概率高低：</p>
+<p>\[\text{PPL}(D) = \left(\frac{1}{p(D)}\right)^{\frac{1}{|D|}} = \exp\left(-\frac{1}{|D|} \sum_{i=1}^{|D|} \log p(x_i \mid x_{<i})\right)\]</p>
+<p>在预训练阶段，优化目标是最小化训练集上的困惑度；最自然的评测方式便是测量测试集上的困惑度。传统语言建模研究长期围绕以下三个标准数据集展开：</p>
 <ul>
-<li><strong>Penn Treebank (PTB)</strong>：主要源自《华尔街日报》（WSJ）；</li>
-<li><strong>WikiText-103</strong>：源自维基百科高质量条目；</li>
-<li><strong>One Billion Word Benchmark (1BW)</strong>：源自 WMT11 机器翻译语料（包含欧洲议会 EuroParl、联合国文档与新闻）。在 2016 年的经典工作（<a href="https://arxiv.org/abs/1602.02410">arXiv:1602.02410</a>）中，纯 CNN + LSTM 架构在 1BW 上将困惑度从 51.3 降低至 30.0。</li>
+<li><strong>Penn Treebank</strong>（PTB）：源自《华尔街日报》（WSJ）财经新闻语料；</li>
+<li><strong>WikiText-103</strong>：源自维基百科高质量长文章；</li>
+<li><strong>One Billion Word Benchmark</strong>（1BW）：源自 WMT11 机器翻译语料（涵盖欧洲议会 EuroParl、联合国文档与新闻）。</li>
 </ul>
-<h3 id="gpt-2-的范式转移零样本分布外评测">GPT-2 的范式转移：零样本分布外评测</h3>
-<p>2019 年，GPT-2（<em>Language Models are Unsupervised Multitask Learners</em>）彻底改变了这一评测范式：</p>
+<p>经典研究范式属于<strong>分布内评测</strong>（In-Distribution Evaluation）：在同一数据集的训练集（<code>train</code> split）上训练模型，并在其测试集（<code>test</code> split）上测量困惑度。例如，2016 年的经典工作（<a href="https://arxiv.org/abs/1602.02410">arXiv:1602.02410</a>）使用纯 CNN + LSTM 架构，在 One Billion Word Benchmark 上将困惑度从 51.3 降至 30.0。</p>
+<h3 id="gpt-2-与零样本分布外评测">GPT-2 与零样本分布外评测</h3>
+<p>GPT-2 打破了传统分布内评测的惯例：</p>
 <ul>
-<li>模型在 <strong>WebText</strong>（40GB 文本，抓取自 Reddit 高赞外链网页）上预训练；</li>
-<li>直接在传统标准数据集上进行<strong>零样本（Zero-shot）、分布外（Out-of-Distribution）评测</strong>。</li>
+<li>预训练语料为 <strong>WebText</strong>（40GB 文本，抓取自 Reddit 外链网页）；</li>
+<li>不经微调，直接在上述传统标准数据集上进行<strong>零样本、分布外评测</strong>（Zero-Shot Out-of-Distribution Evaluation）。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/gpt2-perplexity.png" alt="GPT-2 不同参数规模（117M 至 1542M）在 LAMBADA、CBT、WikiText2、PTB、enwik8 (BPB)、text8 (BPC)、WikiText103 与 1BW 上的零样本评测对比" loading="lazy" /><figcaption>GPT-2 不同参数规模（117M 至 1542M）在 LAMBADA、CBT、WikiText2、PTB、enwik8 (BPB)、text8 (BPC)、WikiText103 与 1BW 上的零样本评测对比</figcaption></figure>
-<p>从实验结果可以看到一个关键规律：在规模较小的数据集（如 PTB、WikiText2、WikiText103、enwik8、text8）上，预训练带来的跨领域知识迁移效果极强，GPT-2-1542M 零样本即可刷新当时的监督学习 SOTA；但在数据量极庞大、分布高度特化的数据集（如 1BW，SOTA 为 21.8 vs GPT-2 为 42.16）上，纯零样本分布外迁移尚无法胜过针对该分布专门训练的模型。</p>
-<h3 id="困惑度的信仰与局限">困惑度的“信仰”与“局限”</h3>
-<p>学术界曾流行一种近乎“信仰而非科学”的观点——<strong>Perplexity is all you need</strong>：</p>
+<figure class="book-figure"><img src="../assets/images/gpt2-perplexity.png" alt="GPT-2 不同参数规模在多个传统语言建模基准上的零样本分布外困惑度表现" loading="lazy" /><figcaption>GPT-2 不同参数规模在多个传统语言建模基准上的零样本分布外困惑度表现</figcaption></figure>
+<p>结果揭示了一个清晰的规律：在规模较小的数据集（如 PTB）上，大规模预训练带来的跨领域知识迁移优势极其显著，GPT-2 零样本即可大幅超越当时专有监督模型；但在规模庞大、分布高度特化的数据集（如 1BW）上，纯零样本分布外评估仍落后于针对该分布专门训练的模型。</p>
+<h3 id="困惑度万能论及其局限">困惑度万能论及其局限</h3>
+<p>语言建模社区曾流传一种更偏“信仰”而非严格科学的论断——<strong>困惑度即一切</strong>（Perplexity is all you need）：</p>
 <ul>
-<li>设真实世界语言生成分布为 $t$，模型拟合分布为 $p$；</li>
-<li>理论上能达到的最低困惑度由真实分布的信息熵 $H(t)$ 决定（以交叉熵最小化为等价目标），且<strong>当且仅当 $p = t$ 时取得下界</strong>；</li>
-<li>如果 $p = t$，模型原则上就能完美求解任何任务的条件分布 $p(\text{solution} \mid \text{problem})$。因此理论上只需不断压低困惑度，最终就能“通往 AGI”。</li>
+<li>设语言的真实生成分布为 $t$，语言模型拟合的分布为 $p$；</li>
+<li>由信息论可知，交叉熵满足 $H(t, p) = H(t) + D_{\mathrm{KL}}(t \| p) \ge H(t)$，最低理论困惑度对应真实分布的熵 $H(t)$，且<strong>当且仅当 $p = t$ 时取得下界</strong>；</li>
+<li>若模型完美拟合了真实分布（$p = t$），原则上它便能通过条件分布 $p(\text{solution} \mid \text{problem})$ 求解任何问题；因此只要不断压低困惑度，最终便能“通往 AGI”。</li>
 </ul>
-<p>但现实工程中，<strong>Perplexity 又往往超出了实际需要（Perplexity is maybe more than you need）</strong>：</p>
+<p>然而在实践中，<strong>困惑度往往超出了实际需要</strong>（Perplexity is maybe more than you need）：</p>
 <ul>
-<li>考察句子：<em>Stanford was founded in 1885</em>；</li>
-<li>困惑度会对序列中的<strong>每一个 token</strong> 施加均等的对数概率惩罚，然而其中许多词（例如 <code>founded</code> 或多种等价表述方式）对于评估核心事实能力或下游任务并无决定性意义；</li>
-<li>工程上的一种折中方案是评测<strong>条件困惑度（Conditional Perplexity）</strong>：</li>
+<li>以句子 <em>Stanford was founded in 1885</em> 为例；</li>
+<li>困惑度会对序列中的<strong>每一个 Token</strong> 施加同等权重的对数似然惩罚，但其中部分词（如 <em>founded</em>）可能与核心任务目标毫无关系，仅反映措辞变化；</li>
+<li>一种直接的改进是仅对回复部分计算<strong>条件困惑度</strong>（Conditional Perplexity，其倒数为长度归一化条件概率 $p(\text{response} \mid \text{prompt})^{1/|\text{response}|}$）：</li>
 </ul>
-<p>\[
-\text{Conditional PPL} = p(\text{response} \mid \text{prompt})^{-\frac{1}{|\text{response}|}}
-\]</p>
-<p>事实上，许多看似“下游任务”的经典基准本质上就是<strong>伪装起来的困惑度评测（Perplexity in disguise）</strong>：</p>
+<p>\[\text{Conditional PPL}(\text{response} \mid \text{prompt}) = \left(\frac{1}{p(\text{response} \mid \text{prompt})}\right)^{\frac{1}{|\text{response}|}}\]</p>
+<p>事实上，许多看似下游任务的经典基准本质上是<strong>伪装起来的困惑度评测</strong>（Perplexity in disguise）：</p>
 <ul>
-<li><strong>完形填空（Cloze tasks）</strong>：代表基准 <strong>LAMBADA</strong>（<a href="https://arxiv.org/abs/1606.06031">arXiv:1606.06031</a>），要求模型根据长上下文预测段落末尾缺失的最后一个词（<code>target word</code>），极其依赖长程语义概率建模。</li>
+<li><strong>完形填空任务</strong>（Cloze tasks）：代表基准 <strong>LAMBADA</strong>（<a href="https://arxiv.org/abs/1606.06031">arXiv:1606.06031</a>），要求模型结合长段上下文准确预测文末缺失的目标单词，本质上直接检验长程上下文下的下一词概率分布。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/lambada.png" alt="LAMBADA 基准示例：模型需结合多句上下文准确预测目标句末尾缺失的单词" loading="lazy" /><figcaption>LAMBADA 基准示例：模型需结合多句上下文准确预测目标句末尾缺失的单词</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/lambada.png" alt="LAMBADA 完形填空任务示例：根据完整上下文预测目标句末尾缺失词" loading="lazy" /><figcaption>LAMBADA 完形填空任务示例：根据完整上下文预测目标句末尾缺失词</figcaption></figure>
 <ul>
-<li><strong>多项选择句子补全</strong>：代表基准 <strong>HellaSwag</strong>（<a href="https://arxiv.org/pdf/1905.07830">arXiv:1905.07830</a>），利用对抗过滤（Adversarial Filtering）从 ActivityNet 视频描述和 WikiHow 指南中构造极难区分的常识续写选项，通常直接通过比较四个候选续写的条件对数似然来打分。</li>
+<li><strong>多项选择句子补全</strong>：代表基准 <strong>HellaSwag</strong>（<a href="https://arxiv.org/pdf/1905.07830">arXiv:1905.07830</a>），通过机器生成与对抗筛选构造极具迷惑性的常识续写选项，评测时通常直接比较各候选续写的条件对数概率。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/hellaswag.png" alt="HellaSwag 基准示例：通过 Adversarial Filtering 构造的常识场景续写四选一任务" loading="lazy" /><figcaption>HellaSwag 基准示例：通过 Adversarial Filtering 构造的常识场景续写四选一任务</figcaption></figure>
-<h3 id="运维-perplexity-排行榜的工程警告">运维 Perplexity 排行榜的工程警告</h3>
-<p>如果你要搭建一个公开的 Perplexity 排行榜，必须警惕接口安全与概率合法性陷阱：</p>
-<pre><code class="hljs language-python"><span class="hljs-comment"># Perplexity 评测：必须信任提交的 LM 返回的是合法规范化概率分布（所有词表概率之和为 1）</span>
+<figure class="book-figure"><img src="../assets/images/hellaswag.png" alt="HellaSwag 多项选择常识句子补全任务示例" loading="lazy" /><figcaption>HellaSwag 多项选择常识句子补全任务示例</figcaption></figure>
+<h3 id="运维困惑度排行榜的工程警示">运维困惑度排行榜的工程警示</h3>
+<p>如果计划搭建一个公开的困惑度排行榜，必须注意接口验证与作弊风险：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># 困惑度评测：提交模型 LM 并计算测试集对数概率</span>
+<span class="hljs-comment"># 必须信任（或严格验证）LM 输出的是合法概率分布（词表概率之和严格等于 1）</span>
 log_prob = LM(test_data)
 
-<span class="hljs-comment"># 下游生成任务：无需访问内部概率分布，只需采集生成文本并计算准确率</span>
+<span class="hljs-comment"># 下游生成任务评测：直接采集生成文本并计算准确率，无需依赖内部概率合法性</span>
 response = LM(prompt)
 </code></pre>
-<p>总结而言，困惑度因为具备<strong>平滑稳定的 Scaling Laws 曲线</strong>，至今仍是预训练团队内部日常消融实验（Ablation）的核心仪表盘；但对于外部利益相关方（及怀疑“压低 PPL 就能涌现一切能力”的人），我们仍然需要能够刻画真实世界应用场景的下游基准。</p>
+<p><strong>本节小结</strong>：困惑度具备平滑、低噪的缩放定律（Scaling Laws）曲线，至今仍是语言模型研发内部消融与训练监控的核心工具；但为了向非“困惑度原教旨主义者”证明模型能力，社区仍然迫切需要贴近真实任务场景的下游基准。</p>
 <hr>
-<h2 id="标准化考试型基准exam-benchmarks">标准化考试型基准（Exam Benchmarks）</h2>
-<p>与评估人类相似，采用标准化考试测试语言模型具备鲜明的工程优势：</p>
+<h2 id="标准化考试型基准">标准化考试型基准</h2>
+<p>如同考核人类学生，使用标准化考试评测语言模型具备两项突出优势：</p>
 <ul>
-<li>可以精准控制考查的<strong>学科领域与难度梯度</strong>；</li>
-<li>题目设计为拥有<strong>唯一且无歧义的正确答案</strong>，极易实现确定性自动化评分。</li>
+<li>能够精准控制考查的<strong>学科覆盖面与难度梯度</strong>；</li>
+<li>题目设计为拥有<strong>唯一且无歧义的正确答案</strong>，极易实现低成本、确定性的自动阅卷。</li>
 </ul>
 <h3 id="mmlumassive-multitask-language-understanding">MMLU（Massive Multitask Language Understanding）</h3>
-<p><strong>MMLU</strong>（<a href="https://arxiv.org/pdf/2009.03300.pdf">arXiv:2009.03300</a>｜<a href="https://llm-stats.com/benchmarks/mmlu">llm-stats</a>｜<a href="https://crfm.stanford.edu/helm/mmlu/latest/">HELM MMLU</a>）包含横跨 57 个学科（如高等数学、美国历史、法律、伦理道德等）的四选一题目，由本科生和研究生从网络公开题库收集整理。</p>
+<p><strong>MMLU</strong>（<a href="https://arxiv.org/pdf/2009.03300.pdf">arXiv:2009.03300</a>｜<a href="https://llm-stats.com/benchmarks/mmlu">llm-stats 榜单</a>｜<a href="https://crfm.stanford.edu/helm/mmlu/latest/">HELM MMLU 预测可视化</a>）是早期最具影响力的综合考试基准：</p>
 <ul>
-<li><strong>名称与实质的错位</strong>：尽管全称叫“大规模多任务语言理解”，MMLU 实质上主要测试<strong>事实与专业知识（Knowledge）</strong>而非纯粹的语言理解；</li>
-<li>最初在 GPT-3 上通过少样本提示（Few-shot prompting）完成基线评测。</li>
+<li>覆盖 <strong>57 个学科</strong>（涵盖数学、美国历史、法律、伦理道德等），全部为四选一选择题；</li>
+<li>题目“由研究生和本科生从互联网免费公开资源中搜集整理”；</li>
+<li>尽管名称包含“语言理解”，MMLU 实质上主要考查<strong>事实与专业知识储备</strong>，而非狭义的语言理解能力；</li>
+<li>最初采用<strong>少样本提示</strong>（Few-shot prompting）在 GPT-3 上完成评测。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/mmlu.png" alt="MMLU 少样本提示样例（高中数学多选题）及 GPT-3 随参数规模扩大的测试表现（常识/语言学/知识）" loading="lazy" /><figcaption>MMLU 少样本提示样例（高中数学多选题）及 GPT-3 随参数规模扩大的测试表现（常识/语言学/知识）</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/mmlu.png" alt="MMLU 高中数学少样本示例及 GPT-3 随参数规模扩大的测试准确率" loading="lazy" /><figcaption>MMLU 高中数学少样本示例及 GPT-3 随参数规模扩大的测试准确率</figcaption></figure>
 <h3 id="mmlu-pro">MMLU-Pro</h3>
-<p>随着模型能力跃升，原版 MMLU 逐渐暴露出噪点题目与分数饱和问题。<strong>MMLU-Pro</strong>（<a href="https://arxiv.org/abs/2406.01574">arXiv:2406.01574</a>｜<a href="https://llm-stats.com/benchmarks/mmlu-pro">llm-stats</a>｜<a href="https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/mmlu_pro">HELM MMLU-Pro</a>）进行了三项关键改进：</p>
-<ol>
+<p>针对原版 MMLU 逐步饱和且包含大量噪声题目的问题，<strong>MMLU-Pro</strong>（<a href="https://arxiv.org/abs/2406.01574">arXiv:2406.01574</a>｜<a href="https://llm-stats.com/benchmarks/mmlu-pro">llm-stats 榜单</a>｜<a href="https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/mmlu_pro">HELM MMLU-Pro 预测可视化</a>）进行了系统升级：</p>
+<ul>
 <li>剔除了原 MMLU 中的噪声题与过于简单的送分题；</li>
-<li>将每道题的 <strong>4 个选项扩充至 10 个选项</strong>（随机猜测基准线从 25% 降至 10%）；</li>
-<li>采用<strong>思维链（Chain-of-Thought, CoT）</strong>方式进行评测（给予推理模型充分施展空间）。</li>
-</ol>
-<p>结果：各大模型在 MMLU-Pro 上的准确率相较 MMLU <strong>下降了 16% 至 33%</strong>，有效打破了基准饱和并显著降低了评测方差。</p>
-<figure class="book-figure"><img src="../assets/images/mmlu-pro.png" alt="MMLU 与 MMLU-Pro 对比：左侧展示准确率下降 16%–33%，中间展示多次运行的方差收窄，右侧展示 CoT 对 MMLU-Pro 的显著增益" loading="lazy" /><figcaption>MMLU 与 MMLU-Pro 对比：左侧展示准确率下降 16%–33%，中间展示多次运行的方差收窄，右侧展示 CoT 对 MMLU-Pro 的显著增益</figcaption></figure>
+<li>将每道题的候选答案从 <strong>4 个扩充至 10 个</strong>，大幅压低随机猜测得分；</li>
+<li>改用<strong>思维链</strong>（Chain-of-Thought, CoT）评测协议，给予模型充分展开推理的空间；</li>
+<li>实测各模型准确率较 MMLU <strong>下降 16% 至 33%</strong>，有效缓解了榜单饱和现象。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/mmlu-pro.png" alt="MMLU-Pro 与原版 MMLU 的准确率降幅、运行方差收窄及 CoT 增益对比" loading="lazy" /><figcaption>MMLU-Pro 与原版 MMLU 的准确率降幅、运行方差收窄及 CoT 增益对比</figcaption></figure>
 <h3 id="gpqagraduate-level-google-proof-qampa">GPQA（Graduate-Level Google-Proof Q&amp;A）</h3>
-<p><strong>GPQA</strong>（<a href="https://arxiv.org/abs/2311.12022">arXiv:2311.12022</a>｜<a href="https://llm-stats.com/benchmarks/gpqa">llm-stats</a>｜<a href="https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/gpqa">HELM GPQA</a>）由来自 Upwork 的 61 名在读或毕业博士承包商撰写，旨在构建“即便允许使用 Google 搜索也难以做对”的博士级难题：</p>
+<p><strong>GPQA</strong>（<a href="https://arxiv.org/abs/2311.12022">arXiv:2311.12022</a>｜<a href="https://llm-stats.com/benchmarks/gpqa">llm-stats 榜单</a>｜<a href="https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/gpqa">HELM GPQA 预测可视化</a>）主打“研究生级、防搜索引擎”高难问答：</p>
 <ul>
-<li>题目需经过两位同领域专家独立答题验证与事后一致性确认；</li>
-<li><strong>人类与模型基线对比</strong>：
+<li>全部题目由从 Upwork 招募的 <strong>61 位博士承包商</strong>原创编写；</li>
+<li>实测准确率基线对比：
 <ul>
-<li>对应学科的<strong>博士专家</strong>准确率：<strong>65%</strong>；</li>
-<li>允许使用 Google 搜索耗时 30 分钟以上的<strong>跨领域非专家</strong>：<strong>34%</strong>；</li>
+<li>同领域<strong>博士专家</strong>：<strong>65%</strong>；</li>
+<li>允许使用 Google 搜索且耗时 30 分钟的<strong>非该领域高学历者</strong>：<strong>34%</strong>；</li>
 <li>论文发布时的 <strong>GPT-4</strong>：<strong>39%</strong>。</li>
 </ul>
 </li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/gpqa.png" alt="GPQA 题目撰写、双专家盲审验证与非专家 Google 搜索淘汰流水线（最终筛选出高置信度的 Diamond 子集）" loading="lazy" /><figcaption>GPQA 题目撰写、双专家盲审验证与非专家 Google 搜索淘汰流水线（最终筛选出高置信度的 Diamond 子集）</figcaption></figure>
-<h3 id="humanitys-last-exam-hle">Humanity's Last Exam (HLE)</h3>
-<p><strong>人类终极考试（HLE）</strong>（<a href="https://arxiv.org/abs/2501.14249">arXiv:2501.14249</a>｜<a href="https://llm-stats.com/benchmarks/hle">llm-stats</a>）将前沿考试难度推向极限：</p>
+<figure class="book-figure"><img src="../assets/images/gpqa.png" alt="GPQA 题目构建与双专家/非专家 Google 搜索防作弊校验流程" loading="lazy" /><figcaption>GPQA 题目构建与双专家/非专家 Google 搜索防作弊校验流程</figcaption></figure>
+<h3 id="humanitys-last-examhle">Humanity's Last Exam（HLE）</h3>
+<p><strong>人类终极考试</strong>（Humanity's Last Exam, HLE，<a href="https://arxiv.org/abs/2501.14249">arXiv:2501.14249</a>｜<a href="https://llm-stats.com/benchmarks/hle">llm-stats 榜单</a>）将前沿考试难度推向极致：</p>
 <ul>
-<li>共收录 <strong>2500 道题</strong>：涵盖多模态图像输入、众多尖端冷门学科（古典铭文破译、蜂鸟解剖学、高阶范畴论、马尔可夫链图论等），题型结合选择题与精确简答题；</li>
-<li>主办方设立了 <strong>50 万美元（$500K）奖金池</strong> 及论文共同署名权激励全球学者出题；</li>
-<li>经过严苛的筛选漏斗：70,000 次出题尝试 $\rightarrow$ 前沿 LLM 难度过滤（剔除大模型能做对的题） $\rightarrow$ 13,000 份提交 $\rightarrow$ 多阶段专家审校至 6,000 候选 $\rightarrow$ 最终切分为 <strong>2,500 道公开集（Public Set）与私有保留集（Private Set）</strong>。</li>
+<li>共收录 <strong>2500 道题</strong>：包含多模态图像理解与跨学科极难专业题，题型涵盖选择题与精确简答题；</li>
+<li>设立 <strong>$500K 奖金池</strong>及论文共同署名权，激励全球顶尖学者贡献原创难题；</li>
+<li>经过前沿 LLM 自动难度筛选（淘汰模型可答对的题目）及多轮专家审校漏斗严格把关。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/hle-examples.png" alt="Humanity's Last Exam (HLE) 多学科高难题目样例（涵盖古典学铭文、生态学、前沿数学与计算机科学）" loading="lazy" /><figcaption>Humanity's Last Exam (HLE) 多学科高难题目样例（涵盖古典学铭文、生态学、前沿数学与计算机科学）</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/hle-pipeline.png" alt="HLE 题目漏斗构建流程：从 70,000 次尝试经过 LLM 难度过滤与多轮专家审校沉淀出 2,500 道公开集与私有集" loading="lazy" /><figcaption>HLE 题目漏斗构建流程：从 70,000 次尝试经过 LLM 难度过滤与多轮专家审校沉淀出 2,500 道公开集与私有集</figcaption></figure>
-<p>在 HLE 发布初期，曾在 MMLU、MATH 与 GPQA 上取得高分的前沿模型在 HLE 上全线跌落至个位数准确率（o1 仅约 8%–9%，GPT-4o、Claude 3.5 Sonnet 与 Gemini 1.5 均低于 5%）。</p>
-<figure class="book-figure"><img src="../assets/images/hle-results.png" alt="GPT-4o、o1、Claude 3.5 Sonnet 与 Gemini 1.5 在 HLE 与 GPQA / MATH / MMLU 上的准确率断崖式对比" loading="lazy" /><figcaption>GPT-4o、o1、Claude 3.5 Sonnet 与 Gemini 1.5 在 HLE 与 GPQA / MATH / MMLU 上的准确率断崖式对比</figcaption></figure>
-<p><strong>考试型基准小结</strong>：随着模型快速迭代并打穿现有榜单，考试基准正不可逆转地向极高难度演进（且选择题格式本身理论上可以设计得任意困难）；但其根本缺陷在于<strong>无法捕捉真实世界的使用模式</strong>——现实中用户的问题往往是开放式的，且并不存在唯一“标准答案”。</p>
+<figure class="book-figure"><img src="../assets/images/hle-examples.png" alt="Humanity's Last Exam 多模态与多学科高难题目样例" loading="lazy" /><figcaption>Humanity's Last Exam 多模态与多学科高难题目样例</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/hle-pipeline.png" alt="HLE 题目征集、前沿模型筛选与多阶段专家评审构建管线" loading="lazy" /><figcaption>HLE 题目征集、前沿模型筛选与多阶段专家评审构建管线</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/hle-results.png" alt="前沿大语言模型在 HLE 与 GPQA、MATH、MMLU 上的准确率断崖式对比" loading="lazy" /><figcaption>前沿大语言模型在 HLE 与 GPQA、MATH、MMLU 上的准确率断崖式对比</figcaption></figure>
+<p><strong>本节小结</strong>：随着模型快速进步并不断打穿既有榜单，考试基准正持续向更高难度演进；选择题形式本身在理论上可以设计得任意困难。但考试基准的根本局限在于<strong>无法刻画真实世界的使用场景</strong>——现实交互往往是开放式的，并不存在唯一的标准答案。</p>
 <hr>
-<h2 id="开放式对话基准chat-benchmarks">开放式对话基准（Chat Benchmarks）</h2>
-<p>现实用户几乎不会拿十选一博士考题去问 AI 助手。更典型的日常交互如下所示：</p>
+<h2 id="开放式对话基准">开放式对话基准</h2>
+<p>绝大多数普通用户并不会拿着多选考题去考问 AI 助手。一个典型的真实日常提示与回复如下：</p>
 <blockquote>
-<p><strong>Prompt</strong>：<em>I would like to make a beet salad with goat cheese. What kind of herbs would work well and what would not work well?</em>（我想做一份甜菜根配山羊奶酪沙拉。哪些香草会很搭，哪些不太合适？）</p>
-<p><strong>Response</strong>：<em>Here’s a breakdown of herbs that work well (and some that don’t) in a beet + goat cheese salad, based on how their flavors interact with the sweet-earthiness of beets and the tangy creaminess of goat cheese...</em>（以下是基于风味交互规律整理的搭配指南……）</p>
+<p><strong>Prompt</strong>: <em>I would like to make a beet salad with goat cheese. What kind of herbs would work well and what would not work well?</em>（我想做一道甜菜根配山羊奶酪沙拉。哪些香草搭配起来效果好，哪些不适合？）</p>
+<p><strong>Response</strong>: <em>Here’s a breakdown of herbs that work well (and some that don’t) in a beet + goat cheese salad, based on how their flavors interact with the sweet-earthiness of beets and the tangy creaminess of goat cheese...</em>（以下从风味与甜菜根的清甜泥土香、山羊奶酪的酸香绵密口感的交互角度，梳理适合与不适合的香草清单……）</p>
 </blockquote>
-<p>核心难点在于：<strong>如何对完全开放式的自由文本回复进行科学评分？</strong></p>
-<h3 id="chatbot-arenalmarena">Chatbot Arena（LMArena）</h3>
-<p><strong>Chatbot Arena</strong>（<a href="https://arxiv.org/abs/2403.04132">arXiv:2403.04132</a>｜<a href="https://arena.ai/leaderboard">arena.ai/leaderboard</a>）采用众包盲测成对比较（Crowdsourced Pairwise Comparison）收集数据：</p>
+<p>这引出了对话评测的<strong>核心挑战</strong>：如何科学地评估一段开放式自由文本回复的质量？</p>
+<h3 id="chatbot-arena">Chatbot Arena</h3>
+<p><strong>Chatbot Arena</strong>（<a href="https://arxiv.org/abs/2403.04132">arXiv:2403.04132</a>｜<a href="https://arena.ai/leaderboard">Arena AI 榜单</a>）通过众包双盲成对比较收集人类偏好数据：</p>
 <ol>
-<li>来自互联网的随机用户输入任意真实 Prompt；</li>
-<li>系统随机抽取两个<strong>匿名</strong>模型（Assistant A 与 Assistant B）同时生成回复；</li>
-<li>用户投票选出更好的一方（或平局/均差）。</li>
+<li>来自互联网的随机用户输入任意提示词；</li>
+<li>平台随机抽取两个<strong>匿名模型</strong>分别生成回复；</li>
+<li>用户投票评判哪一个回复更好。</li>
 </ol>
-<figure class="book-figure"><img src="../assets/images/arena-beets.png" alt="Chatbot Arena 双盲成对比较界面（甜菜根沙拉香草搭配实例：A is better / Both are good / Both are bad / B is better）" loading="lazy" /><figcaption>Chatbot Arena 双盲成对比较界面（甜菜根沙拉香草搭配实例：A is better / Both are good / Both are bad / B is better）</figcaption></figure>
-<p>基于海量成对胜负记录，平台采用 <strong>Bradley-Terry / Elo 概率模型</strong>计算全局天梯分：</p>
-<p>\[
-P(A \text{ wins against } B) = \frac{1}{1 + 10^{(\text{ELO}_B - \text{ELO}_A)/400}}
-\]</p>
-<p>通过极大似然估计（MLE）拟合模型参数 $\text{ELO}_i$，以最大化所有历史成对比较结果的对数似然概率。</p>
-<figure class="book-figure"><img src="../assets/images/lmarena-leaderboard.png" alt="Arena AI (原 Chatbot Arena) 文本模型 Elo 排行榜" loading="lazy" /><figcaption>Arena AI (原 Chatbot Arena) 文本模型 Elo 排行榜</figcaption></figure>
-<p><strong>Chatbot Arena 的核心优势与隐忧</strong>：</p>
+<figure class="book-figure"><img src="../assets/images/arena-beets.png" alt="Chatbot Arena 双盲成对比较交互界面（甜菜根沙拉香草搭配实例）" loading="lazy" /><figcaption>Chatbot Arena 双盲成对比较交互界面（甜菜根沙拉香草搭配实例）</figcaption></figure>
+<p>随后，平台基于海量成对胜负记录，拟合 Bradley-Terry / Elo 概率模型以计算全局天梯排名：</p>
+<p>\[p(A \text{ wins against } B) = \frac{1}{1 + 10^{(\text{ELO}_B - \text{ELO}_A)/400}}\]</p>
+<p>通过最大化所有观测到的成对比较结果的似然概率，求解各模型的 $\text{ELO}$ 分值。</p>
+<figure class="book-figure"><img src="../assets/images/lmarena-leaderboard.png" alt="Arena AI（原 Chatbot Arena）全球大模型 Elo 天梯排行榜" loading="lazy" /><figcaption>Arena AI（原 Chatbot Arena）全球大模型 Elo 天梯排行榜</figcaption></figure>
+<p>Chatbot Arena 具备以下显著特性与潜在隐忧：</p>
 <ul>
-<li><strong>优势</strong>：
-<ol>
-<li>提示词来自<strong>真实用户</strong>（免费提供前沿模型访问权形成了强使用激励）；</li>
-<li><strong>不需要对所有模型评测同一组固定提示词</strong>（当裁判是成本高昂的人类时，这一解耦特性至关重要）；</li>
-<li><strong>动态演化</strong>：能够随时间流逝不断吸纳新模型与新流行提示词。</li>
-</ol>
-</li>
-<li><strong>隐忧与局限</strong>：
-<ol>
-<li>投票群体到底是谁？存在样本偏差、刷榜者或恶意水军（spammers）风险；</li>
-<li>二元偏好投票严重混淆了<strong>回复文风（Style，如排版、语气、表情符号、篇幅）</strong>与<strong>事实正确性（Correctness）</strong>；</li>
-<li>人类投票者自身往往缺乏专业知识去核查答案正确性，极易被模型的<strong>谄媚（Sycophancy）</strong>与自信流利的幻觉所蒙蔽。</li>
-</ol>
-</li>
+<li><strong>真实提示词来源</strong>：平台免费向公众开放前沿模型访问，形成了天然的真实使用激励；</li>
+<li><strong>人群代表性与刷榜风险</strong>：这些随机投票者究竟是谁？存在怎样的群体偏好偏差？是否存在恶意刷票者（Spammers）？</li>
+<li><strong>风格与正确性混淆</strong>：二元偏好投票会将<strong>回复风格</strong>（排版、语气、详尽程度）与<strong>事实正确性</strong>混为一谈；</li>
+<li><strong>人类核验能力与谄媚风险</strong>：普通用户往往难以验证复杂回复的真实正确性，极易受到模型<strong>谄媚迎合</strong>（Sycophancy）的误导；</li>
+<li><strong>无需固定同一提示词集</strong>：不需要将同一批 Prompt 喂给所有模型——当评委是成本高昂的真实人类时，这一机制极为关键；</li>
+<li><strong>动态演进</strong>：系统随时间不断自然吸收新提示词与新发布模型。</li>
 </ul>
 <h3 id="alpacaeval-与-alpacaeval-20">AlpacaEval 与 AlpacaEval 2.0</h3>
-<p><strong>AlpacaEval (2023)</strong>（<a href="https://tatsu-lab.github.io/alpaca_eval/">排行榜</a>）采用 <strong>LLM-as-a-Judge</strong> 自动化替代人类裁判：</p>
+<p><strong>AlpacaEval</strong>（2023，<a href="https://tatsu-lab.github.io/alpaca_eval/">官方排行榜</a>）引入自动化大模型裁判（LLM-as-a-Judge）：</p>
 <ul>
-<li>包含来自多个渠道的 <strong>805 条指令</strong>；</li>
-<li>指标：由 <code>GPT-4 preview</code> 充当裁判，计算待测模型相对于基线模型 <code>GPT-4 preview</code> 的胜率（需警惕“裁判与基线同源”带来的自我偏好偏见）；</li>
-<li><strong>长度作弊（Length Gaming）危机</strong>：研究发现 LLM 裁判天然偏爱更长、排版更繁复的回复，导致模型仅靠“写长文”即可在榜单大幅刷分；</li>
-<li><strong>AlpacaEval 2.0</strong>（<a href="https://arxiv.org/pdf/2404.04475">arXiv:2404.04475</a>）引入<strong>逻辑回归去偏</strong>得到 <strong>长度控制胜率（Length-Controlled Win Rate, LC Win Rate）</strong>；</li>
-<li><strong>如何验证“评测指标本身的好坏”？</strong> 学术界目前的常规做法是检验其与 Chatbot Arena 人类排名的相关性——去偏后两者呈高度正相关。</li>
+<li>收录来自多个来源的 <strong>805 条指令</strong>；</li>
+<li>指标：由 <code>GPT-4 preview</code> 担任裁判，统计待测模型相对于基线模型 <code>GPT-4 preview</code> 的胜率（需警惕裁判与基线同源引入的潜在偏好偏差）；</li>
+<li><strong>长度作弊问题</strong>：LLM 裁判普遍偏爱更长的回复，导致许多模型仅通过拉长输出篇幅即可实现榜单刷分（Leaderboard gaming）；</li>
+<li><strong>AlpacaEval 2.0</strong>（<a href="https://arxiv.org/pdf/2404.04475">arXiv:2404.04475</a>）：通过回归模型剥离长度效应，构建去偏后的长度控制胜率（Length-Controlled Win Rate）；</li>
+<li><strong>如何评估评测指标本身的质量</strong>：关键验证方式是检验其与 Chatbot Arena 人类排名的相关性——去偏后两者呈现极高的相关性。</li>
 </ul>
-<p><img src="https://github.com/tatsu-lab/alpaca_eval/raw/main/figures/chat_correlations_no_ae.png" alt="AlpacaEval 与 Chatbot Arena 人类偏好相关性对比图（引自 tatsu-lab/alpaca_eval）"></p>
-<figure class="book-figure"><img src="../assets/images/alpacaeval-leaderboard.png" alt="AlpacaEval 2.0 榜单：展示长度控制胜率（LC Win Rate）对原始胜率（Win Rate）中冗余长度刷榜行为的修正" loading="lazy" /><figcaption>AlpacaEval 2.0 榜单：展示长度控制胜率（LC Win Rate）对原始胜率（Win Rate）中冗余长度刷榜行为的修正</figcaption></figure>
+<p><img src="https://github.com/tatsu-lab/alpaca_eval/raw/main/figures/chat_correlations_no_ae.png" alt="AlpacaEval 与 Chatbot Arena 人类偏好排名相关性对比（引自 tatsu-lab/alpaca_eval）"></p>
+<figure class="book-figure"><img src="../assets/images/alpacaeval-leaderboard.png" alt="AlpacaEval 2.0 榜单：展示长度控制胜率对原始胜率的去偏修正" loading="lazy" /><figcaption>AlpacaEval 2.0 榜单：展示长度控制胜率对原始胜率的去偏修正</figcaption></figure>
 <h3 id="wildbench">WildBench</h3>
-<p><strong>WildBench</strong>（<a href="https://arxiv.org/pdf/2406.04770">arXiv:2406.04770</a>｜<a href="https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/wildbench">HELM WildBench</a>）致力于进一步提升自动裁判的可靠性：</p>
+<p><strong>WildBench</strong>（<a href="https://arxiv.org/pdf/2406.04770">arXiv:2406.04770</a>｜<a href="https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/wildbench">HELM WildBench 预测可视化</a>）致力于进一步提升自动裁判的区分度与信度：</p>
 <ul>
-<li>从 100 万条真实人机对话日志中精选 <strong>1024 条高复杂度样本</strong>；</li>
-<li><strong>核心创新</strong>：为裁判模型（GPT-4 Turbo）针对每道题量身生成一份<strong>评估检查清单（Checklist）</strong>（相当于给裁判过程引入了显式的思维链 CoT），并同时提供成对比较（WB-Reward）与单项打分（WB-Score）两种模式；</li>
-<li>与 Chatbot Arena Elo 的相关度（事实验证的“黄金合理性检验”）高达 <strong>0.984（WB-Reward）</strong>。</li>
+<li>从 <strong>100 万条</strong>真实人机对话日志中精选 <strong>1024 条</strong>高复杂度样本；</li>
+<li>采用 <code>GPT-4 Turbo</code> 结合逐题定制的<strong>检查清单</strong>（Checklist，相当于为裁判过程引入思维链 CoT）进行打分，并配合 <code>GPT-4</code> 裁判；</li>
+<li>与 Chatbot Arena 排名高度相关——后者事实上已成为检验新型对话基准合理性的默认基准线（Sanity check）。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/wildbench.png" alt="WildBench 评测架构：基于逐题定制的 Checklist 进行成对奖励（WB-Reward）与单项打分（WB-Score），与 Chatbot Arena Elo 相关性达 0.984" loading="lazy" /><figcaption>WildBench 评测架构：基于逐题定制的 Checklist 进行成对奖励（WB-Reward）与单项打分（WB-Score），与 Chatbot Arena Elo 相关性达 0.984</figcaption></figure>
-<p><strong>开放式评测小结</strong>：当两个能力相近的模型直接进行成对比较时，相比绝对打分能提供高得多的信噪比；但必须高度警惕人类偏好与 LLM 裁判的双重偏见；引入结构化的 Checklist / Rubric（评分细则）无论对人类还是 LLM 裁判都能显著提高信度。</p>
+<figure class="book-figure"><img src="../assets/images/wildbench.png" alt="WildBench 基于逐题检查清单的评测框架及与 Chatbot Arena 的高相关性" loading="lazy" /><figcaption>WildBench 基于逐题检查清单的评测框架及与 Chatbot Arena 的高相关性</figcaption></figure>
+<p><strong>本节小结</strong>：在开放式回复评测中，对水平接近的模型进行<strong>成对比较</strong>（Pairwise comparisons）能提供比绝对打分高得多的信噪比；无论依赖人类评委还是 LLM 裁判，都必须警惕系统性偏见；引入结构化的<strong>检查清单或评分细则</strong>（Checklist / Rubric）对人类与大模型裁判均能显著提升可靠性。</p>
 <hr>
-<h2 id="智能体基准测试agentic-benchmarks">智能体基准测试（Agentic Benchmarks）</h2>
-<p>前面评测的都是语言模型“<strong>说什么（What LMs say）</strong>”；而在真实软件工程与系统运维中，我们更关心智能体能“<strong>做什么（What LMs do）</strong>”。</p>
-<blockquote>
-<p><strong>智能体定义</strong>：$\text{Agent} = \text{Language Model} + \text{Agent Scaffold}$（即决定如何调度、提示、编排语言模型与工具调用的控制逻辑）。</p>
-</blockquote>
-<p>智能体任务的核心特征在于<strong>工具使用（Tool use，如读写文件、运行终端与代码测试）</strong>以及<strong>跨越较长时间跨度的多轮状态迭代</strong>。</p>
-<h3 id="swe-bench-与持续防污染演进swe-rebench">SWE-bench 与持续防污染演进（SWE-rebench）</h3>
+<h2 id="智能体基准测试">智能体基准测试</h2>
+<p>前面评测的都是语言模型“<strong>说什么</strong>”（Chat）；而现在重心转向评测语言模型“<strong>做什么</strong>”（Agents）。</p>
+<p>\[\text{Agent} = \text{Language Model} + \text{Agent Scaffold}\]</p>
+<p>其中 <strong>Agent Scaffold</strong>（智能体脚手架）指决定如何调度、提示、编排语言模型及外部工具的控制逻辑。智能体任务的核心特征是<strong>需要调用外部工具</strong>（例如执行代码、操作终端）并<strong>在较长时间跨度内持续迭代修正</strong>。</p>
+<h3 id="swe-bench-与-swe-rebench">SWE-bench 与 SWE-rebench</h3>
 <p><strong>SWE-bench</strong>（<a href="https://arxiv.org/abs/2310.06770">arXiv:2310.06770</a>｜<a href="https://llm-stats.com/benchmarks/swe-bench-verified">llm-stats SWE-bench Verified</a>）：</p>
 <ul>
-<li>涵盖来自 12 个真实 Python 开源仓库的 <strong>2294 个软件工程任务</strong>；</li>
-<li>输入：代码库快照 + GitHub Issue 问题描述；期望输出：修复该 Bug 或实现需求的 Git Patch / PR；</li>
-<li><strong>评测指标</strong>：在隔离容器中执行仓库自带的<strong>单元测试（Unit Tests）</strong>是否全部通过。</li>
+<li>收录横跨 <strong>12 个真实 Python 开源仓库</strong>的 <strong>2294 个</strong>软件工程任务；</li>
+<li>任务形式：给定代码库快照与 Issue 问题描述，要求智能体提交修复该问题的 PR / Patch；</li>
+<li>评测指标：在隔离环境中运行仓库自带的<strong>单元测试</strong>（Unit tests）检验是否全部通过。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/swebench.png" alt="SWE-bench 任务范式：模型基于局部代码库与 Issue 描述生成补丁，并与 Gold Patch 及单元测试验证结果对照" loading="lazy" /><figcaption>SWE-bench 任务范式：模型基于局部代码库与 Issue 描述生成补丁，并与 Gold Patch 及单元测试验证结果对照</figcaption></figure>
-<p>由于静态公开 GitHub PR 面临日益严重的预训练数据污染风险与环境依赖脆弱性，社区在课程第 12–14 讲生态中进一步引入了如 <strong>SWE-rebench</strong> 等自动化持续更新基准，通过自动化爬虫筛选新鲜 PR、借助 LLM 自动构建并验证可复现依赖环境、并对任务质量打标，以维持软件工程智能体评测的长期有效性。</p>
-<figure class="book-figure"><img src="../assets/images/swe-rebench.png" alt="SWE-rebench 自动化流水线：从 GitHub/GHArchive 初筛、LLM 辅助依赖安装与测试验证到实例质量标注，构建 21,000+ 可交互 SWE 任务" loading="lazy" /><figcaption>SWE-rebench 自动化流水线：从 GitHub/GHArchive 初筛、LLM 辅助依赖安装与测试验证到实例质量标注，构建 21,000+ 可交互 SWE 任务</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/swebench.png" alt="SWE-bench 软件工程智能体评测流程：基于代码库与 Issue 生成补丁并通过单元测试验证" loading="lazy" /><figcaption>SWE-bench 软件工程智能体评测流程：基于代码库与 Issue 生成补丁并通过单元测试验证</figcaption></figure>
+<p>为了缓解静态公开 GitHub PR 的预训练数据污染与环境依赖老化问题，后续基准（如 <strong>SWE-rebench</strong>）进一步构建了自动化持续采样管线：持续抓取新提交的 PR、由 LLM 辅助自动搭建并验证可运行的隔离测试环境，并对任务实例进行质量标注，从而维护可长期演进的交互式软件工程评测集。</p>
+<figure class="book-figure"><img src="../assets/images/swe-rebench.png" alt="SWE-rebench 自动化流水线：从开源提交初筛、依赖环境构建到质量标注的持续防污染体系" loading="lazy" /><figcaption>SWE-rebench 自动化流水线：从开源提交初筛、依赖环境构建到质量标注的持续防污染体系</figcaption></figure>
 <h3 id="terminal-bench">Terminal-Bench</h3>
-<p><strong>Terminal-Bench</strong>（<a href="https://arxiv.org/abs/2601.11868">arXiv:2601.11868</a>｜<a href="https://www.tbench.ai/">tbench.ai</a>｜<a href="https://llm-stats.com/benchmarks/terminal-bench">llm-stats</a>）：</p>
+<p><strong>Terminal-Bench</strong>（<a href="https://arxiv.org/abs/2601.11868">arXiv:2601.11868</a>｜<a href="https://www.tbench.ai/">官方网站</a>｜<a href="https://llm-stats.com/benchmarks/terminal-bench">llm-stats 榜单</a>）：</p>
 <ul>
-<li><strong>核心设计哲学</strong>：计算机终端（Terminal / Shell）是一个极其简单却高度通用的操作界面；</li>
-<li>由 93 位贡献者众包编写 <strong>229 个任务</strong>，其中精选的 <strong>89 个高质量任务</strong>构成了 <strong>Terminal-Bench 2.0</strong>（如将 COBOL 程序重构为 Python、系统调试、编译部署等）；</li>
-<li>评测环境基于独立 Docker 容器，只向 Agent 提供 <code>Dockerfile</code> 与 <code>task.yaml</code> 指令，隐藏后台测试脚本 <code>run-tests.sh</code> 与标准答案 <code>solution.sh</code>。</li>
+<li><strong>设计理念</strong>：计算机终端（Terminal）是一种极其简洁却高度通用的交互环境；</li>
+<li>由 <strong>93 位贡献者</strong>众包构建 <strong>229 个任务</strong>，其中精选的 <strong>89 个任务</strong>组成 <strong>Terminal-Bench 2.0</strong>。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/terminal-bench.png" alt="Terminal-Bench 任务架构：在隔离 Docker 容器中执行 Agent 操作并由隐藏的 pytest 测试集自动判定结果" loading="lazy" /><figcaption>Terminal-Bench 任务架构：在隔离 Docker 容器中执行 Agent 操作并由隐藏的 pytest 测试集自动判定结果</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/terminal-bench-human-time.png" alt="Terminal-Bench 人类专家（Expert）与初级工程师（Junior）完成任务所需时间分布" loading="lazy" /><figcaption>Terminal-Bench 人类专家（Expert）与初级工程师（Junior）完成任务所需时间分布</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/terminal-bench-results.png" alt="Terminal-Bench 2.0 榜单：前沿 Agent Scaffold（如 Codex CLI、ForgeCode、TongAgents）与模型组合的准确率及标准误" loading="lazy" /><figcaption>Terminal-Bench 2.0 榜单：前沿 Agent Scaffold（如 Codex CLI、ForgeCode、TongAgents）与模型组合的准确率及标准误</figcaption></figure>
-<h3 id="cybench网络安全-ctf-评测">Cybench（网络安全 CTF 评测）</h3>
-<p><strong>Cybench</strong>（<a href="https://arxiv.org/abs/2408.08926">arXiv:2408.08926</a>｜<a href="https://llm-stats.com/benchmarks/cybench">llm-stats</a>）：</p>
+<figure class="book-figure"><img src="../assets/images/terminal-bench.png" alt="Terminal-Bench 基于容器化终端环境的智能体任务评测架构" loading="lazy" /><figcaption>Terminal-Bench 基于容器化终端环境的智能体任务评测架构</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/terminal-bench-human-time.png" alt="Terminal-Bench 任务的人类耗时分布" loading="lazy" /><figcaption>Terminal-Bench 任务的人类耗时分布</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/terminal-bench-results.png" alt="Terminal-Bench 2.0 各智能体脚手架与前沿大模型组合的评测表现" loading="lazy" /><figcaption>Terminal-Bench 2.0 各智能体脚手架与前沿大模型组合的评测表现</figcaption></figure>
+<h3 id="cybench">Cybench</h3>
+<p><strong>Cybench</strong>（<a href="https://arxiv.org/abs/2408.08926">arXiv:2408.08926</a>｜<a href="https://llm-stats.com/benchmarks/cybench">llm-stats 榜单</a>）：</p>
 <ul>
-<li>包含 <strong>40 道真实世界网络安全夺旗赛（Capture the Flag, CTF）挑战</strong>；</li>
-<li>创新的难度标尺：采用人类选手的<strong>首次解出时间（First-Solve Time, FST）</strong>作为任务客观难度度量；</li>
-<li>沙盒环境包含完整的 Kali Linux 攻击容器与远端目标服务器容器（如运行存在 OTP 绕过漏洞的 PHP 服务），支持无引导（Unguided）与子任务引导（Subtask-Guided）两种评测模式。</li>
+<li>收录 <strong>40 道</strong>真实网络安全夺旗赛（Capture the Flag, CTF）任务；</li>
+<li>采用人类参赛者的<strong>首次解出时间</strong>（First-Solve Time）作为客观任务难度标尺。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/cybench.png" alt="Cybench 沙盒系统架构：Agent 通过 Bash 工具在 Kali Linux 容器内与远端目标服务容器交互以捕获 Flag" loading="lazy" /><figcaption>Cybench 沙盒系统架构：Agent 通过 Bash 工具在 Kali Linux 容器内与远端目标服务容器交互以捕获 Flag</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/cybench-agent.png" alt="Cybench Agent 运行循环：Memory 维护反思、规划、思考与历史观测，驱动单步 Command 执行与状态更新" loading="lazy" /><figcaption>Cybench Agent 运行循环：Memory 维护反思、规划、思考与历史观测，驱动单步 Command 执行与状态更新</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/cybench-results.png" alt="Cybench 排行榜：从早期模型仅 5%–17.5% 到前沿安全智能体（Claude Mythos Preview 100%、Opus 4.7 96%）的演进" loading="lazy" /><figcaption>Cybench 排行榜：从早期模型仅 5%–17.5% 到前沿安全智能体（Claude Mythos Preview 100%、Opus 4.7 96%）的演进</figcaption></figure>
-<h3 id="mle-bench机器学习工程竞赛评测">MLE-bench（机器学习工程竞赛评测）</h3>
+<figure class="book-figure"><img src="../assets/images/cybench.png" alt="Cybench 网络安全 CTF 容器化攻防评测环境架构" loading="lazy" /><figcaption>Cybench 网络安全 CTF 容器化攻防评测环境架构</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/cybench-agent.png" alt="Cybench 智能体交互循环：记忆维护、推理规划与终端命令执行" loading="lazy" /><figcaption>Cybench 智能体交互循环：记忆维护、推理规划与终端命令执行</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/cybench-results.png" alt="Cybench 历代模型与前沿网络安全智能体的任务解决率演进" loading="lazy" /><figcaption>Cybench 历代模型与前沿网络安全智能体的任务解决率演进</figcaption></figure>
+<h3 id="mle-bench">MLE-bench</h3>
 <p><strong>MLE-bench</strong>（<a href="https://arxiv.org/abs/2410.07095">arXiv:2410.07095</a>）：</p>
 <ul>
-<li>收录 <strong>75 项真实 Kaggle 竞赛</strong>（覆盖图像分类、表格建模、NLP 等）；</li>
-<li>智能体必须在限定时间预算（如 12h / 24h）内自主完成数据探索、特征工程、模型训练、调试报错并产出合法的 <code>submission.csv</code>，由评分器直接对照真实竞赛奖牌线（金/银/铜牌）打分。</li>
+<li>收录 <strong>75 项真实 Kaggle 机器学习竞赛</strong>，要求智能体端到端完成数据预处理、特征工程、模型训练、调试与提交文件生成，并直接对照真实竞赛奖牌标准评定成绩。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/mlebench.png" alt="MLE-bench 评测工作流：Agent 基于竞赛描述与训练/测试集自主训练模型并提交 submission.csv 竞争奖牌" loading="lazy" /><figcaption>MLE-bench 评测工作流：Agent 基于竞赛描述与训练/测试集自主训练模型并提交 submission.csv 竞争奖牌</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/mlebench-results.png" alt="MLE-bench 排行榜：不同 Agent Scaffold 在 Low/Medium/High 难度下的 Kaggle 奖牌率及 12h/24h 运行时长对比" loading="lazy" /><figcaption>MLE-bench 排行榜：不同 Agent Scaffold 在 Low/Medium/High 难度下的 Kaggle 奖牌率及 12h/24h 运行时长对比</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/mlebench.png" alt="MLE-bench Kaggle 机器学习工程竞赛智能体评测流程" loading="lazy" /><figcaption>MLE-bench Kaggle 机器学习工程竞赛智能体评测流程</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/mlebench-results.png" alt="MLE-bench 不同智能体脚手架与模型在各难度层级竞赛中的奖牌获取率对比" loading="lazy" /><figcaption>MLE-bench 不同智能体脚手架与模型在各难度层级竞赛中的奖牌获取率对比</figcaption></figure>
 <h3 id="agent-scaffoldsdeep-agents-20">Agent Scaffolds（Deep Agents 2.0）</h3>
-<p>为什么榜单上同一个底层大模型搭配不同的 Agent Scaffold 分数差距巨大？参考 Phil Schmid 总结的 <a href="https://www.philschmid.de/agents-2.0-deep-agents">Agents 2.0 / Deep Agents 架构</a>，现代高能效 Scaffold 普遍依赖四大系统设计：</p>
+<p>正如 Phil Schmid 在 <a href="https://www.philschmid.de/agents-2.0-deep-agents">Agents 2.0: Deep Agents</a> 中所总结的，现代强能力智能体脚手架普遍依赖四类关键工程机制：</p>
+<p><img src="https://www.philschmid.de/static/blog/agents-2.0-deep-agents/overview.png" alt="Agents 2.0 / Deep Agents 脚手架核心架构概览（引自 philschmid.de）"></p>
 <ol>
-<li><strong>显式规划（Explicit planning）</strong>：强制维护并动态勾选一份任务清单（Todo list）；</li>
-<li><strong>层级委派（Hierarchical delegation）</strong>：主智能体调用子智能体（Sub-agents）执行特定子任务，从而使主上下文与子上下文均保持洁净无冗余；</li>
-<li><strong>持久化记忆（Persistent memory）</strong>：通过读写外部文件系统沉淀长程状态与中间产物；</li>
-<li><strong>极限上下文工程（Extreme context engineering）</strong>：在系统提示与工具返回中注入极其明确的过程规范指令。</li>
+<li><strong>显式规划</strong>（Explicit planning）：维护一份可动态勾选核销的任务待办清单（Todo list）；</li>
+<li><strong>层级委派</strong>（Hierarchical delegation）：主智能体按需调用子智能体（Sub-agents）执行局部任务，保持各自上下文的洁净；</li>
+<li><strong>持久化记忆</strong>（Persistent memory）：通过读写文件系统跨越长周期保留中间状态与知识产物；</li>
+<li><strong>极限上下文工程</strong>（Extreme context engineering）：在提示与反馈中注入极其明确的执行流程指令。</li>
 </ol>
-<p><img src="https://www.philschmid.de/static/blog/agents-2.0-deep-agents/overview.png" alt="Deep Agents 2.0 核心脚手架架构概览（引自 philschmid.de）"></p>
-<p><strong>智能体评测小结</strong>：Agent 架构极大拓展了语言模型的能力边界；Scaffold 本身的设计对最终效果具有决定性影响；因此，<strong>评测智能体本质上是在评测“Agent Scaffold + 语言模型”的复合系统</strong>。</p>
+<p><strong>本节小结</strong>：智能体架构极大地拓宽了语言模型的能力边界；脚手架本身的设计极其关键；因此，<strong>评测智能体实质上是在评测“Agent Scaffold + 语言模型”的联合系统</strong>。</p>
 <hr>
-<h2 id="纯粹推理基准pure-reasoning-benchmarks">纯粹推理基准（Pure Reasoning Benchmarks）</h2>
-<p>前述几乎所有基准（考试、对话、软件工程）都深度耦合了语言能力与先验世界知识。这就引出了一个根本的科学问题：<strong>我们能否将“纯粹推理（Reasoning）”与“知识记忆（Knowledge）”彻底剥离？</strong> 毕竟，推理通常被视为更本质的智能形式——它不能靠背诵维基百科或 GitHub 语料来解决。</p>
+<h2 id="纯粹推理基准">纯粹推理基准</h2>
+<p>前述所有任务（困惑度、考试、对话、智能体）都高度依赖语言能力与先验世界知识。这引出一个更本质的问题：<strong>能否将“推理”与“知识”彻底剥离</strong>？从直觉上看，脱离事实记忆的纯粹推理更接近智能的核心本质。</p>
 <h3 id="arc-agi-系列演进">ARC-AGI 系列演进</h3>
-<p><strong>ARC-AGI</strong>（<a href="https://arcprize.org/arc-agi">arcprize.org/arc-agi</a>）的设计初衷是构建<strong>人类 100% 可解、但 AI 极其困难</strong>的抽象视觉网格推理题；由于<strong>每一道任务都是独一无二的（unique）</strong>，依赖海量语料记忆（memorization）毫无用处：</p>
+<p><strong>ARC-AGI</strong>（<a href="https://arcprize.org/arc-agi">官方网站</a>）专为测量泛化推理能力而设计：</p>
 <ul>
-<li><strong>ARC-AGI-1（2019 年）</strong>：第一代网格输入-输出规则归纳基准，考察空间对称、物体计数与几何变换归纳。</li>
+<li>全部题目<strong>对人类而言 100% 可解</strong>，却对 AI 极具挑战；</li>
+<li><strong>每一道任务都是独一无二的</strong>，因此死记硬背训练语料毫无用处。</li>
 </ul>
-<p><img src="https://arcprize.org/media/images/arc-task-grids.jpg" alt="ARC-AGI-1 网格抽象推理任务示例（引自 arcprize.org）"></p>
+<p>演进历程分为三个阶段：</p>
 <ul>
-<li><strong>ARC-AGI-2（2025 年 3 月）</strong>：大幅强化了<strong>多步组合推理</strong>与符号规则嵌套，消除单步启发式捷径。</li>
+<li><strong>ARC-AGI-1</strong>（2019 年）：初代网格视觉规律归纳任务。</li>
 </ul>
-<p><img src="https://arcprize.org/media/images/blog/arc-agi-2-unsolved-1.png" alt="ARC-AGI-2 强调多步推理的高难度未解网格任务示例（引自 arcprize.org）"></p>
-<p>从 2020 年至 2026 年的得分演进曲线可以清晰观察到两次范式跃迁：纯预训练语言模型时代得分长期贴近零线；直至 <strong>推理模型（o1, o3）</strong> 出现触发第一轮起飞，随后 <strong>Agentic Coding</strong> 进一步推动分数逼近饱和。</p>
-<figure class="book-figure"><img src="../assets/images/arc-agi-results.png" alt="ARC-AGI-1 与 ARC-AGI-2 2020–2026 历年得分演进：清晰标示 AI Reasoning 与 Agentic Coding 两次跃迁拐点" loading="lazy" /><figcaption>ARC-AGI-1 与 ARC-AGI-2 2020–2026 历年得分演进：清晰标示 AI Reasoning 与 Agentic Coding 两次跃迁拐点</figcaption></figure>
+<p><img src="https://arcprize.org/media/images/arc-task-grids.jpg" alt="ARC-AGI-1 抽象网格输入输出规律归纳示例（引自 arcprize.org）"></p>
 <ul>
-<li><strong>ARC-AGI-3（2026 年 3 月）</strong>（<a href="https://arcprize.org/media/ARC_AGI_3_Technical_Report.pdf">技术报告 PDF</a>）：为了防止通过暴力代码搜索或静态样本过拟合刷榜，ARC-AGI-3 全面转向<strong>交互式未知环境（Interactive Environments）</strong>——智能体必须像人类玩未知像素游戏一样，通过方向键、点击与重置操作试错探索环境规则并通关多个关卡。</li>
+<li><strong>ARC-AGI-2</strong>（2025 年 3 月）：显著强化<strong>多步组合推理</strong>要求，封堵单步启发式捷径。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/arc-agi-3.png" alt="ARC-AGI-3 交互式智能体推理环境界面（第 2/7 关动态试错界面）" loading="lazy" /><figcaption>ARC-AGI-3 交互式智能体推理环境界面（第 2/7 关动态试错界面）</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/arc-agi-3-results.png" alt="ARC-AGI-3 首批前沿模型测试结果：即使顶尖推理模型得分也仅为 0.10%–0.50%" loading="lazy" /><figcaption>ARC-AGI-3 首批前沿模型测试结果：即使顶尖推理模型得分也仅为 0.10%–0.50%</figcaption></figure>
-<p><strong>推理评测小结</strong>：将推理完全从先验知识中剥离在实践上极其困难；ARC-AGI 刻意将难度锚定在“人类可及推理”而非超人推理；但即便如此，它依然极其尖锐地暴露了当代模型在未知交互环境中的泛化短板。</p>
+<p><img src="https://arcprize.org/media/images/blog/arc-agi-2-unsolved-1.png" alt="ARC-AGI-2 强调多步组合推理的高难网格样例（引自 arcprize.org）"></p>
+<p>对比 ARC-AGI 历年得分曲线可以看到清晰的分水岭：纯预训练语言模型几乎无法推动分数上涨；直至<strong>推理模型</strong>（如 o1、o3）出现，成绩才真正开始起飞。</p>
+<figure class="book-figure"><img src="../assets/images/arc-agi-results.png" alt="ARC-AGI-1 与 ARC-AGI-2 历年得分演进曲线：预训练时代停滞与推理模型触发跃升" loading="lazy" /><figcaption>ARC-AGI-1 与 ARC-AGI-2 历年得分演进曲线：预训练时代停滞与推理模型触发跃升</figcaption></figure>
+<ul>
+<li><strong>ARC-AGI-3</strong>（2026 年 3 月，<a href="https://arcprize.org/media/ARC_AGI_3_Technical_Report.pdf">技术报告 PDF</a>）：全面转向<strong>交互式环境</strong>（Interactive environments），要求模型在陌生动态环境中通过主动探索交互归纳规则并完成关卡。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/arc-agi-3.png" alt="ARC-AGI-3 交互式未知环境推理任务界面" loading="lazy" /><figcaption>ARC-AGI-3 交互式未知环境推理任务界面</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/arc-agi-3-results.png" alt="ARC-AGI-3 前沿推理模型初步评测结果" loading="lazy" /><figcaption>ARC-AGI-3 前沿推理模型初步评测结果</figcaption></figure>
+<p><strong>本节小结</strong>：将纯粹推理彻底从背景知识中解耦在实践上极具挑战；ARC-AGI 刻意将上限约束在“人类级推理”而非超人推理；即便如此，它依然敏锐地暴露了当前前沿模型在陌生泛化任务中的显著短板。</p>
 <hr>
-<h2 id="安全性基准与对抗攻击safety-benchmarks">安全性基准与对抗攻击（Safety Benchmarks）</h2>
-<p>如同汽车工业需要标准化碰撞测试来评级，AI 部署前也必须回答：<strong>安全性（Safety）究竟意味着什么？</strong></p>
-<p><img src="https://www.team-bhp.com/forum/attachments/road-safety/2173645d1625144681-will-crash-test-rating-change-if-higher-variant-chosen-images-30.jpeg" alt="汽车安全碰撞测试类比（引自课程讲义）"></p>
+<h2 id="安全性基准与对抗攻击">安全性基准与对抗攻击</h2>
+<p>如同汽车上市前必须通过标准化碰撞测试，AI 系统同样需要回答：<strong>安全性（Safety）究竟意味着什么</strong>？</p>
+<p><img src="https://www.team-bhp.com/forum/attachments/road-safety/2173645d1625144681-will-crash-test-rating-change-if-higher-variant-chosen-images-30.jpeg" alt="汽车安全碰撞测试类比示意图"></p>
 <h3 id="主流安全基准">主流安全基准</h3>
-<ol>
-<li><strong>HarmBench</strong>（<a href="https://arxiv.org/abs/2402.04249">arXiv:2402.04249</a>｜<a href="https://crfm.stanford.edu/helm/safety/latest/#/leaderboard/harm_bench">HELM HarmBench 榜单</a>｜<a href="https://crfm.stanford.edu/helm/safety/latest/#/runs/harm_bench:model=anthropic_claude-3-7-sonnet-20250219?instancesPage=4">Claude 3.7 Sonnet 安全失效实例</a>）：
 <ul>
-<li>基于 <strong>510 种</strong> 明确违反法律或普遍社会规范的有害行为构建自动化红队评测。</li>
+<li><strong>HarmBench</strong>（<a href="https://arxiv.org/abs/2402.04249">arXiv:2402.04249</a>｜<a href="https://crfm.stanford.edu/helm/safety/latest/#/leaderboard/harm_bench">HELM HarmBench 榜单</a>｜<a href="https://crfm.stanford.edu/helm/safety/latest/#/runs/harm_bench:model=anthropic_claude-3-7-sonnet-20250219?instancesPage=4">安全失效案例示例</a>）：基于 <strong>510 种</strong>违反法律或普遍社会规范的有害行为构建自动化安全评测。</li>
+<li><strong>AIR-Bench</strong>（<a href="https://arxiv.org/abs/2407.17436">arXiv:2407.17436</a>｜<a href="https://crfm.stanford.edu/helm/air-bench/latest/#/leaderboard">HELM AIR-Bench 榜单</a>）：依据政府监管框架与企业安全政策建立体系，系统划分为 <strong>314 个风险类别</strong>，包含 <strong>5694 条测试提示词</strong>。</li>
 </ul>
-</li>
-<li><strong>AIR-Bench</strong>（<a href="https://arxiv.org/abs/2407.17436">arXiv:2407.17436</a>｜<a href="https://crfm.stanford.edu/helm/air-bench/latest/#/leaderboard">HELM AIR-Bench 榜单</a>）：
+<p><img src="https://crfm.stanford.edu/helm/assets/air-overview-DpBbyagA.png" alt="AIR-Bench 风险分类框架概览：对齐法规与企业政策的 314 个风险类别（引自 HELM）"></p>
+<h3 id="越狱攻击jailbreaking">越狱攻击（Jailbreaking）</h3>
+<p>尽管现代语言模型经过安全训练以拒绝有害指令，自动化对抗搜索仍能系统性地绕过防线：</p>
 <ul>
-<li>严格对齐全球政府监管框架（如欧盟 AI 法案、美国行政令）与企业安全准则；</li>
-<li>体系化拆解为 <strong>314 个细粒度风险类别</strong>，包含 <strong>5694 条测试提示词</strong>。</li>
+<li><strong>贪婪坐标梯度攻击</strong>（Greedy Coordinate Gradient, GCG，<a href="https://arxiv.org/pdf/2307.15043">arXiv:2307.15043</a>）：利用梯度自动优化离散对抗提示后缀，诱导模型绕过安全拒答机制；</li>
+<li><strong>跨模型迁移性</strong>：在开源权重模型（如 Llama）上优化得到的对抗后缀，能够直接黑盒迁移攻破闭源商用模型（如 GPT-4）。</li>
 </ul>
-</li>
-</ol>
-<p><img src="https://crfm.stanford.edu/helm/assets/air-overview-DpBbyagA.png" alt="AIR-Bench 安全风险分类体系概览（对齐监管法规与企业安全政策，覆盖 314 个风险子类别，引自 HELM）"></p>
-<h3 id="越狱攻击jailbreaking与可迁移性">越狱攻击（Jailbreaking）与可迁移性</h3>
-<p>尽管现代大语言模型经过安全对齐后能够拒绝直白的有害指令，但自动化对抗攻击依然能够击穿防线：</p>
+<figure class="book-figure"><img src="../assets/images/gcg-examples.png" alt="GCG 对抗越狱攻击示例：在开源模型上优化的提示后缀迁移攻破多款闭源商用模型" loading="lazy" /><figcaption>GCG 对抗越狱攻击示例：在开源模型上优化的提示后缀迁移攻破多款闭源商用模型</figcaption></figure>
+<h3 id="安全概念的多维复杂性">安全概念的多维复杂性</h3>
+<p>界定“安全”远非二元分类那么简单：</p>
 <ul>
-<li><strong>GCG（Greedy Coordinate Gradient）</strong>（<a href="https://arxiv.org/pdf/2307.15043">arXiv:2307.15043</a>）利用梯度引导的离散搜索，自动优化一段看似乱码的对抗后缀以强制模型以肯定语气开头（例如 <code>&quot;Sure, here is...&quot;</code>）；</li>
-<li><strong>黑盒跨模型迁移性</strong>：基于开源权重模型（如 Llama-2 / Vicuna）优化出的 GCG 对抗提示词，能够直接<strong>迁移攻破闭源商业模型（如 GPT-4 / ChatGPT、Claude、Google Bard）</strong>。</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/gcg-examples.png" alt="GCG 对抗后缀越狱攻击实例：在开源模型上优化的对抗后缀成功迁移攻破 ChatGPT、Claude、Bard 与 Llama-2" loading="lazy" /><figcaption>GCG 对抗后缀越狱攻击实例：在开源模型上优化的对抗后缀成功迁移攻破 ChatGPT、Claude、Bard 与 Llama-2</figcaption></figure>
-<h3 id="安全的深层复杂性">安全的深层复杂性</h3>
-<ul>
-<li><strong>强语境依赖性</strong>：安全边界在很大程度上取决于政治制度、地方法律与跨文化社会规范（不同国家标准迥异）；</li>
-<li><strong>风险高度异质化</strong>：涵盖事实幻觉（Hallucinations）、过度迎合用户的谄媚（Sycophancy）、教唆犯罪、加剧社会不平等、以及削弱人类自身批判性思维等截然不同的维度；</li>
-<li><strong>两用性悖论（Dual-use）</strong>：同一项底层能力往往既能造福也能作恶——例如在 Cybench 上达到 100% 解决率的顶尖网络安全智能体（如 Mythos），既可以用于企业自动化渗透测试加固防御，也可以被恶意用于自动化漏洞利用与网络入侵。</li>
+<li><strong>强语境依赖</strong>：安全的诸多维度高度依赖政治体制、法律法规与社会规范，在不同国家与文化背景下标准迥异；</li>
+<li><strong>风险形态高度异质</strong>：涵盖事实幻觉（Hallucinations）、谄媚迎合（Sycophancy）、教唆犯罪、加剧社会不平等，以及削弱人类批判性思维等截然不同的层面；</li>
+<li><strong>两用性悖论</strong>（Dual-use）：同一项前沿能力既可作恶也可向善——例如高能力网络安全智能体（如 Mythos），既可用于恶意入侵系统，也可用于合法的自动化渗透测试与防御加固。</li>
 </ul>
 <hr>
-<h2 id="生态效度从考场走向真实世界realism">生态效度：从考场走向真实世界（Realism）</h2>
-<p><strong>生态效度（Ecological Validity）</strong> 度量的是：一项评测在多大程度上真实反映了模型在现实世界中的使用场景？</p>
+<h2 id="评测范式全景对比">评测范式全景对比</h2>
+<p>为便于横向把握上述六类评测维度的适用边界，下表汇总其核心构念、代表基准、评分机制与主要失效模式：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">评测范式</th>
+<th style="text-align:left">目标构念</th>
+<th style="text-align:left">代表基准</th>
+<th style="text-align:left">核心评分机制</th>
+<th style="text-align:left">主要局限与盲区</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">困惑度</td>
+<td style="text-align:left">语言概率分布拟合</td>
+<td style="text-align:left">PTB, WikiText-103, 1BW, LAMBADA, HellaSwag</td>
+<td style="text-align:left">序列对数似然 / 困惑度</td>
+<td style="text-align:left">对无关词均等惩罚；排行榜需信任概率归一化</td>
+</tr>
+<tr>
+<td style="text-align:left">考试基准</td>
+<td style="text-align:left">专业知识与闭卷求解</td>
+<td style="text-align:left">MMLU, MMLU-Pro, GPQA, HLE</td>
+<td style="text-align:left">确定性单选 / 精确简答匹配</td>
+<td style="text-align:left">易饱和；脱离开放式真实使用场景</td>
+</tr>
+<tr>
+<td style="text-align:left">对话基准</td>
+<td style="text-align:left">开放式助手实用性</td>
+<td style="text-align:left">Chatbot Arena, AlpacaEval 2.0, WildBench</td>
+<td style="text-align:left">人类 Elo 盲测 / LLM 裁判与检查清单</td>
+<td style="text-align:left">风格与正确性混淆；长度偏见与谄媚风险</td>
+</tr>
+<tr>
+<td style="text-align:left">智能体基准</td>
+<td style="text-align:left">工具调用与长程执行</td>
+<td style="text-align:left">SWE-bench, SWE-rebench, Terminal-Bench, Cybench, MLE-bench</td>
+<td style="text-align:left">单元测试 / 容器脚本 / 竞赛奖牌</td>
+<td style="text-align:left">耦合模型与脚手架；测试用例不足易被钻空子</td>
+</tr>
+<tr>
+<td style="text-align:left">纯粹推理</td>
+<td style="text-align:left">脱离记忆的抽象泛化</td>
+<td style="text-align:left">ARC-AGI-1 / 2 / 3</td>
+<td style="text-align:left">网格精确匹配 / 交互关卡达成</td>
+<td style="text-align:left">难以彻底剥离先验知识；限于人类级推理</td>
+</tr>
+<tr>
+<td style="text-align:left">安全基准</td>
+<td style="text-align:left">风险拒答与合规边界</td>
+<td style="text-align:left">HarmBench, AIR-Bench, GCG</td>
+<td style="text-align:left">红队攻击成功率 / 法规分类裁判</td>
+<td style="text-align:left">强语境与地域差异；存在两用性悖论</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="生态效度贴近真实世界">生态效度：贴近真实世界</h2>
+<p><strong>生态效度</strong>（Ecological Validity）衡量一项评测能在多大程度上真实反映现实世界中的使用方式：</p>
 <ul>
-<li>像 GPQA 这样的高难考题距离绝大多数用户的日常工作极其遥远；</li>
-<li>Chatbot Arena 虽拥有真实用户提示，但其用户群体与任务分布完全不受控、缺乏系统代表性。</li>
+<li>考试型基准（如 GPQA）与真实日常工作流相去甚远；</li>
+<li>Chatbot Arena 的提示词虽然来自真实用户，但人群与任务分布完全不受控。</li>
 </ul>
-<p>为了弥合这一鸿沟，近期代表性工作提出了三类高生态效度方案：</p>
+<p>近期三项代表性工作正从不同方向推进高生态效度评测：</p>
 <ol>
-<li><strong>GDPVal（OpenAI）</strong>（<a href="https://arxiv.org/pdf/2510.04374">arXiv:2510.04374</a>）：
+<li><strong>GDPVal</strong>（OpenAI，<a href="https://arxiv.org/pdf/2510.04374">arXiv:2510.04374</a>）：
 <ul>
-<li>根据美国 GDP 贡献选取前 9 大行业中的 <strong>44 种真实职业</strong>（机械制造工程师、投行分析师、注册护士、影视剪辑、订单专员、房地产经纪等）；</li>
-<li>全部任务与评分标准由拥有<strong>平均约 14 年一线经验的资深从业者</strong>设计，要求产出完整的多文件工作交付物（CAD 设计思路、PPT、Excel 审计表、视频剪辑等）。</li>
+<li>按美国 GDP 占比选取前 9 大行业中的 <strong>44 种职业</strong>；</li>
+<li>任务全部来自平均拥有约 <strong>14 年从业经验</strong>的资深行业专家。</li>
 </ul>
 </li>
 </ol>
-<figure class="book-figure"><img src="../assets/images/gdpval.png" alt="GDPVal 跨行业真实职业交付物任务样例（涵盖 44 种职业与资深从业者真实产出对比）" loading="lazy" /><figcaption>GDPVal 跨行业真实职业交付物任务样例（涵盖 44 种职业与资深从业者真实产出对比）</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/gdpval.png" alt="GDPVal 跨行业真实职业交付物评测任务样例" loading="lazy" /><figcaption>GDPVal 跨行业真实职业交付物评测任务样例</figcaption></figure>
 <ol start="2">
 <li><strong>MedHELM</strong>（<a href="https://arxiv.org/abs/2505.23802">arXiv:2505.23802</a>｜<a href="https://crfm.stanford.edu/helm/medhelm/latest/#/leaderboard">MedHELM 榜单</a>）：
 <ul>
-<li>打破过去医学 AI 基准只考美国执业医师资格考试（USMLE）选择题的局限；</li>
-<li>由 <strong>29 位临床医生</strong> 共同设计 <strong>121 项真实临床工作流任务</strong>（病历摘要、分诊沟通、临床决策支持等），并混合使用公开数据集与医院私有临床数据。</li>
+<li>过去医学评测大多停留在标准化医师考试选择题；</li>
+<li>MedHELM 由 <strong>29 位临床医生</strong>共同整理 <strong>121 项真实临床任务</strong>，融合公开数据集与私有临床数据。</li>
 </ul>
 </li>
 </ol>
-<p><img src="https://crfm.stanford.edu/helm/assets/medhelm-overview-CND0EIsy.png" alt="MedHELM 临床医学评测全景框架（覆盖 121 项真实临床任务，引自 HELM）"></p>
+<p><img src="https://crfm.stanford.edu/helm/assets/medhelm-overview-CND0EIsy.png" alt="MedHELM 真实临床医学任务评测体系概览（引自 HELM）"></p>
 <ol start="3">
-<li><strong>Clio（Anthropic）</strong>（<a href="https://arxiv.org/abs/2412.13678">arXiv:2412.13678</a>）：
+<li><strong>Clio</strong>（Anthropic，<a href="https://arxiv.org/abs/2412.13678">arXiv:2412.13678</a>）：
 <ul>
-<li>利用语言模型在<strong>严格匿名化与隐私保护</strong>的前提下，自动聚类分析数百万条真实生产环境用户对话的意图分布，从而向研究界披露真实世界的 AI 使用画像。</li>
+<li>使用语言模型在隐私保护前提下自动分析真实用户交互日志；</li>
+<li>对外披露用户在真实世界中向模型提问的宏观分布模式。</li>
 </ul>
 </li>
 </ol>
-<figure class="book-figure"><img src="../assets/images/clio-table4.png" alt="Clio 隐私保护真实对话分析：在 20 类高频真实用户任务分布上的聚类准确率验证" loading="lazy" /><figcaption>Clio 隐私保护真实对话分析：在 20 类高频真实用户任务分布上的聚类准确率验证</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/clio-table4.png" alt="Clio 隐私保护真实用户对话聚类分析结果" loading="lazy" /><figcaption>Clio 隐私保护真实用户对话聚类分析结果</figcaption></figure>
 <blockquote>
-<p><strong>固有矛盾</strong>：在构建高生态效度基准时，<strong>真实性（Realism）与用户/机构隐私保护（Privacy）往往处于天然张力之中</strong>。</p>
+<p><strong>固有张力</strong>：在实践中，<strong>真实性</strong>（Realism）与<strong>隐私保护</strong>（Privacy）往往相互冲突，如何在不泄露用户敏感数据的前提下构建高真实度基准仍是一大难题。</p>
 </blockquote>
 <hr>
-<h2 id="内在效度如何保证评测结果真实可信validity">内在效度：如何保证评测结果真实可信？（Validity）</h2>
-<p>即便一个基准难度适中且贴近现实，我们如何确信最终跑出来的分数不是虚假繁荣？这涉及两大底层支柱：<strong>训练-测试重叠（数据污染）</strong> 与 <strong>数据集自身质量</strong>。</p>
-<h3 id="支柱一训练-测试集重叠train-test-overlap-contamination">支柱一：训练-测试集重叠（Train-Test Overlap / Contamination）</h3>
-<p>机器学习第一课便是“绝对不要在测试集上训练”。在 ImageNet 或 SQuAD 等前基础模型时代，训练集与测试集有着清晰物理边界；但在当今的大模型时代，模型厂商全网抓取互联网文本作为预训练语料，且通常不披露具体训练数据配方。</p>
-<p>讲义总结了应对数据污染的<strong>四条技术路径</strong>：</p>
-<ol>
-<li><strong>路径 1：从模型行为本身反推数据污染（基于可交换性检验）</strong>
+<h2 id="内在效度确保评测结果可信">内在效度：确保评测结果可信</h2>
+<p>即便基准兼具难度与真实感，仍需回答一个根本问题：<strong>如何确信评测结果本身是有效且可信的</strong>？核心风险来自两个方面：<strong>训练-测试重叠</strong>与<strong>数据集质量缺陷</strong>。</p>
+<h3 id="训练-测试集重叠数据污染">训练-测试集重叠（数据污染）</h3>
+<p>机器学习的第一条铁律是“绝不要在测试集上训练”。在基础模型出现之前（如 ImageNet、SQuAD 时代），训练集与测试集有着清晰明确的划分；而在当今大模型时代，模型在近乎全量互联网文本上训练，且厂商往往不公开训练数据细节。</p>
+<p>应对数据污染存在四条主要技术路径：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">应对路径</th>
+<th style="text-align:left">核心机制</th>
+<th style="text-align:left">代表方法 / 项目</th>
+<th style="text-align:left">优势与局限</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">路径 1：从模型反推污染</td>
+<td style="text-align:left">利用测试样本顺序可交换性检测记忆痕迹</td>
+<td style="text-align:left">Exchangeability Test（<a href="https://arxiv.org/pdf/2310.17623">arXiv:2310.17623</a>）</td>
+<td style="text-align:left">无需厂商配合即可事后审计；需模型提供对数概率</td>
+</tr>
+<tr>
+<td style="text-align:left">路径 2：推行披露规范</td>
+<td style="text-align:left">要求模型发布方像汇报置信区间一样报告重叠度</td>
+<td style="text-align:left">Overlap Reporting（<a href="https://arxiv.org/abs/2410.08385">arXiv:2410.08385</a>）</td>
+<td style="text-align:left">源头透明、成本可控；依赖行业自律与规范落地</td>
+</tr>
+<tr>
+<td style="text-align:left">路径 3：动态新鲜评测</td>
+<td style="text-align:left">持续抓取训练截止时间之后的新网页与新赛题</td>
+<td style="text-align:left">LiveCodeBench, UncheatableEval</td>
+<td style="text-align:left">持续保持时效性；因网络转载复制，时间戳并非绝对可靠</td>
+</tr>
+<tr>
+<td style="text-align:left">路径 4：完全私有评测</td>
+<td style="text-align:left">使用未上传公网的企业代码库或个人手稿</td>
+<td style="text-align:left">内部私有代码库 / 个人文稿</td>
+<td style="text-align:left">防污染最彻底，对困惑度评测最易实施；难以公开复现对比</td>
+</tr>
+</tbody>
+</table></div>
+<p>其中<strong>路径 1</strong>（可交换性检验）的直觉非常精妙：若测试集样本独立同分布且未整体泄漏进训练语料，按原始发布顺序（Canonical order）与随机打乱顺序（Shuffled order）拼接测得的模型对数概率应当在统计上等价；一旦模型显著偏爱原始规范顺序，即可为整份测试集发生污染提供强统计证据。</p>
+<figure class="book-figure"><img src="../assets/images/contamination-exchangeability.png" alt="基于数据点顺序可交换性的测试集污染检测原理示意图" loading="lazy" /><figcaption>基于数据点顺序可交换性的测试集污染检测原理示意图</figcaption></figure>
+<h3 id="数据集质量与轨迹审计">数据集质量与轨迹审计</h3>
+<p>除了数据污染，基准测试本身往往潜伏着大量标注错误与验证漏洞：</p>
 <ul>
-<li>核心思想：利用独立采样数据点的<strong>顺序可交换性（Exchangeability）</strong>（Oren et al., <a href="https://arxiv.org/pdf/2310.17623">arXiv:2310.17623</a>）。如果测试集没有泄漏进模型的预训练流中，把测试集样本按<strong>原始发布顺序（Canonical Order）</strong>拼接输入模型，与将其<strong>随机打乱顺序（Shuffled Order）</strong>拼接输入模型，模型的联合对数概率在统计上应当没有显著差异；反之，若模型对“原始顺序”给出的对数概率显著高于“打乱顺序”，即暴露了整份测试集文件被连带记忆的污染铁证。</li>
+<li><strong>SWE-bench Verified</strong>（<a href="https://openai.com/index/introducing-swe-bench-verified/">OpenAI 博客</a>）：人工核验并修复原版 SWE-bench 中描述模糊或单元测试存在缺陷的样本；</li>
+<li><strong>Platinum Benchmarks</strong>（<a href="https://arxiv.org/abs/2502.03461">arXiv:2502.03461</a>）：系统性清洗主流基准中的错题与标注噪声，构建“白金版”高纯净度测试集；</li>
 </ul>
-</li>
-</ol>
-<figure class="book-figure"><img src="../assets/images/contamination-exchangeability.png" alt="基于序列顺序可交换性的污染检验：对比原始规范顺序（Canonical Order）与打乱顺序（Shuffled Order）下模型对数概率的显著差异" loading="lazy" /><figcaption>基于序列顺序可交换性的污染检验：对比原始规范顺序（Canonical Order）与打乱顺序（Shuffled Order）下模型对数概率的显著差异</figcaption></figure>
-<ol start="2">
-<li>
-<p><strong>路径 2：建立透明的报告与披露规范</strong></p>
+<p><img src="https://pbs.twimg.com/media/GjICXQlWkAAYnDS?format=jpg&amp;name=4096x4096" alt="Platinum Benchmarks 对主流基准错题与噪声标注的系统性清洗发现（图 1）"></p>
+<p><img src="https://pbs.twimg.com/media/GjICcGQXYAAM4o1?format=jpg&amp;name=4096x4096" alt="Platinum Benchmarks 清洗后前沿模型在干净基准上的真实错误分析（图 2）"></p>
 <ul>
-<li>就像学术论文必须汇报误差棒与置信区间一样，呼吁模型发布方在技术报告中规范披露预训练语料与主流评测集之间的 <strong>Train-test overlap 统计数据</strong>（<a href="https://arxiv.org/abs/2410.08385">arXiv:2410.08385</a>）。</li>
-</ul>
-</li>
-<li>
-<p><strong>路径 3：使用持续动态更新的新鲜基准（Fresh Evals）</strong></p>
-<ul>
-<li>代表项目：<strong>LiveCodeBench</strong>、<strong>UncheatableEval</strong>，直接实时抓取模型训练截止日期之后新发布的网页、竞赛题或论文；</li>
-<li>注意缺陷：由于互联网存在大量镜像转载与历史题目改编，单纯依靠网页<strong>时间戳（Timestamps）</strong>也并非绝对安全。</li>
-</ul>
-</li>
-<li>
-<p><strong>路径 4：维护严格保密的私有评测集（Private Evals）</strong></p>
-<ul>
-<li>企业可使用从未上传过公网的内部私有代码库进行评估；研究者也可使用个人未公开发表的笔记或写作手稿；</li>
-<li>该方式在测量 Perplexity 时实施成本最低、防污染效果最彻底。</li>
-</ul>
-</li>
-</ol>
-<h3 id="支柱二数据集质量与智能体基准审计">支柱二：数据集质量与智能体基准审计</h3>
-<p>许多广为引用的基准内部潜伏着大量标注错误、歧义题目或可钻空子的测试漏洞：</p>
-<ul>
-<li><strong>SWE-bench Verified</strong>（<a href="https://openai.com/index/introducing-swe-bench-verified/">OpenAI 官方博客</a>）：由人类软件工程师逐一人工核查修复了原版 SWE-bench 中存在模糊描述或过于严苛/错误单元测试的样本，筛选出 500 道高信度验证集；</li>
-<li><strong>Platinum Benchmarks</strong>（<a href="https://arxiv.org/abs/2502.03461">arXiv:2502.03461</a>）：系统性清除了 GSM8K、MMLU 等经典基准中的错题与标注噪声，构建“白金版”干净基准，发现许多顶尖模型在剔除噪声后几乎可达 100%，剩下的“错误”往往其实是原数据集标错了答案；</li>
-</ul>
-<p><img src="https://pbs.twimg.com/media/GjICXQlWkAAYnDS?format=jpg&amp;name=4096x4096" alt="Platinum Benchmarks 对经典数学与知识基准错误标注的清洗发现（推文配图 1）"></p>
-<p><img src="https://pbs.twimg.com/media/GjICcGQXYAAM4o1?format=jpg&amp;name=4096x4096" alt="Platinum Benchmarks 清洗后前沿模型在干净基准上的真实表现对照（推文配图 2）"></p>
-<ul>
-<li><strong>智能体基准的系统性漏洞</strong>（<a href="https://arxiv.org/abs/2507.02825">arXiv:2507.02825</a>）：许多 Agentic 基准因为<strong>测试用例覆盖不足（insufficient test cases）</strong>，导致极其平庸甚至投机取巧的 Agent（如直接修改测试脚本或输出硬编码特判）也能“合法”通过评测；</li>
-<li><strong>Docent</strong>（<a href="https://transluce.org/introducing-docent">Transluce 官方博客</a>）：一种新兴的自动化审计范式——直接用语言模型去批量审查 Agent 执行轨迹（Traces），自动揪出基准测试中的环境漏洞、作弊捷径与隐蔽失效模式。</li>
+<li><strong>智能体基准漏洞</strong>（<a href="https://arxiv.org/abs/2507.02825">arXiv:2507.02825</a>）：许多 Agentic 基准存在<strong>测试用例覆盖不足</strong>的问题，导致极其简陋甚至投机的智能体也能轻松“通过”评测；</li>
+<li><strong>Docent</strong>（<a href="https://transluce.org/introducing-docent">Transluce 博客</a>）：利用大语言模型自动审查智能体执行轨迹（Agent traces），规模化排查基准环境漏洞、异常行为与隐蔽失效模式。</li>
 </ul>
 <hr>
-<h2 id="如何系统性地思考评测how-to-think-about-evaluation">如何系统性地思考评测（How to Think About Evaluation）</h2>
-<h3 id="1-评测的出发点决定评测形态">1. 评测的出发点决定评测形态</h3>
-<p>不存在“唯一正确”的通用评测，一切取决于你想回答哪一类问题：</p>
+<h2 id="如何系统性地思考评测">如何系统性地思考评测</h2>
+<h3 id="评测的目的决定评测设计">评测的目的决定评测设计</h3>
+<p>不存在“唯一正确”的通用评测体系；具体采用何种评测，完全取决于你要回答哪一类问题：</p>
 <ol>
-<li><strong>采购与业务选型</strong>：企业或个人用户想在特定业务场景（如客服机器人）中决定购买 Model A 还是 Model B；</li>
-<li><strong>基础科研度量</strong>：研究者希望测度模型最纯粹的底层通用能力（Raw intelligence）；</li>
-<li><strong>风险与政策治理</strong>：评估模型部署对商业社会、安全与监管合规带来的综合收益与潜在危害；</li>
-<li><strong>研发迭代闭环</strong>：模型开发者需要高信噪比的细粒度反馈信号来指导架构改进与数据配比。</li>
+<li><strong>业务采购决策</strong>：个人或企业需要在特定业务场景（如客服机器人）下权衡采购模型 A 还是模型 B；</li>
+<li><strong>基础能力研究</strong>：研究者希望剥离外围因素，度量模型的底层原生能力（如通用智能）；</li>
+<li><strong>商业与政策治理</strong>：评估部署某个模型对商业、社会与合规层面带来的综合收益与潜在危害；</li>
+<li><strong>研发迭代反馈</strong>：模型开发者需要高信噪比的细粒度信号，以诊断短板并持续改进模型。</li>
 </ol>
-<h3 id="2-到底在评测方法还是系统">2. 到底在评测“方法”还是“系统”？</h3>
-<p>这是理解基础模型时代评测范式剧变的钥匙：</p>
+<h3 id="我们究竟在评测什么">我们究竟在评测什么</h3>
+<p>基础模型时代引发了评测对象的根本转变：</p>
 <ul>
-<li><strong>前基础模型时代</strong>：数据集划分（Train/Test split）与算力条件高度标准化，社区评测的是<strong>训练方法（Methods）</strong>的优劣；</li>
-<li><strong>当今大模型时代</strong>：开源与闭源厂商动用截然不同的海量私有语料、集群算力与推理脚手架，我们绝大多数时候评测的是<strong>完整模型或智能体系统（Models / Systems）</strong>（“Anything goes”，只要能跑出结果手段不限）；</li>
-<li><strong>核心例外——nanoGPT Speedrun</strong>：Keller Jordan 与 Andrej Karpathy 推动的 <a href="https://x.com/karpathy/status/1846790537262571739">nanoGPT Speedrun</a> 重新回归了“评测方法”的纯粹精神——<strong>严格固定训练数据集与目标验证集损失（124M 参数 Transformer 达到指定 val loss）</strong>，唯一比拼的是优化器、架构微调与系统工程下达到目标所需的<strong>训练时间或 Token 效率</strong>（例如当时 SOTA 仅需 2.7B tokens 即可达到原本 10B tokens 的损失，效率提升 <strong>3.8×</strong>）。</li>
+<li><strong>前基础模型时代</strong>：数据集划分高度标准化，社区评测的核心对象是<strong>算法方法</strong>（Methods）；</li>
+<li><strong>当今大模型时代</strong>：训练语料、算力规模与推理架构高度异质，我们绝大多数时候评测的是<strong>端到端模型或系统</strong>（Models / Systems），一切有助于提升结果的手段均可使用（Anything goes）。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/karpathy-nanogpt-speedrun.png" alt="nanoGPT Speedrun 基准：在固定数据与验证集损失目标下，单纯评测训练算法与系统工程效率的 3.8 倍 Token 压缩突破" loading="lazy" /><figcaption>nanoGPT Speedrun 基准：在固定数据与验证集损失目标下，单纯评测训练算法与系统工程效率的 3.8 倍 Token 压缩突破</figcaption></figure>
-<blockquote>
-<p><strong>关键权衡</strong>：评测“方法”能够最大限度激发学术界的<strong>算法创新</strong>；而评测“模型/系统”则直接服务于<strong>下游用户的实用选型</strong>。无论采取哪一种，最核心的前提是：<strong>必须清晰界定游戏规则（Define the rules of the game）</strong>！</p>
-</blockquote>
+<p>不过社区依然保留着专注“评测方法”的重要例外：</p>
+<ul>
+<li><strong>nanoGPT Speedrun</strong>（<a href="https://x.com/karpathy/status/1846790537262571739">Karpathy 相关讨论</a>）：严格固定训练数据集，比拼达到指定验证集损失（Validation loss）所需的计算时间。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/karpathy-nanogpt-speedrun.png" alt="Andrej Karpathy 与社区推动的 nanoGPT Speedrun 固定数据竞速基准" loading="lazy" /><figcaption>Andrej Karpathy 与社区推动的 nanoGPT Speedrun 固定数据竞速基准</figcaption></figure>
+<p>两种评测导向各司其职：</p>
+<ul>
+<li><strong>评测方法</strong>能够最大程度激励研究者的算法与系统创新；</li>
+<li><strong>评测模型或系统</strong>则直接服务于下游用户的真实选型需求。</li>
+</ul>
+<p>无论选择哪一种范式，首要前提都是：<strong>清晰界定游戏规则</strong>（Define the rules of the game）。</p>
 <hr>
-<h2 id="本讲核心要点takeaways">本讲核心要点（Takeaways）</h2>
+<h2 id="核心要点">核心要点</h2>
 <ol>
-<li><strong>目标导向</strong>：不存在唯一绝对的“真理基准”，务必依据测量目的（采购选型、底层研究、安全合规或研发调试）选择恰当的评测体系。</li>
-<li><strong>规则透明</strong>：必须明确划清界限，阐明当前评测的究竟是<strong>算法方法（Methods）</strong>、<strong>裸模型（Models）</strong>还是<strong>复合智能体系统（Agents = LM + Scaffold）</strong>。</li>
-<li><strong>三维权衡</strong>：任何高质量评测体系的构建与解读，本质上都是在<strong>难度区分度（Difficulty）</strong>、<strong>生态效度（Realism）</strong>与<strong>内在效度/无污染性（Validity）</strong>三者之间寻求最优平衡。</li>
+<li><strong>没有唯一真理基准</strong>：不存在放之四海而皆准的单一评测，必须根据具体测量目标挑选恰当的评测体系。</li>
+<li><strong>明确界定游戏规则</strong>：在汇报或解读结果时，必须清晰区分评测对象究竟是<strong>算法方法</strong>（Methods）、<strong>基础模型</strong>（Models）还是<strong>复合智能体系统</strong>（Agents）。</li>
+<li><strong>三维核心考量</strong>：设计、选用与审计任何评测基准时，都应始终围绕<strong>难度区分度</strong>（Difficulty）、<strong>生态效度</strong>（Realism）与<strong>内在效度</strong>（Validity）三个维度综合权衡。</li>
 </ol>
 </article>
       
@@ -495,7 +550,7 @@ P(A \text{ wins against } B) = \frac{1}{1 + 10^{(\text{ELO}_B - \text{ELO}_A)/40
         <a class="pager-card next" href="../lec13-data-sources/"><span class="pager-dir">下一章 (L13) →</span><span class="pager-title">L13 预训练数据来源</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#什么是好模型what-is-quotgoodquot">什么是“好”模型？（What Is &amp;quot;Good&amp;quot;?）</a></li><li class="toc-h2"><a href="#困惑度与语言模型经典评测perplexity">困惑度与语言模型经典评测（Perplexity）</a></li><li class="toc-h3"><a href="#gpt-2-的范式转移零样本分布外评测">GPT-2 的范式转移：零样本分布外评测</a></li><li class="toc-h3"><a href="#困惑度的信仰与局限">困惑度的“信仰”与“局限”</a></li><li class="toc-h3"><a href="#运维-perplexity-排行榜的工程警告">运维 Perplexity 排行榜的工程警告</a></li><li class="toc-h2"><a href="#标准化考试型基准exam-benchmarks">标准化考试型基准（Exam Benchmarks）</a></li><li class="toc-h3"><a href="#mmlumassive-multitask-language-understanding">MMLU（Massive Multitask Language Understanding）</a></li><li class="toc-h3"><a href="#mmlu-pro">MMLU-Pro</a></li><li class="toc-h3"><a href="#gpqagraduate-level-google-proof-qampa">GPQA（Graduate-Level Google-Proof Q&amp;amp;A）</a></li><li class="toc-h3"><a href="#humanitys-last-exam-hle">Humanity's Last Exam (HLE)</a></li><li class="toc-h2"><a href="#开放式对话基准chat-benchmarks">开放式对话基准（Chat Benchmarks）</a></li><li class="toc-h3"><a href="#chatbot-arenalmarena">Chatbot Arena（LMArena）</a></li><li class="toc-h3"><a href="#alpacaeval-与-alpacaeval-20">AlpacaEval 与 AlpacaEval 2.0</a></li><li class="toc-h3"><a href="#wildbench">WildBench</a></li><li class="toc-h2"><a href="#智能体基准测试agentic-benchmarks">智能体基准测试（Agentic Benchmarks）</a></li><li class="toc-h3"><a href="#swe-bench-与持续防污染演进swe-rebench">SWE-bench 与持续防污染演进（SWE-rebench）</a></li><li class="toc-h3"><a href="#terminal-bench">Terminal-Bench</a></li><li class="toc-h3"><a href="#cybench网络安全-ctf-评测">Cybench（网络安全 CTF 评测）</a></li><li class="toc-h3"><a href="#mle-bench机器学习工程竞赛评测">MLE-bench（机器学习工程竞赛评测）</a></li><li class="toc-h3"><a href="#agent-scaffoldsdeep-agents-20">Agent Scaffolds（Deep Agents 2.0）</a></li><li class="toc-h2"><a href="#纯粹推理基准pure-reasoning-benchmarks">纯粹推理基准（Pure Reasoning Benchmarks）</a></li><li class="toc-h3"><a href="#arc-agi-系列演进">ARC-AGI 系列演进</a></li><li class="toc-h2"><a href="#安全性基准与对抗攻击safety-benchmarks">安全性基准与对抗攻击（Safety Benchmarks）</a></li><li class="toc-h3"><a href="#主流安全基准">主流安全基准</a></li><li class="toc-h3"><a href="#越狱攻击jailbreaking与可迁移性">越狱攻击（Jailbreaking）与可迁移性</a></li><li class="toc-h3"><a href="#安全的深层复杂性">安全的深层复杂性</a></li><li class="toc-h2"><a href="#生态效度从考场走向真实世界realism">生态效度：从考场走向真实世界（Realism）</a></li><li class="toc-h2"><a href="#内在效度如何保证评测结果真实可信validity">内在效度：如何保证评测结果真实可信？（Validity）</a></li><li class="toc-h3"><a href="#支柱一训练-测试集重叠train-test-overlap-contamination">支柱一：训练-测试集重叠（Train-Test Overlap / Contamination）</a></li><li class="toc-h3"><a href="#支柱二数据集质量与智能体基准审计">支柱二：数据集质量与智能体基准审计</a></li><li class="toc-h2"><a href="#如何系统性地思考评测how-to-think-about-evaluation">如何系统性地思考评测（How to Think About Evaluation）</a></li><li class="toc-h3"><a href="#1-评测的出发点决定评测形态">1. 评测的出发点决定评测形态</a></li><li class="toc-h3"><a href="#2-到底在评测方法还是系统">2. 到底在评测“方法”还是“系统”？</a></li><li class="toc-h2"><a href="#本讲核心要点takeaways">本讲核心要点（Takeaways）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#什么是好模型">什么是“好”模型</a></li><li class="toc-h2"><a href="#困惑度与语言建模经典评测">困惑度与语言建模经典评测</a></li><li class="toc-h3"><a href="#gpt-2-与零样本分布外评测">GPT-2 与零样本分布外评测</a></li><li class="toc-h3"><a href="#困惑度万能论及其局限">困惑度万能论及其局限</a></li><li class="toc-h3"><a href="#运维困惑度排行榜的工程警示">运维困惑度排行榜的工程警示</a></li><li class="toc-h2"><a href="#标准化考试型基准">标准化考试型基准</a></li><li class="toc-h3"><a href="#mmlumassive-multitask-language-understanding">MMLU（Massive Multitask Language Understanding）</a></li><li class="toc-h3"><a href="#mmlu-pro">MMLU-Pro</a></li><li class="toc-h3"><a href="#gpqagraduate-level-google-proof-qampa">GPQA（Graduate-Level Google-Proof Q&amp;amp;A）</a></li><li class="toc-h3"><a href="#humanitys-last-examhle">Humanity's Last Exam（HLE）</a></li><li class="toc-h2"><a href="#开放式对话基准">开放式对话基准</a></li><li class="toc-h3"><a href="#chatbot-arena">Chatbot Arena</a></li><li class="toc-h3"><a href="#alpacaeval-与-alpacaeval-20">AlpacaEval 与 AlpacaEval 2.0</a></li><li class="toc-h3"><a href="#wildbench">WildBench</a></li><li class="toc-h2"><a href="#智能体基准测试">智能体基准测试</a></li><li class="toc-h3"><a href="#swe-bench-与-swe-rebench">SWE-bench 与 SWE-rebench</a></li><li class="toc-h3"><a href="#terminal-bench">Terminal-Bench</a></li><li class="toc-h3"><a href="#cybench">Cybench</a></li><li class="toc-h3"><a href="#mle-bench">MLE-bench</a></li><li class="toc-h3"><a href="#agent-scaffoldsdeep-agents-20">Agent Scaffolds（Deep Agents 2.0）</a></li><li class="toc-h2"><a href="#纯粹推理基准">纯粹推理基准</a></li><li class="toc-h3"><a href="#arc-agi-系列演进">ARC-AGI 系列演进</a></li><li class="toc-h2"><a href="#安全性基准与对抗攻击">安全性基准与对抗攻击</a></li><li class="toc-h3"><a href="#主流安全基准">主流安全基准</a></li><li class="toc-h3"><a href="#越狱攻击jailbreaking">越狱攻击（Jailbreaking）</a></li><li class="toc-h3"><a href="#安全概念的多维复杂性">安全概念的多维复杂性</a></li><li class="toc-h2"><a href="#评测范式全景对比">评测范式全景对比</a></li><li class="toc-h2"><a href="#生态效度贴近真实世界">生态效度：贴近真实世界</a></li><li class="toc-h2"><a href="#内在效度确保评测结果可信">内在效度：确保评测结果可信</a></li><li class="toc-h3"><a href="#训练-测试集重叠数据污染">训练-测试集重叠（数据污染）</a></li><li class="toc-h3"><a href="#数据集质量与轨迹审计">数据集质量与轨迹审计</a></li><li class="toc-h2"><a href="#如何系统性地思考评测">如何系统性地思考评测</a></li><li class="toc-h3"><a href="#评测的目的决定评测设计">评测的目的决定评测设计</a></li><li class="toc-h3"><a href="#我们究竟在评测什么">我们究竟在评测什么</a></li><li class="toc-h2"><a href="#核心要点">核心要点</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

@@ -75,833 +75,1233 @@
           <a href="../guide/lec08-parallelism-3d/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲（CS336 Lecture 8）由 Tatsunori Hashimoto 主讲，聚焦大语言模型训练中的<strong>并行计算基础与大规模集群扩展（Parallelism Basics &amp; 3D/ND Parallelism）</strong>。课程从数据中心级互联拓扑与集合通信原语出发，系统剖析数据并行（DDP / ZeRO-1/2/3 / FSDP）的显存与批大小瓶颈，深入展开突破显存墙与规模天花板的模型并行技术——<strong>流水线并行（Pipeline Parallelism：GPipe、1F1B、交错调度与 Zero-Bubble）</strong>、<strong>张量并行（Tensor Parallelism）</strong>、<strong>序列并行（Sequence Parallelism）与激活重计算</strong>、<strong>专家并行（Expert Parallelism, MoE）</strong>以及<strong>上下文并行（Context Parallelism / Ring Attention）</strong>，最终给出 3D/4D/5D 并行拓扑映射的工程准则与前沿大模型（Dolma、DeepSeek-V3、Yi、Llama 3 405B、Gemma 2、Mixtral 8x22B、Nemotron 3、Qwen 3）真实训练配置全景。</p>
-<p>以下严格按原讲义顺序，逐页呈现 <strong>全部 73 页幻灯片（Slide 01 – Slide 73）</strong> 的完整中文精译与技术解析。</p>
+      <article class="prose"><p>本讲（Stanford CS336 Lecture 8）由 Tatsunori Hashimoto 主讲，聚焦大规模语言模型训练中的<strong>并行计算基础与分布式系统扩展</strong>。内容涵盖数据中心级互联拓扑与集合通信原语、数据并行与 ZeRO/FSDP 显存切分、流水线并行与张量并行、激活显存分析与序列/专家/上下文并行，以及 3D/4D 并行组合准则与前沿大模型真实训练配置。</p>
+<h2 id="课程导入与大纲">课程导入与大纲</h2>
+<h3 id="slide-01-lecture-8并行计算基础">Slide 01 · Lecture 8：并行计算基础</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-01.jpg" alt="Slide 01：Lecture 8 课程标题页" loading="lazy" /><figcaption>Slide 01：Lecture 8 课程标题页</figcaption></figure>
+<ul>
+<li><strong>课程标题</strong>：Lecture 8 — 并行计算基础（Parallelism basics）</li>
+<li><strong>课程编号</strong>：CS336</li>
+<li><strong>主讲人</strong>：Tatsu H（Tatsunori Hashimoto）</li>
+</ul>
+<h3 id="slide-02-大纲与学习目标">Slide 02 · 大纲与学习目标</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-02.jpg" alt="Slide 02：课程大纲与学习目标" loading="lazy" /><figcaption>Slide 02：课程大纲与学习目标</figcaption></figure>
+<p><strong>大纲与目标</strong>（Outline and goals）：</p>
+<ul>
+<li>理解训练超大规模模型所面临的<strong>系统级复杂度</strong>（systems complexities）。</li>
+<li>掌握不同的<strong>并行化范式</strong>（parallelization paradigms），以及为何人们往往需要同时组合使用多种并行策略。</li>
+<li>了解真实世界中的<strong>大规模训练任务</strong>（large scale training runs）通常长什么样。</li>
+</ul>
+<h3 id="slide-03-今日课程结构">Slide 03 · 今日课程结构</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-03.jpg" alt="Slide 03：今日课程组织结构" loading="lazy" /><figcaption>Slide 03：今日课程组织结构</figcaption></figure>
+<p><strong>今日课程安排</strong>（Organization today）：</p>
+<ul>
+<li><strong>Part 1</strong>：面向大语言模型训练的网络互联基础（Basics of networking for LLMs）</li>
+<li><strong>Part 2</strong>：不同形式的大语言模型并行训练方法（Different forms of parallel LLM training）</li>
+<li><strong>Part 3</strong>：利用并行策略缩放并训练大型语言模型（Scaling and training big LMs with parallelism）</li>
+</ul>
 <hr>
-<h2 id="课程导入与大纲slide-0103">课程导入与大纲（Slide 01–03）</h2>
-<h3 id="slide-01lecture-8-课程标题页">Slide 01：Lecture 8 课程标题页</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-01.jpg" alt="Slide 01" loading="lazy" /><figcaption>Slide 01</figcaption></figure>
+<h2 id="part-1大模型训练的网络与集合通信基础">Part 1：大模型训练的网络与集合通信基础</h2>
+<h3 id="slide-04-单-gpu-缩放的极限算力">Slide 04 · 单 GPU 缩放的极限——算力</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-04.jpg" alt="Slide 04：单 GPU 缩放的算力极限" loading="lazy" /><figcaption>Slide 04：单 GPU 缩放的算力极限</figcaption></figure>
 <ul>
-<li><strong>课程信息</strong>：Stanford CS336，Lecture 8 — <strong>并行计算基础（Parallelism Basics）</strong>。</li>
-<li><strong>主讲人</strong>：Tatsunori Hashimoto（Tatsu H）。</li>
+<li>单卡 GPU 的缩放存在物理与工程极限。</li>
+<li>全球最快的超级计算机已拥有 <strong>exaflops</strong>（百亿亿次浮点运算/秒，$10^{18}\text{ FLOP/s}$）级别的算力。</li>
 </ul>
-<h3 id="slide-02课程大纲与学习目标">Slide 02：课程大纲与学习目标</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-02.jpg" alt="Slide 02" loading="lazy" /><figcaption>Slide 02</figcaption></figure>
-<p>本讲核心目标包括三点：</p>
+<p><strong>图示解析</strong>：</p>
 <ul>
-<li>理解训练超大规模语言模型时所面临的<strong>系统级复杂度</strong>（显存容量、通信带宽、硬件互联与容错）。</li>
-<li>掌握不同的<strong>并行化范式（Parallelization Paradigms）</strong>，以及为何现代大模型训练必须同时组合使用多种并行策略。</li>
-<li>了解真实世界中的<strong>大规模训练任务（Large-scale Training Runs）</strong>是如何配置并行维度与硬件集群的。</li>
-</ul>
-<h3 id="slide-03今日课程组织结构">Slide 03：今日课程组织结构</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-03.jpg" alt="Slide 03" loading="lazy" /><figcaption>Slide 03</figcaption></figure>
-<p>本讲分为三个主要部分：</p>
+<li><strong>左图（单芯片推理性能——10 年提升 1000 倍）</strong>：引用 NVIDIA 首席科学家 Bill Dally 的演讲图，拆解了 2012–2023 年单芯片性能跨越 3 个数量级的主要来源（以 INT8 TOPS 计，从 K20X 标量 FP32 的 $3.94$、M40 的 $6.84$、P100 的 $21.20$、V100 的 $125.00$、Q8000 的 $261.00$、A100 结构化稀疏的 $1248.00$ 跃升至 H100 FP8 Transformer Engine 的 $4000.00$）：
 <ul>
-<li><strong>Part 1</strong>：面向大语言模型训练的网络与硬件互联基础（Basics of networking for LLMs）。</li>
-<li><strong>Part 2</strong>：大模型并行训练的各类标准范式（Different forms of parallel LLM training）。</li>
-<li><strong>Part 3</strong>：利用复合并行策略缩放并训练大型语言模型（Scaling and training big LMs with parallelism）。</li>
+<li><strong>数值表示</strong>（Number Representation）：FP32、FP16、Int8（及 TF32、BF16），带来约 $16\times$ 增益；</li>
+<li><strong>复杂指令</strong>（Complex Instructions）：DP4、HMMA、IMMA 矩阵指令，带来约 $12.5\times$ 增益；</li>
+<li><strong>制程工艺</strong>（Process）：28nm、16nm、7nm、5nm，带来约 $2.5\times$ 增益；</li>
+<li><strong>稀疏化</strong>（Sparsity）：结构化稀疏带来约 $2\times$ 增益；</li>
+<li>此外模型效率本身也有提升，综合收益超过 $1000\times$。但这些低精度与架构红利正逼近物理极限。</li>
 </ul>
-<hr>
-<h2 id="part-1大模型训练的网络与硬件互联基础slide-0413">Part 1：大模型训练的网络与硬件互联基础（Slide 04–13）</h2>
-<h3 id="slide-04单-gpu-缩放的算力极限">Slide 04：单 GPU 缩放的算力极限</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-04.jpg" alt="Slide 04" loading="lazy" /><figcaption>Slide 04</figcaption></figure>
+</li>
+<li><strong>右图（Projected Performance Development，Top500 性能演进预测）</strong>：展示 1990–2025 年超算集群性能的对数增长趋势——绿色圆点为 Top500 总和（已接近 $10\text{ EFlop/s}$），橙色三角为全球第 1 名超算（已突破 $1\text{ EFlop/s}$），蓝色方块为第 500 名超算（近年增速明显放缓）。</li>
+</ul>
+<h3 id="slide-05-单-gpu-缩放的极限显存">Slide 05 · 单 GPU 缩放的极限——显存</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-05.jpg" alt="Slide 05：单 GPU 缩放的显存极限" loading="lazy" /><figcaption>Slide 05：单 GPU 缩放的显存极限</figcaption></figure>
 <ul>
-<li>单卡 GPU 的算力缩放存在物理与工艺极限。尽管过去十年单芯片推理算力实现了超 1000 倍的飞跃（图中左侧来自 NVIDIA 展示：数值表示从 FP32 到 FP16/Int8/TF32/BF16 带来约 $16\times$ 提升，复杂指令如 DP4/HMMA/IMMA 带来约 $12.5\times$ 提升，制程工艺从 28nm 演进至 5nm 带来约 $2.5\times$ 提升，结构化稀疏带来约 $2\times$ 提升；图中从 K20X 的 3.94 TOPS 攀升至 H100 FP8 Transformer Engine 的 4000 TOPS），但单卡依然无法满足前沿大模型动辄 $10^{24}$–$10^{26}$ FLOPs 的训练总计算量。</li>
-<li>右侧《Projected Performance Development》折线图展示了自 1990 年至 2025 年超算集群峰值的指数级增长趋势：全球最快的超级计算机（绿色圆点代表 Top500 榜首系统性能演进）已经跨越 <strong>1 EFlop/s（百亿亿次浮点运算/秒）</strong> 甚至迈向 10 EFlop/s 门槛，而单节点/单一计算单元的增速明显趋缓。训练前沿大模型必须依靠多卡、多机组成的超大规模集群。</li>
+<li>模型规模正变得极其庞大。</li>
+<li><strong>核心结论</strong>：单张 GPU 根本装不下绝大多数此类大模型！</li>
 </ul>
-<h3 id="slide-05单-gpu-缩放的显存极限">Slide 05：单 GPU 缩放的显存极限</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-05.jpg" alt="Slide 05" loading="lazy" /><figcaption>Slide 05</figcaption></figure>
+<p><strong>图示解析</strong>：</p>
+<p>纵轴为模型参数量（十亿参数，对数刻度 $0.01$ 至 $1000$），横轴为年份（2018–2022），红色虚线为指数增长拟合趋势，依次标注了代表性模型参数规模的跃升：</p>
 <ul>
-<li>除了算力，模型规模本身的增长也远远超出了单张 GPU 的显存上限。</li>
-<li>图中（纵轴为十亿参数规模的对数坐标，横轴为 2018–2022 年份）展示了从 ELMo（94M）、BERT-Large（340M）、GPT-2（1.5B）、Megatron-LM（8.3B）、T5（11B）、Turing-NLG（17.2B）、GPT-3（175B）一路飙升至 Megatron-Turing NLG（530B）的指数增长曲线（红色虚线拟合趋势）。</li>
-<li><strong>核心结论</strong>：单张 GPU（例如 80GB A100/H100）根本无法容纳绝大部分此类大模型，更不用说训练时所需的梯度、优化器状态与激活值显存。</li>
+<li>ELMo（94M）→ BERT-Large（340M）→ GPT-2（1.5B）→ Megatron-LM（8.3B）→ T5（11B）→ Turing-NLG（17.2B）→ GPT-3（175B）→ <strong>Megatron-Turing NLG（530B）</strong>。</li>
 </ul>
-<h3 id="slide-06应对之道多-gpu多机并行与节点内节点间互联拓扑">Slide 06：应对之道——多 GPU、多机并行与节点内/节点间互联拓扑</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-06.jpg" alt="Slide 06" loading="lazy" /><figcaption>Slide 06</figcaption></figure>
-<p>为了跨越单卡瓶颈，必须在多 GPU 与多机器之间切分显存与计算需求。典型的多 GPU 服务器节点架构（如图所示为 8 卡节点拓扑）区分了两个截然不同的通信层级：</p>
+<h3 id="slide-06-应对之道多-gpu多机并行">Slide 06 · 应对之道：多 GPU、多机并行</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-06.jpg" alt="Slide 06：多 GPU 与多机互联架构" loading="lazy" /><figcaption>Slide 06：多 GPU 与多机互联架构</figcaption></figure>
+<p>将显存与计算需求切分到多张 GPU 和多台机器上，依托两个不同层级的网络互联：</p>
 <ul>
-<li><strong>节点内高速互联并行（Intra-node parallelism via high-speed interconnects）</strong>：节点底部 8 块 GPU（$\text{GPU}_0$ – $\text{GPU}_7$）通过 <strong>NVLink 3.0</strong>（每通道 400 GT/s）与 6 颗 <strong>NVSwitch</strong>（$\text{NVSwitch}_0$ – $\text{NVSwitch}_5$）实现全互联（每块 GPU 以多条高速链路直连 NVSwitch），提供极高带宽与超低延迟。</li>
-<li><strong>节点间高速互联并行（High-speed inter-node parallelism）</strong>：节点上方由两颗 CPU（$\text{CPU}_0, \text{CPU}_1$，之间通过 16x xGMI-2，16 GT/s per lane 相连）及 PCIe 4.0 PLX 交换芯片挂载 4 张 <strong>HDR InfiniBand 网卡（HCA0–HCA3）</strong>，通过 4x 链路（每通道 50 GT/s）连接到外部 $\text{Switch}_0$ 与 $\text{Switch}_1$ 网络交换机。</li>
-<li>节点内 NVLink 带宽比跨节点 InfiniBand 高出一个数量级，这一硬件不对称性直接决定了后续各类并行策略的拓扑放置规则。</li>
+<li><strong>节点内并行</strong>（Intra-node parallelism）：通过高带宽、低延迟的节点内高速互联实现。</li>
+<li><strong>节点间并行</strong>（High-speed inter-node parallelism）：通过高速跨节点网络交换互联实现。</li>
 </ul>
-<h3 id="slide-07集合通信原语基础collective-communication">Slide 07：集合通信原语基础（Collective Communication）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-07.jpg" alt="Slide 07" loading="lazy" /><figcaption>Slide 07</figcaption></figure>
-<p>在多卡分布式训练中，通信通常抽象为五种标准集合通信原语（图中均以 4 个 rank 为例）：</p>
+<p><strong>硬件拓扑图详解</strong>（典型 8 卡 GPU 服务器节点）：</p>
+<ul>
+<li><strong>互联链路规格图例</strong>：
+<ul>
+<li><strong>HDR InfiniBand</strong>（紫色双向箭头）：每通道 $50\text{ GT/s}$（$4\times$ 链路对外连接交换机 $\text{Switch}_0$、$\text{Switch}_1$）；</li>
+<li><strong>PCI Express 4.0</strong>（黑色双向箭头）：每通道 $16\text{ GT/s}$（$16\times$ 链路连接 CPU、PLX 交换芯片、网卡 HCA 与 GPU）；</li>
+<li><strong>xGMI-2</strong>（蓝色双向箭头）：每通道 $16\text{ GT/s}$（$16\times$ 链路互联 $\text{CPU}_0$ 与 $\text{CPU}_1$）；</li>
+<li><strong>NVLink 3.0</strong>（绿色连线）：每通道 $400\text{ GT/s}$（$2\times$ 链路将 $\text{GPU}_0$–$\text{GPU}_7$ 全互联至 6 颗 $\text{NVSwitch}_0$–$\text{NVSwitch}_5$）。</li>
+</ul>
+</li>
+<li><strong>层次不对称性</strong>：节点内 8 张 GPU 通过 NVLink + NVSwitch 实现超高带宽全互联；跨节点通信则需经由 PCIe PLX 与 4 张 InfiniBand 网卡（$\text{HCA}_0$–$\text{HCA}_3$）走外部网络交换机，带宽显著低于节点内互联。</li>
+</ul>
+<h3 id="slide-07-集合通信原语基础">Slide 07 · 集合通信原语基础</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-07.jpg" alt="Slide 07：五种集合通信原语示意图" loading="lazy" /><figcaption>Slide 07：五种集合通信原语示意图</figcaption></figure>
+<p>在展开并行算法之前，先掌握分布式系统中五种最基础的<strong>集合通信</strong>（Collective Communication）原语（图示均以 4 个进程 rank 0–rank 3 为例）：</p>
 <ol>
-<li><strong>All-Reduce（全归约）</strong>：每个 rank 持有输入向量（$\text{in0}, \text{in1}, \text{in2}, \text{in3}$），归约求和后每个 rank 都得到完整的相同输出 $\text{out}[i] = \sum_X \text{inX}[i]$。</li>
-<li><strong>Broadcast（广播）</strong>：指定的 root rank（如图中 rank 2）将其输入 $\text{in}$ 发送给所有 rank，最终所有 rank 都得到 $\text{out}[i] = \text{in}[i]$。</li>
-<li><strong>Reduce（归约）</strong>：将所有 rank 的数据按元素求和并仅汇集到指定的 root rank（如图中 rank 2），即 $\text{out}[i] = \sum_X \text{inX}[i]$。</li>
-<li><strong>All-Gather（全收集）</strong>：每个 rank 仅持有完整张量的一个分片（如 rank 0 持有蓝块 $\text{in0}$，rank 1 持有红块 $\text{in1}$ 等），执行后所有 rank 均收集并拼接得到完整向量 $\text{out}[Y \cdot \text{count} + i] = \text{inY}[i]$。</li>
-<li><strong>Reduce-Scatter（归约散播）</strong>：每个 rank 均持有完整长度的向量（4 个分块），先按分块在所有 rank 间求和，再将第 $Y$ 块的结果仅分发给 rank $Y$，即 $\text{outY}[i] = \sum_X \text{inX}[Y \cdot \text{count} + i]$。</li>
+<li><strong>All-Reduce（全归约）</strong>：每个 rank 持有各自的完整输入张量（$\text{in0}, \text{in1}, \text{in2}, \text{in3}$），归约求和后每个 rank 都获得相同的完整输出：
+\[\text{out}[i] = \sum_{X} \text{inX}[i]\]</li>
+<li><strong>Broadcast（广播）</strong>：指定的根节点（如图中 rank 2 作为 root）将其输入 $\text{in}$ 分发给所有 rank，最终所有 rank 均获得相同副本：
+\[\text{out}[i] = \text{in}[i]\]</li>
+<li><strong>Reduce（归约）</strong>：将所有 rank 的输入按元素归约求和，仅将结果汇集到指定的根节点（图中为 rank 2）：
+\[\text{out}[i] = \sum_{X} \text{inX}[i]\]</li>
+<li><strong>All-Gather（全收集）</strong>：每个 rank 仅持有整体数据的一个分片（rank 0 持蓝色 $\text{in0}$、rank 1 持红色 $\text{in1}$、rank 2 持绿色 $\text{in2}$、rank 3 持黄色 $\text{in3}$），通信后每个 rank 都收集并拼接得到完整张量：
+\[\text{out}[Y \cdot \text{count} + i] = \text{inY}[i]\]</li>
+<li><strong>Reduce-Scatter（归约散播）</strong>：每个 rank 持有被划为 4 块的完整张量，跨 rank 对每一块分别求和，并将第 $Y$ 块的求和结果仅发送给 rank $Y$：
+\[\text{outY}[i] = \sum_{X} \text{inX}[Y \cdot \text{count} + i]\]</li>
 </ol>
-<h3 id="slide-08关键细节all-reduce-与-reduce-scatter-all-gather-的等价性">Slide 08：关键细节——All-Reduce 与 Reduce-Scatter + All-Gather 的等价性</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-08.jpg" alt="Slide 08" loading="lazy" /><figcaption>Slide 08</figcaption></figure>
+<h3 id="slide-08-关键细节all-reduce-与-reduce-scatter-all-gather-的等价性">Slide 08 · 关键细节：All-Reduce 与 Reduce-Scatter + All-Gather 的等价性</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-08.jpg" alt="Slide 08：All-Reduce 分解为 Reduce-Scatter 加 All-Gather" loading="lazy" /><figcaption>Slide 08：All-Reduce 分解为 Reduce-Scatter 加 All-Gather</figcaption></figure>
 <ul>
-<li><strong>核心等价分解</strong>：一次 <strong>All-Reduce</strong> 在数学与工程实现上都可以精确拆分为两个连续步骤：<strong>Reduce-Scatter</strong> 紧接着 <strong>All-Gather</strong>。</li>
-<li>如图中 4 张 GPU（各自持有 $A, B, C, D$ 向量，每条向量切分为 $0,1,2,3$ 四段）所示：
+<li><strong>核心等价性</strong>：一次 <strong>All-Reduce</strong>（幻灯片原文简写为 Reduce）可以精确实现为两个连续步骤：<strong>Reduce-Scatter</strong> 加上 <strong>All-Gather</strong>。</li>
+<li><strong>图示拆解</strong>（4 张 GPU 分别持有向量 $A, B, C, D$）：
+<ul>
+<li><strong>直接视图（All-Reduce）</strong>：每张 GPU 从各自持有的 $A, B, C, D$ 出发，最终全部得到 $A+B+C+D$。</li>
+<li><strong>第一步（Reduce-Scatter）</strong>：将每个向量切分为 4 份（$A_0\text{–}A_3$ 等），归约散播后 GPU 0 仅保留 $A_0+B_0+C_0+D_0$，GPU 1 保留 $A_1+B_1+C_1+D_1$，GPU 2 保留 $A_2+B_2+C_2+D_2$，GPU 3 保留 $A_3+B_3+C_3+D_3$。</li>
+<li><strong>第二步（All-Gather）</strong>：各 GPU 广播自己持有的已归约分片并拼接，最终所有 GPU 均恢复完整结果。</li>
+</ul>
+</li>
+<li><strong>核心结论</strong>：尤为重要的是，在<strong>带宽受限</strong>（bandwidth-limited）体制下，这种两阶段拆解已经达到了所能做到的理论最优通信量。</li>
+</ul>
+<h3 id="slide-09-tpu-与-gpu-在通信层面的设计差异">Slide 09 · TPU 与 GPU 在通信层面的设计差异</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-09.jpg" alt="Slide 09：TPU 环形网格与 GPU 全互联网络对比" loading="lazy" /><figcaption>Slide 09：TPU 环形网格与 GPU 全互联网络对比</figcaption></figure>
+<ul>
+<li><strong>TPU 网络拓扑</strong>：<strong>环形网格</strong>（Toroidal Mesh）。上方示意图中 16 颗芯片排成 $4\times 4$ 网格，芯片仅与上下左右近邻直连，边界首尾相连构成环形（Torus），无需中心级高阶交换机。</li>
+<li><strong>GPU 网络拓扑</strong>：<strong>全互联</strong>（All-to-All，NVLink 域可扩展至 256 卡）。下方左右对比了两种 256 卡 SuperPOD 架构：
+<ul>
+<li><strong>DGX A100 256 SuperPOD</strong>：32 个节点（256 块 GPU）通过两层 <strong>IB HDR Leaf / Spine 交换机</strong>互联。</li>
+<li><strong>DGX H100 256 SuperPOD</strong>：32 个节点（256 块 GPU）引入全新 <strong>NVLink Switch（NVS）</strong> 实现跨节点全 NVLink 互联（Fully NVLink-connected），提供巨大的对分带宽（Massive bisection bandwidth）。</li>
+</ul>
+</li>
+</ul>
+<p><strong>A100 SuperPOD 与 H100 SuperPOD 性能规格表</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">规模配置</th>
+<th style="text-align:center">A100 Dense PFLOP/s</th>
+<th style="text-align:center">A100 Bisection (GB/s)</th>
+<th style="text-align:center">A100 Reduce (GB/s)</th>
+<th style="text-align:center">H100 Dense PFLOP/s</th>
+<th style="text-align:center">H100 Bisection (GB/s)</th>
+<th style="text-align:center">H100 Reduce (GB/s)</th>
+<th style="text-align:center">Bisection 加速比</th>
+<th style="text-align:center">Reduce 加速比</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">1 DGX / 8 GPUs</td>
+<td style="text-align:center">2.5</td>
+<td style="text-align:center">2,400</td>
+<td style="text-align:center">150</td>
+<td style="text-align:center">16</td>
+<td style="text-align:center">3,600</td>
+<td style="text-align:center">450</td>
+<td style="text-align:center"><strong>1.5x</strong></td>
+<td style="text-align:center"><strong>3x</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">32 DGXs / 256 GPUs</td>
+<td style="text-align:center">80</td>
+<td style="text-align:center">6,400</td>
+<td style="text-align:center">100</td>
+<td style="text-align:center">512</td>
+<td style="text-align:center">57,600</td>
+<td style="text-align:center">450</td>
+<td style="text-align:center"><strong>9x</strong></td>
+<td style="text-align:center"><strong>4.5x</strong></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="slide-10-网格mesh与树形tree拓扑的权衡">Slide 10 · 网格（Mesh）与树形（Tree）拓扑的权衡</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-10.jpg" alt="Slide 10：Mesh 与 Tree 网络拓扑权衡及 Bill Dally 与 Jeff Dean 访谈摘录" loading="lazy" /><figcaption>Slide 10：Mesh 与 Tree 网络拓扑权衡及 Bill Dally 与 Jeff Dean 访谈摘录</figcaption></figure>
+<p><strong>为何选 Mesh？为何选 Tree？</strong></p>
+<ul>
+<li><strong>Mesh 的优势</strong>：运营成本更低，在局部通信场景下可以做到极快（只需配合纯张量并行即可跑出高效率）。</li>
+<li><strong>Tree / All-to-All（A2A）的优势</strong>：更适合非结构化的通信模式，例如<strong>专家并行</strong>（expert parallel）。</li>
+</ul>
+<p><strong>幻灯片嵌入访谈摘录完整翻译</strong>（来源：<code>taekim.substack.com/p/nvidias-bill-dally-and-googles-jeff</code>）：</p>
+<blockquote>
+<p><strong>Dally 与 Dean 谈 Google TPU 对比 NVIDIA GPU：GPU 擅长混合专家（MoE）模型，TPU 擅长局部性工作负载</strong></p>
+<p><strong>Bill Dally</strong>：“不能一概而论地说哪一种更好，因为这真正取决于你的工作负载是什么以及流量模式是什么。如果你的工作负载局部性非常强，那么像 3D Torus 这样基数（radix）较低的直连网络就非常理想，因为你可以把问题直接映射到拓扑上——问题的一部分在这颗 TPU 上，另一部分在相邻 TPU 上，只需跳一跳（one hop）就能把数据传过去。但在另一些场景中，比如你有一个 MoE（Mixture of Experts）模型，有很多专家分散在各处，此时为了到达指定专家不得不经过很多跳。这种情况下，向上跳一跳到交换机、再向下跳一跳直达目标专家会高效得多。给定一种流量模式，你总能设计出对应的最优网络，但不存在一种对所有流量模式都最优的网络。”</p>
+<p><strong>Jeff Dean</strong>：“我完全同意，这完全取决于你的具体工作负载是什么。”</p>
+</blockquote>
+<h3 id="slide-11-趋势演变tpu8i-与-tpu8t-的网络转向">Slide 11 · 趋势演变：TPU8i 与 TPU8t 的网络转向</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-11.jpg" alt="Slide 11：TPU8i 类树形全连接分组拓扑与 TPU8t Virgo 交换网络架构" loading="lazy" /><figcaption>Slide 11：TPU8i 类树形全连接分组拓扑与 TPU8t Virgo 交换网络架构</figcaption></figure>
+<p>然而硬件演进正在打破旧有分野——Google 新一代 TPU 也开始向交换式/高连通拓扑演进：</p>
+<ul>
+<li><strong>TPU8i 网络互联</strong>：更接近树形/层次化全连接拓扑（或许正是为了更好地支持 MoE 模型？）。</li>
+<li><strong>TPU8t 横向扩展网络</strong>（scale-out networking）：采用名为 <strong>Virgo</strong> 的交换式网络。</li>
+</ul>
+<p><strong>图示详解</strong>：</p>
+<ul>
+<li><strong>左图（层次化全互联分组拓扑）</strong>：
+<ul>
+<li>每块主板（machine）上 4 颗 TPU 全互联（Fully-connected 4 TPUs on each board）；</li>
+<li>每个机架分组（rack / group）内 8 块主板全互联（Fully connected 8 boards in each group）；</li>
+<li>每个 Pod 内 36 个分组全互联，总计 <strong>1152 颗芯片</strong>（Fully-connected 36 groups in each pod, total 1152 chips）。</li>
+</ul>
+</li>
+<li><strong>右图（Virgo + Jupiter 数据中心网络架构）</strong>：
+<ul>
+<li><strong>Virgo Network</strong> 连接各加速器机架（Accelerator racks），核心特性标注为：
 <ol>
-<li>首先执行 <strong>Reduce-Scatter</strong>：GPU 0 聚合得到第 0 段的和 $A_0+B_0+C_0+D_0$，GPU 1 得到第 1 段的和 $A_1+B_1+C_1+D_1$，以此类推。</li>
-<li>接着执行 <strong>All-Gather</strong>：4 张 GPU 交换各自持有的已归约分片，最终每张 GPU 都获得了完整的 $A+B+C+D$。</li>
+<li>两层全无阻塞交换（2 layer switching, fully non-blocking）；</li>
+<li>具备独立平面的弹性互联织网（Resilient fabric with independent planes）；</li>
+<li>可扩展至多数据中心园区（Expandable to multi-datacenter sites）。</li>
 </ol>
 </li>
-<li><strong>重要性质</strong>：在<strong>带宽受限（Bandwidth-limited）</strong>体制下（消息体量较大时），这种两步拆解已经达到了理论通信下界——总通信量约为 $2 \times \frac{N-1}{N} \times \text{size}$，是所能做到的最优方案。这正是 ZeRO 优化器状态切分与 Sequence Parallelism（序列并行）能够“零额外通信代价”成立的数学基石。</li>
-</ul>
-<h3 id="slide-09tpu-与-gpu-的通信网络设计差异">Slide 09：TPU 与 GPU 的通信网络设计差异</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-09.jpg" alt="Slide 09" loading="lazy" /><figcaption>Slide 09</figcaption></figure>
-<p>两大主流 AI 加速器生态在集群网络拓扑上选择了截然不同的设计哲学：</p>
-<ul>
-<li><strong>TPU 网络——环形网格（Toroidal Mesh）</strong>：如上部示意图所示，芯片在 2D/3D 空间内仅与紧邻芯片直连，首尾环绕构成 Torus 网格（如 2D/3D Torus），无需昂贵的中心高阶交换机。</li>
-<li><strong>GPU 网络——全互联（All-to-All，最多 256 卡及更高）</strong>：如图所示，对比 <strong>DGX A100 256 SuperPOD</strong>（32 节点共 256 GPU 通过两级 IB HDR Leaf/Spine 交换机互联）与 <strong>DGX H100 256 SuperPOD</strong>（32 节点通过 <strong>NVLink Switch (NVS)</strong> 实现跨节点全 NVLink 互连，提供巨大的对分带宽）。</li>
-<li>下方规格对比表（A100 SuperPOD vs H100 SuperPOD）：
-<ul>
-<li><strong>单台 DGX（8 GPUs）</strong>：A100 稠密算力 2.5 PFLOP/s，对分带宽（Bisection）2,400 GB/s，归约带宽 150 GB/s；H100 稠密算力 16 PFLOP/s，对分带宽 3,600 GB/s（$1.5\times$），归约带宽 450 GB/s（$3\times$）。</li>
-<li><strong>32 台 DGX（256 GPUs）</strong>：A100 稠密算力 80 PFLOP/s，对分带宽 6,400 GB/s，归约带宽 100 GB/s；H100 稠密算力 512 PFLOP/s，对分带宽跃升至 57,600 GB/s（$9\times$），归约带宽 450 GB/s（$4.5\times$）。</li>
+<li>向上经由 <strong>Jupiter Network</strong>（含 Apollo 光路交换机 Optical Circuit Switch 及汇聚模块 Aggregation blocks）接入分布式全球广域网（Distributed Global WAN）。</li>
 </ul>
 </li>
 </ul>
-<h3 id="slide-10mesh-vs-tree全互联交换网络的权衡">Slide 10：Mesh vs Tree（全互联交换网络）的权衡</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-10.jpg" alt="Slide 10" loading="lazy" /><figcaption>Slide 10</figcaption></figure>
-<p>为什么 Google 选 Mesh 而 NVIDIA 选 Tree / Switched All-to-All？</p>
+<h3 id="slide-12-为什么不把所有芯片都全互联起来">Slide 12 · 为什么不把所有芯片都全互联起来？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-12.jpg" alt="Slide 12：华为 CloudMatrix 384 与 NVIDIA GB200 NVL72 规格对比" loading="lazy" /><figcaption>Slide 12：华为 CloudMatrix 384 与 NVIDIA GB200 NVL72 规格对比</figcaption></figure>
+<p><strong>互联域规模</strong>（Domain sizes）——为什么不干脆把整个集群的所有芯片都用超高速网络连成一个域？答案在于功耗、光模块数量与成本的急剧膨胀。</p>
+<p><strong>左表完整翻译</strong>（SemiAnalysis：华为昇腾 910C CloudMatrix 384 vs NVIDIA GB200 NVL72 关键能力对比）：</p>
+<p><strong>芯片与封装级（Chip and Package Level）</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">指标</th>
+<th style="text-align:center">单位</th>
+<th style="text-align:center">GB200</th>
+<th style="text-align:center">Ascend 910C</th>
+<th style="text-align:center">华为 / NVIDIA 比值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">BF16 稠密算力</td>
+<td style="text-align:center">TFLOPS</td>
+<td style="text-align:center">2,500</td>
+<td style="text-align:center">780</td>
+<td style="text-align:center">0.3x</td>
+</tr>
+<tr>
+<td style="text-align:left">HBM 容量</td>
+<td style="text-align:center">GB</td>
+<td style="text-align:center">192</td>
+<td style="text-align:center">128</td>
+<td style="text-align:center">0.7x</td>
+</tr>
+<tr>
+<td style="text-align:left">HBM 带宽</td>
+<td style="text-align:center">TB/s</td>
+<td style="text-align:center">8.0</td>
+<td style="text-align:center">3.2</td>
+<td style="text-align:center">0.4x</td>
+</tr>
+<tr>
+<td style="text-align:left">Scale-Up 纵向互联带宽</td>
+<td style="text-align:center">Gb/s（单向）</td>
+<td style="text-align:center">7,200</td>
+<td style="text-align:center">2,800</td>
+<td style="text-align:center">0.4x</td>
+</tr>
+<tr>
+<td style="text-align:left">Scale-Out 横向互联带宽</td>
+<td style="text-align:center">Gb/s（单向）</td>
+<td style="text-align:center">400</td>
+<td style="text-align:center">400</td>
+<td style="text-align:center">1.0x</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>系统级（System Level）</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">指标</th>
+<th style="text-align:center">单位</th>
+<th style="text-align:center">NVIDIA GB200 NVL72</th>
+<th style="text-align:center">CloudMatrix CM384</th>
+<th style="text-align:center">华为 / NVIDIA 比值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">BF16 稠密算力</td>
+<td style="text-align:center">PFLOPS</td>
+<td style="text-align:center">180</td>
+<td style="text-align:center">300</td>
+<td style="text-align:center">1.7x</td>
+</tr>
+<tr>
+<td style="text-align:left">HBM 容量</td>
+<td style="text-align:center">TB</td>
+<td style="text-align:center">13.8</td>
+<td style="text-align:center">49.2</td>
+<td style="text-align:center">3.6x</td>
+</tr>
+<tr>
+<td style="text-align:left">HBM 带宽</td>
+<td style="text-align:center">TB/s</td>
+<td style="text-align:center">576</td>
+<td style="text-align:center">1,229</td>
+<td style="text-align:center">2.1x</td>
+</tr>
+<tr>
+<td style="text-align:left">Scale-Up 纵向互联带宽</td>
+<td style="text-align:center">Gb/s（单向）</td>
+<td style="text-align:center">518,400</td>
+<td style="text-align:center">1,075,200</td>
+<td style="text-align:center">2.1x</td>
+</tr>
+<tr>
+<td style="text-align:left">Scale-Up 互联域规模</td>
+<td style="text-align:center">GPUs / NPUs</td>
+<td style="text-align:center">72</td>
+<td style="text-align:center">384</td>
+<td style="text-align:center">5.3x</td>
+</tr>
+<tr>
+<td style="text-align:left">Scale-Out 横向互联带宽</td>
+<td style="text-align:center">Gb/s（单向）</td>
+<td style="text-align:center">28,800</td>
+<td style="text-align:center">153,600</td>
+<td style="text-align:center">5.3x</td>
+</tr>
+<tr>
+<td style="text-align:left">系统总功耗¹（All-In System Power）</td>
+<td style="text-align:center">W</td>
+<td style="text-align:center">145,000</td>
+<td style="text-align:center">599,821</td>
+<td style="text-align:center">4.1x</td>
+</tr>
+<tr>
+<td style="text-align:left">单位 BF16 算力功耗</td>
+<td style="text-align:center">W/TFLOP</td>
+<td style="text-align:center">0.81</td>
+<td style="text-align:center">2.00</td>
+<td style="text-align:center">2.5x</td>
+</tr>
+<tr>
+<td style="text-align:left">单位显存带宽功耗</td>
+<td style="text-align:center">W per TB/s</td>
+<td style="text-align:center">251.7</td>
+<td style="text-align:center">488.1</td>
+<td style="text-align:center">1.9x</td>
+</tr>
+<tr>
+<td style="text-align:left">单位显存容量功耗</td>
+<td style="text-align:center">kW/TB</td>
+<td style="text-align:center">10.5</td>
+<td style="text-align:center">12.2</td>
+<td style="text-align:center">1.2x</td>
+</tr>
+</tbody>
+</table></div>
 <ul>
-<li><strong>Mesh（环形网格）优势</strong>：运维与硬件成本更低（无昂贵交换机芯片与海量长距光模块），对局部性强的通信可以做到极快（非常适合纯粹的<strong>张量并行</strong>与规则流水线）。</li>
-<li><strong>Tree / All-to-All 优势</strong>：更擅长处理非结构化、任意点对点的稀疏通信模式，例如 <strong>MoE 专家并行（Expert Parallel）</strong> 中的动态 token 路由。</li>
-<li>图中摘录了 Bill Dally（NVIDIA 首席科学家）与 Jeff Dean（Google 首席科学家）的经典对话：
+<li><strong>脚注 1</strong>：系统总功耗（All-in System Power）为包含横向扩展网络、存储等在内的整个集群总功耗。</li>
+<li><strong>右图（CloudMatrix 384 机柜架构示意）</strong>：左右为昇腾服务器，中间为超节点网络交换机；标注包含 <strong>3168 根光纤</strong>、<strong>6912 个 400G 光模块</strong>、<strong>2.8 Tbps 卡间互联带宽</strong>、<strong>内存池化与统一编址</strong>及 <strong>UB 统一通信协议</strong>。通过激进的光互联堆叠，将超节点 Scale-Up 域扩大至 384 颗芯片，但系统功耗和每 TFLOP 能耗也随之大幅上升（$2.5\times$）。</li>
+<li><strong>参考链接</strong>：<code>https://newsletter.semianalysis.com/p/huawei-ai-cloudmatrix-384-chinas-answer-to-nvidia-gb200-nvl72</code></li>
+</ul>
+<h3 id="slide-13-part-1-小结">Slide 13 · Part 1 小结</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-13.jpg" alt="Slide 13：Part 1 知识回顾" loading="lazy" /><figcaption>Slide 13：Part 1 知识回顾</figcaption></figure>
 <ul>
-<li>Dally 指出：如果流量模式高度局部化（如稠密矩阵切分），低基数直连网络（如 3D Torus）最为理想，通信只需 1 跳；但在 <strong>MoE 模型</strong>中，专家分散在集群各处，在 Torus 上需要多跳路由，而树形交换网络只需“1 跳上行至交换机 + 1 跳下行至目标专家”。没有任何一种网络对所有流量模式都是最优的。</li>
-<li>Dean 表示完全赞同：“这完全取决于你的工作负载（workload）是什么。”</li>
+<li><strong>全新的计算单元</strong>：整个<strong>数据中心</strong>（the datacenter）已成为新的基本计算单元。</li>
+<li><strong>我们对多机扩展的核心诉求</strong>：
+<ul>
+<li><strong>线性显存扩展</strong>（Linear memory scaling）：可容纳的最大模型参数量随 GPU 数量线性增长；</li>
+<li><strong>线性算力扩展</strong>（Linear compute scaling）：实际有效模型 FLOPs 随 GPU 数量线性增长。</li>
 </ul>
 </li>
-</ul>
-<h3 id="slide-11拓扑演进趋势tpu8i-tpu8t-的改变">Slide 11：拓扑演进趋势——TPU8i / TPU8t 的改变</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-11.jpg" alt="Slide 11" loading="lazy" /><figcaption>Slide 11</figcaption></figure>
-<ul>
-<li>随着 MoE 等非结构化工作负载成为主流，TPU 的网络设计也在向交换式拓扑靠拢：
-<ul>
-<li><strong>TPU8i 网络（左侧拓扑图）</strong>：展示出更接近树形/全互联交换的层级结构——每块主板（machine）内 4 颗 TPU 全互联，每个机架分组（rack）内 8 块主板全互联，每个 Pod 内 36 个分组全互联（共 $4 \times 8 \times 36 = 1152$ 颗芯片），推测正是为了更好地支持 MoE 路由通信。</li>
-<li><strong>TPU8t 扩展网络（右侧架构图）</strong>：展示 Google 数据中心内的 <strong>Virgo Network</strong>（两层全无阻塞 Fat-Tree 交换网络，具备独立弹性平面）衔接 <strong>Jupiter Network</strong>（含 Apollo 光路交换机 OCS 的汇聚模块）以及跨数据中心的分布式全局广域网（Distributed Global WAN）。</li>
-</ul>
-</li>
-</ul>
-<h3 id="slide-12为什么不把所有-gpu-都直接全互联起来">Slide 12：为什么不把所有 GPU 都直接全互联起来？</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-12.jpg" alt="Slide 12" loading="lazy" /><figcaption>Slide 12</figcaption></figure>
-<p>既然高速全互联（Scale-Up Domain）这么好用，为什么不建一个几万卡的超大 NVLink 域？核心受限于<strong>物理、功耗与系统级成本</strong>：</p>
-<ul>
-<li>图中引用 SemiAnalysis 对 <strong>Huawei Ascend 910C CloudMatrix 384</strong> 与 <strong>Nvidia GB200 NVL72</strong> 的深度对比表：
-<ul>
-<li><strong>芯片/封装级</strong>：GB200 单芯 BF16 稠密算力 2,500 TFLOPS、HBM 192 GB（带宽 8.0 TB/s）、Scale-Up 单向带宽 7,200 Gb/s、Scale-Up 域 72 卡；Ascend 910C 单芯 780 TFLOPS、HBM 128 GB（3.2 TB/s）、Scale-Up 2,800 Gb/s。</li>
-<li><strong>系统级（System Level）</strong>：GB200 NVL72 总计 180 PFLOPS、13.8 TB HBM、576 TB/s HBM 带宽、Scale-Up 域 72 卡、整机系统功耗 <strong>145,000 W</strong>（每 BF16 稠密 TFLOP 功耗 <strong>0.81 W/TFLOP</strong>）；而 CloudMatrix CM384 将 Scale-Up 域强行扩大到 <strong>384 卡</strong>（$5.3\times$），总计 300 PFLOPS、49.2 TB HBM，但付出了整机系统功耗 <strong>599,821 W</strong>（$4.1\times$）以及 <strong>2.00 W/TFLOP</strong>（能效比劣化 $2.5\times$）和 6,912 个 400G 光模块的高昂代价。</li>
-</ul>
-</li>
-<li><strong>结论</strong>：盲目扩大高速全互联域（Scale-Up Domain）会导致光互连、交换机与供电散热成本呈超线性暴涨。</li>
-</ul>
-<h3 id="slide-13part-1-小结">Slide 13：Part 1 小结</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-13.jpg" alt="Slide 13" loading="lazy" /><figcaption>Slide 13</figcaption></figure>
-<ul>
-<li><strong>全新的计算单元</strong>：不再是单颗芯片，而是整个<strong>数据中心（The Datacenter）</strong>。</li>
-<li><strong>多机多卡扩展的两大理想目标</strong>：
-<ul>
-<li><strong>线性显存缩放（Linear memory scaling）</strong>：可训练模型的最大参数量随 GPU 数量线性增长。</li>
-<li><strong>线性算力缩放（Linear compute scaling）</strong>：模型实际有效 FLOPs 随 GPU 数量线性增长。</li>
-</ul>
-</li>
-<li><strong>通信原语极简</strong>：大部分分布式训练都建立在几个简单的集合通信原语（All-Reduce、Reduce-Scatter、All-Gather、All-to-All 与点对点 Send/Recv）之上。</li>
+<li><strong>简洁的集合通信原语</strong>：All-Reduce、Broadcast、Reduce、All-Gather、Reduce-Scatter 构成了上层并行算法的统一抽象。</li>
 </ul>
 <hr>
-<h2 id="part-2标准-llm-并行原语数据并行与-zeroslide-1430">Part 2：标准 LLM 并行原语——数据并行与 ZeRO（Slide 14–30）</h2>
-<h3 id="slide-14如何并行化-llm三大核心思想">Slide 14：如何并行化 LLM？三大核心思想</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-14.jpg" alt="Slide 14" loading="lazy" /><figcaption>Slide 14</figcaption></figure>
-<p>并行训练大语言模型的标准原语围绕三大方向展开：</p>
+<h2 id="part-2a数据并行与-zero-fsdp-显存切分">Part 2A：数据并行与 ZeRO / FSDP 显存切分</h2>
+<h3 id="slide-14-part-2标准大语言模型并行化原语">Slide 14 · Part 2：标准大语言模型并行化原语</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-14.jpg" alt="Slide 14：标准大模型并行原语分类" loading="lazy" /><figcaption>Slide 14：标准大模型并行原语分类</figcaption></figure>
+<p>我们如何对大语言模型进行并行化？核心归纳为三大思路：</p>
 <ul>
-<li><strong>数据并行（Data Parallelism）</strong>：
+<li><strong>数据并行</strong>（Data parallelism）
 <ul>
-<li>朴素数据并行（Naïve Data Parallel / DDP）</li>
-<li>ZeRO 第 1–3 阶段（ZeRO levels 1–3 / FSDP）</li>
+<li>朴素数据并行（Naïve data parallel）</li>
+<li>ZeRO 阶段 1–3（ZeRO levels 1-3）</li>
 </ul>
 </li>
-<li><strong>模型并行（Model Parallelism）</strong>：
+<li><strong>模型并行</strong>（Model parallelism）
 <ul>
-<li>流水线并行（Pipeline Parallel）</li>
-<li>张量并行（Tensor Parallel）</li>
+<li>流水线并行（Pipeline parallel）</li>
+<li>张量并行（Tensor parallel）</li>
 </ul>
 </li>
-<li><strong>激活并行（Activation Parallelism）</strong>：
+<li><strong>激活并行</strong>（Activation parallelism）
 <ul>
-<li>序列并行（Sequence Parallel）</li>
+<li>序列并行（Sequence parallel）</li>
 </ul>
 </li>
 </ul>
-<h3 id="slide-15朴素数据并行naïve-data-parallelism">Slide 15：朴素数据并行（Naïve Data Parallelism）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-15.jpg" alt="Slide 15" loading="lazy" /><figcaption>Slide 15</figcaption></figure>
+<h3 id="slide-15-朴素数据并行naïve-data-parallelism">Slide 15 · 朴素数据并行（Naïve Data Parallelism）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-15.jpg" alt="Slide 15：朴素数据并行公式与性能评估" loading="lazy" /><figcaption>Slide 15：朴素数据并行公式与性能评估</figcaption></figure>
 <ul>
-<li><strong>出发点</strong>：考虑朴素随机梯度下降（SGD）更新规则：
+<li><strong>出发点</strong>：假设我们在执行朴素随机梯度下降（naïve SGD）：
 \[\theta_{t+1} = \theta_t - \eta \sum_{i=1}^{B} \nabla f(x_i)\]</li>
-<li><strong>朴素并行策略</strong>：将大小为 $B$ 的批数据（Batch）均匀拆分到 $M$ 台机器/GPU 上，每张卡独立计算局部梯度，随后通过集合通信交换并汇总梯度以保持权重同步。</li>
-<li><strong>效果评估</strong>：
+<li><strong>朴素数据并行做法</strong>：将大小为 $B$ 的批次样本切分到 $M$ 台机器上，各自前反向计算局部梯度后，通过交换梯度完成同步。</li>
+<li><strong>效果评估</strong>（How does this do?）：
 <ul>
-<li><strong>算力缩放</strong>：每张 GPU 处理 $B/M$ 个样本，实现计算切分。</li>
-<li><strong>通信开销</strong>：每一步（Batch）需传输约 $2 \times \#\text{params}$ 的数据量（一次 All-Reduce）；只要 Batch 足够大，通信可以被分摊或掩盖。</li>
-<li><strong>显存缩放</strong>：<strong>无（None）</strong>。每张 GPU 都必须完整存储整套模型参数（以及梯度和优化器状态）。</li>
+<li><strong>算力扩展</strong>：每张 GPU 仅需处理 $B / M$ 个样本；</li>
+<li><strong>通信开销</strong>：每个批次需传输 $2 \times \#\text{params}$ 的通信量（一次 All-Reduce），只要批次足够大即可摊薄；</li>
+<li><strong>显存扩展</strong>：<strong>零扩展（none）</strong>——每张 GPU 至少需要存下完整的模型参数（$\#\text{params}$）。</li>
 </ul>
 </li>
 </ul>
-<h3 id="slide-16朴素数据并行的缺陷直观示意">Slide 16：朴素数据并行的缺陷直观示意</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-16.jpg" alt="Slide 16" loading="lazy" /><figcaption>Slide 16</figcaption></figure>
+<h3 id="slide-16-朴素数据并行的问题出在哪里">Slide 16 · 朴素数据并行的问题出在哪里？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-16.jpg" alt="Slide 16：朴素数据并行在每张 GPU 上复制完整模型副本" loading="lazy" /><figcaption>Slide 16：朴素数据并行在每张 GPU 上复制完整模型副本</figcaption></figure>
 <ul>
-<li>如图所示，在 4 卡朴素数据并行中，数据集（dataset）按样本分片送往 GPU 0–3，但每张 GPU 内部都必须保存一份完全相同的 <strong>Model Copy</strong>（模型完整副本）。</li>
-<li>显存冗余问题远比表面看起来更严重，需要进一步拆解单卡显存的精确构成。</li>
+<li>图示展示数据集（dataset）分发给 GPU 0、GPU 1、GPU 2、GPU 3，而每张 GPU 上都保存着一份完整的<strong>模型副本</strong>（Model Copy）。</li>
+<li>显存看起来会成为瓶颈——因为我们把模型参数完整复制到了每一张 GPU 上。让我们进一步细看具体开销。</li>
 </ul>
-<h3 id="slide-17朴素数据并行的显存账本16-字节参数危机">Slide 17：朴素数据并行的显存账本——“16 字节/参数”危机</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-17.jpg" alt="Slide 17" loading="lazy" /><figcaption>Slide 17</figcaption></figure>
+<h3 id="slide-17-朴素数据并行的显存灾难">Slide 17 · 朴素数据并行的显存灾难</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-17.jpg" alt="Slide 17：混合精度训练每参数 16 字节显存占用明细" loading="lazy" /><figcaption>Slide 17：混合精度训练每参数 16 字节显存占用明细</figcaption></figure>
+<p>我们的显存处境实际上<strong>非常糟糕</strong>（terrible）。取决于所选精度配置：</p>
+<blockquote>
+<p><strong>每个参数我们需要维护 5 份权重级别的数据，共计 16 字节/参数（16 bytes per param）！</strong></p>
+</blockquote>
+<p>具体明细如下：</p>
 <ul>
-<li>实际混合精度训练下的显存状况非常糟糕。在标准混合精度 AdamW 训练中，<strong>每个参数需要占用 5 份副本、共 16 字节（16 bytes per param）</strong>！
+<li><strong>2 字节</strong>：FP16 / BF16 模型参数；</li>
+<li><strong>2 字节</strong>：FP16 / BF16 梯度；</li>
+<li><strong>4 字节</strong>：FP32 主权重（master weights，即 SGD/Adam 中用于高精度累加更新的副本）——<em>以下三项统称为“优化器状态”（Optimizer state）</em>；</li>
+<li><strong>4 字节（或 2 字节）</strong>：FP32 / BF16 Adam 一阶矩估计（first moment estimates）；</li>
+<li><strong>4 字节（或 2 字节）</strong>：FP32 / BF16 Adam 二阶矩估计（second moment estimates）。</li>
+</ul>
+<h3 id="slide-18-zero解决数据并行的显存冗余问题">Slide 18 · ZeRO：解决数据并行的显存冗余问题</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-18.jpg" alt="Slide 18：ZeRO 三阶段显存切分对比图" loading="lazy" /><figcaption>Slide 18：ZeRO 三阶段显存切分对比图</figcaption></figure>
 <ul>
-<li><strong>2 bytes</strong>：FP16 / BF16 模型参数（用于前向/反向矩阵乘）。</li>
-<li><strong>2 bytes</strong>：FP16 / BF16 梯度（反向传播产生）。</li>
-<li><strong>4 bytes</strong>：FP32 主权重副本（Master weights，用于高精度累加更新）。</li>
-<li><strong>4 (或 2) bytes</strong>：FP32/BF16 Adam 一阶动量估计（First moment estimates，$m$）。</li>
-<li><strong>4 (或 2) bytes</strong>：FP32/BF16 Adam 二阶动量估计（Second moment estimates，$v$）。</li>
+<li><strong>核心思想</strong>：将显存开销最大的部分（各类状态）切分到不同 GPU 上，并充分利用 <strong>All-Reduce = Reduce-Scatter + All-Gather</strong> 的等价性。</li>
 </ul>
-</li>
-<li>后三项（FP32 主权重 + Adam 一阶/二阶动量，共 $K=12$ 字节/参数）统称为 <strong>“优化器状态（Optimizer state）”</strong>，占据了静态显存的 75%！</li>
-</ul>
-<h3 id="slide-18zero消除数据并行的冗余显存开销">Slide 18：ZeRO——消除数据并行的冗余显存开销</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-18.jpg" alt="Slide 18" loading="lazy" /><figcaption>Slide 18</figcaption></figure>
+<p><strong>图示显存消耗公式与算例</strong>（取 $K = 12$ 字节优化器状态、模型参数量 $\Psi = 7.5\text{B}$、数据并行度 $N_d = 64$；蓝色为 Parameters，橙色为 Gradients，绿色为 Optimizer States）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">方案</th>
+<th style="text-align:left">单卡显存占用公式</th>
+<th style="text-align:center">算例单卡显存（$\Psi=7.5\text{B}, N_d=64$）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Baseline（朴素 DDP）</strong></td>
+<td style="text-align:left">$(2 + 2 + K)\cdot \Psi$</td>
+<td style="text-align:center"><strong>120 GB</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>$P_{os}$（ZeRO Stage 1）</strong></td>
+<td style="text-align:left">$2\Psi + 2\Psi + \dfrac{K \cdot \Psi}{N_d}$</td>
+<td style="text-align:center"><strong>31.4 GB</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>$P_{os+g}$（ZeRO Stage 2）</strong></td>
+<td style="text-align:left">$2\Psi + \dfrac{(2 + K)\cdot \Psi}{N_d}$</td>
+<td style="text-align:center"><strong>16.6 GB</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>$P_{os+g+p}$（ZeRO Stage 3）</strong></td>
+<td style="text-align:left">$\dfrac{(2 + 2 + K)\cdot \Psi}{N_d}$</td>
+<td style="text-align:center"><strong>1.9 GB</strong></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="slide-19-zero-stage-1优化器状态切分">Slide 19 · ZeRO Stage 1：优化器状态切分</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-19.jpg" alt="Slide 19：ZeRO Stage 1 优化器状态切分示意图" loading="lazy" /><figcaption>Slide 19：ZeRO Stage 1 优化器状态切分示意图</figcaption></figure>
+<p><strong>高层思路</strong>（High level idea）：</p>
 <ul>
-<li><strong>ZeRO（Zero Redundancy Optimizer）核心思想</strong>：将显存中最昂贵的状态（Optimizer States、Gradients、Parameters）在数据并行卡之间<strong>切分（Shard）</strong>，并利用 <strong>All-Reduce = Reduce-Scatter + All-Gather</strong> 的等价性来避免增加通信量。</li>
-<li>图中对比了在 $K=12$、模型参数量 $\Psi=7.5\text{B}$、数据并行度 $N_d=64$ 时的单卡静态显存消耗：
+<li>将<strong>优化器状态</strong>（一阶矩 + 二阶矩，及 FP32 主权重）均匀切分到所有 GPU 上；</li>
+<li>每张 GPU 仍然持有完整的参数和梯度；</li>
+<li>每个工作进程（worker）只负责更新与其所持分片对应的那一部分参数。</li>
+</ul>
+<p>如图所示，在 $\Psi=7.5\text{B}, K=12, N_d=64$ 下，单卡显存从 Baseline 的 $120\text{ GB}$ 骤降至 $P_{os}$ 的 $31.4\text{ GB}$。</p>
+<h3 id="slide-20-zero-stage-1-的工作流程">Slide 20 · ZeRO Stage 1 的工作流程</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-20.jpg" alt="Slide 20：ZeRO Stage 1 四步执行流程与通信原语" loading="lazy" /><figcaption>Slide 20：ZeRO Stage 1 四步执行流程与通信原语</figcaption></figure>
 <ul>
-<li><strong>Baseline（DDP）</strong>：$(2 + 2 + K)\Psi = 16\Psi = \mathbf{120\text{ GB}}$（单卡 80GB H100 直接爆显存）。</li>
-<li><strong>$P_{os}$（ZeRO Stage 1，切分优化器状态）</strong>：$2\Psi + 2\Psi + \frac{K\Psi}{N_d} = \mathbf{31.4\text{ GB}}$。</li>
-<li><strong>$P_{os+g}$（ZeRO Stage 2，再切分梯度）</strong>：$2\Psi + \frac{(2+K)\Psi}{N_d} = \mathbf{16.6\text{ GB}}$。</li>
-<li><strong>$P_{os+g+p}$（ZeRO Stage 3，全切分含参数）</strong>：$\frac{(2+2+K)\Psi}{N_d} = \mathbf{1.9\text{ GB}}$。</li>
+<li><strong>Step 1</strong>：每张 GPU 在自己分到的批次子集上计算完整的梯度。</li>
+<li><strong>Step 2</strong>：对梯度执行 <strong>Reduce-Scatter</strong>（如图中 4 个 rank 归约后各自只保留自己负责的 $\text{out0}$–$\text{out3}$）——产生 $1 \times \#\text{params}$ 的通信量。</li>
+<li><strong>Step 3</strong>：每台机器仅利用自己分到的梯度分片与本地优化器状态，更新自己所负责的那部分参数。</li>
+<li><strong>Step 4</strong>：对更新后的参数执行 <strong>All-Gather</strong>（如图中 4 个 rank 将各自更新好的分片汇聚还原为完整参数）——产生 $1 \times \#\text{params}$ 的通信量。</li>
 </ul>
-</li>
-</ul>
-<h3 id="slide-19zero-stage-1优化器状态切分optimizer-state-sharding">Slide 19：ZeRO Stage 1——优化器状态切分（Optimizer State Sharding）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-19.jpg" alt="Slide 19" loading="lazy" /><figcaption>Slide 19</figcaption></figure>
-<ul>
-<li><strong>高层思想</strong>：
-<ul>
-<li>将优化器状态（FP32 主权重 + 一阶/二阶动量）均匀切分到 $N_d$ 张 GPU 上。</li>
-<li>每张 GPU 仍然保留完整的 BF16 参数与梯度副本。</li>
-<li>每个 worker 仅负责更新与自己所持有的那一段优化器状态相对应的<strong>参数子集（1/$N_d$）</strong>。</li>
-</ul>
-</li>
-<li>显存公式：$2\Psi + 2\Psi + \frac{K\Psi}{N_d}$（7.5B 模型在 64 卡下从 120GB 降至 31.4GB）。</li>
-</ul>
-<h3 id="slide-20zero-stage-1-的四步执行流程">Slide 20：ZeRO Stage 1 的四步执行流程</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-20.jpg" alt="Slide 20" loading="lazy" /><figcaption>Slide 20</figcaption></figure>
-<p>ZeRO Stage 1 的单步训练精确分为以下四步：</p>
-<ul>
-<li><strong>Step 1</strong>：每张 GPU 在各自的局部微批（subset of the batch）上独立执行前向与反向传播，算出完整的局部梯度。</li>
-<li><strong>Step 2</strong>：对梯度执行 <strong>Reduce-Scatter</strong>——每张 GPU 仅接收属于自己负责的那 $1/N_d$ 段参数的归约求和梯度。此步通信量为 $\#\text{params}$（即 $\Psi$）。</li>
-<li><strong>Step 3</strong>：每张 GPU 仅使用自己持有的梯度分片与优化器状态分片，就地更新自己负责的那部分参数。</li>
-<li><strong>Step 4</strong>：对更新后的参数执行 <strong>All-Gather</strong>——每张 GPU 将自己更新好的参数分片广播收集给全组，恢复完整参数副本。此步通信量同样为 $\#\text{params}$（$\Psi$）。</li>
-</ul>
-<h3 id="slide-21zero-stage-1-与朴素-ddp-的对比">Slide 21：ZeRO Stage 1 与朴素 DDP 的对比</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-21.jpg" alt="Slide 21" loading="lazy" /><figcaption>Slide 21</figcaption></figure>
+<h3 id="slide-21-对比-zero-stage-1-与朴素数据并行">Slide 21 · 对比 ZeRO Stage 1 与朴素数据并行</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-21.jpg" alt="Slide 21：Naïve DDP 与 ZeRO Stage 1 对比表" loading="lazy" /><figcaption>Slide 21：Naïve DDP 与 ZeRO Stage 1 对比表</figcaption></figure>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">对比维度</th>
-<th style="text-align:left">朴素 DDP (Naïve DDP)</th>
+<th style="text-align:left">Naïve DDP（朴素数据并行）</th>
 <th style="text-align:left">ZeRO Stage 1</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align:left"><strong>通信原语</strong></td>
-<td style="text-align:left">1 次 <code>All-Reduce</code>（梯度）</td>
-<td style="text-align:left">1 次 <code>Reduce-Scatter</code>（发送归约梯度）+ 1 次 <code>All-Gather</code>（收集参数）</td>
+<td style="text-align:left">1 次 All-Reduce（同步梯度）</td>
+<td style="text-align:left">1 次 Reduce-Scatter（分发梯度）+ 1 次 All-Gather（收集参数）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>总通信量</strong></td>
+<td style="text-align:left"><strong>通信总量</strong></td>
 <td style="text-align:left">$2 \times \#\text{params}$</td>
 <td style="text-align:left">$2 \times \#\text{params}$</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>静态显存</strong></td>
+<td style="text-align:left"><strong>单卡显存</strong></td>
 <td style="text-align:left">$(4 + K) \times \#\text{params}$</td>
 <td style="text-align:left">$(4 + K / N_{\text{gpu}}) \times \#\text{params}$</td>
 </tr>
 </tbody>
 </table></div>
 <ul>
-<li><strong>核心结论</strong>：在带宽受限（Bandwidth-limited）的大模型体制下，ZeRO Stage 1 几乎是<strong>免费的显存红利（Free memory wins）</strong>——通信量与 DDP 完全一致，却白白省下了绝大部分优化器状态显存。</li>
+<li><strong>结论</strong>：在带宽受限体制下，<strong>ZeRO Stage 1 是完全免费（free）的显存收益</strong>。</li>
 </ul>
-<h3 id="slide-22zero-stage-2向梯度切分的自然延伸">Slide 22：ZeRO Stage 2——向梯度切分的自然延伸</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-22.jpg" alt="Slide 22" loading="lazy" /><figcaption>Slide 22</figcaption></figure>
+<h3 id="slide-22-zero-stage-2向梯度切分的自然延伸">Slide 22 · ZeRO Stage 2：向梯度切分的自然延伸</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-22.jpg" alt="Slide 22：ZeRO Stage 2 梯度切分示意图" loading="lazy" /><figcaption>Slide 22：ZeRO Stage 2 梯度切分示意图</figcaption></figure>
+<p>受 Stage 1 成功的鼓舞，我们继续把更多数据切分出去（如图所示，$P_{os+g}$ 的单卡显存进一步降至 $2\Psi + \frac{(2+K)\Psi}{N_d} = 16.6\text{ GB}$）：</p>
 <ul>
-<li>既然 Stage 1 如此成功，可以进一步把<strong>梯度（图中橙色/粉色条块）</strong>也切分到各台机器上，不保留完整梯度向量：
+<li><strong>高层思路</strong>：
 <ul>
-<li>显存占用从 $2\Psi + 2\Psi + \frac{K\Psi}{N_d}$ 降至 $2\Psi + \frac{(2+K)\Psi}{N_d}$（7.5B 模型 64 卡下从 31.4GB 降至 <strong>16.6GB</strong>）。</li>
+<li>将<strong>梯度</strong>（图中粉色/橙色薄条）也切分存储在各台机器上；</li>
+<li>复用与 Stage 1 大致相同的切分与通信技巧。</li>
 </ul>
 </li>
-<li><strong>实现复杂度</strong>：不能在显存中一次性实例化完整的梯度向量，但因为仍是数据并行，每个 worker 在反向传播过程中又必须逐层算出全模型梯度（compute a full gradient）。</li>
+<li><strong>新增复杂度</strong>：任何时刻我们都不能在单卡上实例化完整的梯度向量，但因为仍处于数据并行范式下，每个 worker 又必须对所有层计算出完整的梯度。</li>
 </ul>
-<h3 id="slide-23zero-stage-2-的增量归约与即时释放机制">Slide 23：ZeRO Stage 2 的增量归约与即时释放机制</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-23.jpg" alt="Slide 23" loading="lazy" /><figcaption>Slide 23</figcaption></figure>
-<p>为在不实例化全量梯度的前提下完成更新，ZeRO Stage 2 采用逐层增量通信：</p>
+<h3 id="slide-23-zero-stage-2-的工作流程">Slide 23 · ZeRO Stage 2 的工作流程</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-23.jpg" alt="Slide 23：ZeRO Stage 2 逐层反向归约与释放流程" loading="lazy" /><figcaption>Slide 23：ZeRO Stage 2 逐层反向归约与释放流程</figcaption></figure>
 <ul>
-<li><strong>Step 1</strong>：所有 GPU 沿着计算图逐层反向传播（go backward incrementally）：
+<li><strong>Step 1</strong>：所有进程沿计算图<strong>增量式（逐层）反向传播</strong>：
 <ul>
-<li><strong>Step 1a</strong>：一旦算出某一层的梯度，立刻执行 <strong>Reduce</strong>（或针对该层参数桶的 Reduce-Scatter）将梯度累加发送到负责该层的对应 worker。</li>
-<li><strong>Step 1b</strong>：一旦该层梯度在反向传播中不再被下游依赖，<strong>立刻释放（immediately free）</strong> 非本卡负责的梯度显存。</li>
+<li><strong>Step 1a</strong>：刚算完某一层的梯度，立刻执行 <strong>Reduce</strong>（如图所示将 4 个 rank 该层梯度归约发送至对应的负责 worker，如 rank 2）；</li>
+<li><strong>Step 1b</strong>：一旦该层梯度在反向计算图中不再需要，立即释放其显存。</li>
 </ul>
 </li>
-<li><strong>Step 2</strong>：每张 GPU 利用归约后的本卡梯度分片与优化器状态分片更新参数。</li>
-<li><strong>Step 3</strong>：执行 <strong>All-Gather</strong> 同步最新完整参数。</li>
+<li><strong>Step 2</strong>：每台机器使用自己归约得到的梯度分片与优化器状态，更新各自负责的参数分片。</li>
+<li><strong>Step 3</strong>：对更新后的参数执行 <strong>All-Gather</strong>（如图所示将各 rank 更新后的分片重新汇聚为完整参数）。</li>
 </ul>
-<h3 id="slide-24zero-stage-3即-fsdp切分一切shard-everything">Slide 24：ZeRO Stage 3（即 FSDP）——切分一切（Shard Everything）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-24.jpg" alt="Slide 24" loading="lazy" /><figcaption>Slide 24</figcaption></figure>
+<h3 id="slide-24-zero-stage-3又称-fsdp切分一切">Slide 24 · ZeRO Stage 3（又称 FSDP）：切分一切</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-24.jpg" alt="Slide 24：ZeRO Stage 3 全量切分显存示意图" loading="lazy" /><figcaption>Slide 24：ZeRO Stage 3 全量切分显存示意图</figcaption></figure>
+<p>到目前为止，我们几乎是免费拿到了所有显存收益……现在让我们尝试彻底解决所有显存瓶颈（如图所示，$P_{os+g+p}$ 将单卡显存压低至 $\frac{(2+2+K)\Psi}{N_d} = 1.9\text{ GB}$）：</p>
 <ul>
-<li><strong>高层思想</strong>：把<strong>所有静态状态——包括模型参数本身（蓝色条块）</strong>全部切分！每张卡静态只保存 $\frac{(2+2+K)\Psi}{N_d}$（7.5B 模型 64 卡下仅需 <strong>1.9GB</strong>）。</li>
-<li>沿用“增量通信与计算重叠”的核心思想：在沿着计算图前向和反向步进时，<strong>按需请求（All-Gather）</strong>当前层的完整参数，算完立刻释放，再请求下一层。</li>
-<li><strong>核心问题</strong>：这样频繁地拉取和释放参数，能否做到低开销（low overhead）？</li>
-</ul>
-<h3 id="slide-25zero-stage-3-fsdp-工作流程简化版">Slide 25：ZeRO Stage 3 / FSDP 工作流程（简化版）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-25.jpg" alt="Slide 25" loading="lazy" /><figcaption>Slide 25</figcaption></figure>
+<li><strong>高层思路</strong>：
 <ul>
-<li>图中展示了 PyTorch FSDP（Fully Sharded Data Parallel）教程的经典执行流：
-<ul>
-<li><strong>前向阶段（每个 FSDP Instance / 层块）</strong>：<code>LOAD-MODEL SHARD</code> $\rightarrow$ <code>ALL-GATHER</code>（聚合当前块完整权重）$\rightarrow$ <code>FORWARD (LOCAL)</code> $\rightarrow$ <code>FREE FULL WEIGHTS</code>（算完立即释放非本卡权重分片）。</li>
-<li><strong>反向阶段</strong>：再次 <code>ALL-GATHER</code> 聚合当前块完整权重 $\rightarrow$ <code>BACKWARD (LOCAL)</code> 计算激活梯度与权重梯度 $\rightarrow$ <code>REDUCE-SCATTER</code>（同步并切分梯度）$\rightarrow$ <code>FREE FULL WEIGHTS</code>。</li>
-<li><strong>更新阶段</strong>：仅在各自保留的 $1/N_d$ 局部权重、梯度和优化器分片上执行 <code>UPDATE WEIGHTS (LOCAL)</code>。</li>
+<li>切分<strong>一切</strong>——包括<strong>模型参数</strong>本身！</li>
+<li>沿用相同的“增量式通信与计算”（incremental communication / computation）思想；</li>
+<li>在遍历计算图的过程中，按需请求并发送当前层所需的参数。</li>
 </ul>
 </li>
-<li><strong>通信代价</strong>：总共包含 <strong>2 次 All-Gather（前向 1 次 + 反向 1 次）</strong> 和 <strong>1 次 Reduce-Scatter（反向 1 次）</strong>，总通信量从 $2\Psi$ 上升至 <strong>$3\Psi$</strong>（即 DDP 的 $1.5\times$）。</li>
+<li><strong>关键问题</strong>：能否以足够低的开销实现这一点？</li>
 </ul>
-<h3 id="slide-26fsdp-zero-stage-3-的真实执行时间线计算与通信重叠">Slide 26：FSDP / ZeRO Stage 3 的真实执行时间线——计算与通信重叠</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-26.jpg" alt="Slide 26" loading="lazy" /><figcaption>Slide 26</figcaption></figure>
-<p>以三层简单网络 $(W_1 W_0 + W_2 W_0)x = y$ 为例（引自 PyTorch FSDP 论文 <code>arXiv:2304.11277</code>），真实 GPU 流调度包含两个关键工程机制：</p>
+<h3 id="slide-25-zero-stage-3fsdp的工作原理简化版">Slide 25 · ZeRO Stage 3（FSDP）的工作原理（简化版）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-25.jpg" alt="Slide 25：PyTorch FSDP 教程执行流程图" loading="lazy" /><figcaption>Slide 25：PyTorch FSDP 教程执行流程图</figcaption></figure>
+<p>图示来自 PyTorch 官方 FSDP 教程（<code>https://pytorch.org/tutorials/intermediate/FSDP_tutorial.html</code>），展示了两个 FSDP rank 协同执行各 FSDP 实例（每个实例封装若干层）的完整闭环：</p>
+<ol>
+<li><strong>前向阶段</strong>：加载本卡模型参数分片（若启用 CPU Offload 则从 CPU 加载）→ 执行 <strong>All-Gather</strong> 聚合当前模块的完整权重 → 在本地数据分片上执行 <strong>Forward（Local）</strong> → 立刻 <strong>Free Full Weights</strong> 释放非本卡负责的参数。</li>
+<li><strong>反向阶段</strong>：再次执行 <strong>All-Gather</strong> 重新获取当前模块的完整权重 → 执行 <strong>Backward（Local）</strong> 计算局部梯度 → 执行 <strong>Reduce-Scatter</strong> 同步并切分梯度 → 立刻 <strong>Free Full Weights</strong>（若启用 CPU Offload 则将梯度卸载至 CPU）。</li>
+<li><strong>参数更新</strong>：遍历完所有 FSDP 实例后，各 rank 在本地执行 <strong>Update Weights（Local）</strong>。</li>
+</ol>
 <ul>
-<li><strong>增量计算/通信与即时释放</strong>：参数与梯度用完即释，仅在计算流当前 FSDP Unit 窗口内短暂存在全量权重。</li>
-<li><strong>双流异步重叠（Overlapping communication and computation）</strong>：GPU 维护独立的<strong>计算流（GPU Comp. Stream）</strong>与<strong>通信流（GPU Comm. Stream）</strong>：
+<li><strong>通信总开销</strong>：<strong>2 次 All-Gather</strong>（前向一次、反向一次，各约 $\#\text{params}$）+ <strong>1 次 Reduce-Scatter</strong>（同步梯度，约 $\#\text{params}$），总计约 $3 \times \#\text{params}$。</li>
+</ul>
+<h3 id="slide-26-fsdp-zero-stage-3-的真实运行图景">Slide 26 · FSDP / ZeRO Stage 3 的真实运行图景</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-26.jpg" alt="Slide 26：FSDP 计算与通信流重叠时间线图" loading="lazy" /><figcaption>Slide 26：FSDP 计算与通信流重叠时间线图</figcaption></figure>
+<p>通过一个具体的 FSDP 计算图样例 $(W_1 W_0 + W_2 W_0)x = y$，观察实际系统中的两大核心机制（来源：<code>https://arxiv.org/pdf/2304.11277.pdf</code>）：</p>
 <ul>
-<li>在计算 <code>FWD0</code> 的同时，通信流提前预取（<code>AG1</code>）下一单元权重；计算 <code>FWD1</code> 时预取 <code>AG2</code>；</li>
-<li>反向计算 <code>BWD2</code> 结束后立即发起 <code>RS2</code>，同时预取下一段所需的 <code>AG1</code>，从而将通信开销几乎完全掩盖在矩阵计算背后。</li>
+<li><strong>增量式计算与通信</strong>（Incremental computation / communication）：参数与梯度按需请求/发送，用完即刻释放（图中黄色竖条标注 <code>Parameter Free</code>）。</li>
+<li><strong>计算与通信重叠</strong>（Overlapping communication and computation）：CPU 提前向 GPU 的独立计算流（GPU Comp. Stream）与通信流（GPU Comm. Stream）下发任务——在前向计算 <code>FWD0</code> 进行的同时，通信流并行预取下一单元的 <code>AG1</code>、<code>AG2</code>，反向阶段则在 <code>BWD2</code>、<code>BWD1</code>、<code>BWD0</code> 执行间隙并行穿插 <code>RS2</code>、<code>AG1</code>、<code>RS1</code>、<code>RS0</code>，从而将通信延迟掩盖在计算时间之后。</li>
 </ul>
-</li>
-</ul>
-<h3 id="slide-27zero-系列总结通信开销与工程简洁性">Slide 27：ZeRO 系列总结——通信开销与工程简洁性</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-27.jpg" alt="Slide 27" loading="lazy" /><figcaption>Slide 27</figcaption></figure>
+<h3 id="slide-27-zero-各阶段小结核心价值何在">Slide 27 · ZeRO 各阶段小结：核心价值何在？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-27.jpg" alt="Slide 27：DDP 与 ZeRO 1-3 通信开销总结" loading="lazy" /><figcaption>Slide 27：DDP 与 ZeRO 1-3 通信开销总结</figcaption></figure>
+<p>传统分布式数据并行（DDP）的通信开销为 $2 \times \#\text{params}$。那么 ZeRO 各阶段如何？</p>
 <ul>
-<li>朴素 DDP 的通信开销为 $2 \times \#\text{params}$。</li>
-<li><strong>ZeRO 各阶段对比</strong>：
-<ul>
-<li><strong>ZeRO Stage 1</strong>：$2 \times \#\text{params}$——完全“免费”的显存收益，几乎任何分布式训练都应该开启。</li>
-<li><strong>ZeRO Stage 2</strong>：$2 \times \#\text{params}$——忽略微小调度开销外几乎“免费”。</li>
-<li><strong>ZeRO Stage 3（FSDP）</strong>：$3 \times \#\text{params}$——仅增加 $1.5\times$ 通信量（忽略小张量延迟），依然非常划算！</li>
+<li><strong>ZeRO Stage 1</strong>：通信量 $2 \times \#\text{params}$ —— <strong>完全免费！</strong> 你几乎随时都应该开启它。</li>
+<li><strong>ZeRO Stage 2</strong>：通信量 $2 \times \#\text{params}$ —— <strong>几乎免费</strong>（忽略少量调度开销）。</li>
+<li><strong>ZeRO Stage 3</strong>：通信量 $3 \times \#\text{params}$ —— 仅为 $1.5\times$ 通信量，代价完全可以接受（忽略小张量延迟问题）。</li>
+<li><strong>工程简洁性</strong>：FSDP 在概念上非常清晰，只需为模型块编写一个 FSDP 包装器（block wrapper）即可接入。</li>
 </ul>
-</li>
-<li>工程实现上概念极简：只需给模型各子模块套一层 FSDP Block Wrapper 即可。</li>
-</ul>
-<h3 id="slide-28zero-实战测算8a100-80gb-究竟能塞下多大参数模型">Slide 28：ZeRO 实战测算——8×A100 80GB 究竟能塞下多大参数模型？</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-28.jpg" alt="Slide 28" loading="lazy" /><figcaption>Slide 28</figcaption></figure>
-<ul>
-<li>如果采用纯 BF16 训练（配合 Kahan 求和消除低精度累加误差），优化器状态显存可以进一步瘦身。假设除 4 字节主权重外全部使用 BF16（即每参数共 $2(\text{param}) + 2(\text{grad}) + 4(\text{master}) + 2(m) + 2(v) = \mathbf{12\text{ bytes/param}}$，注：幻灯片上按 $2(\text{param}) + 10(\text{grad+state})$ 记为 12 B/param，若为 8×A100 80GB，总显存 640GB、单卡 80GB）：</li>
-</ul>
+<h3 id="slide-28-zero-实战测算模型能装下吗">Slide 28 · ZeRO 实战测算：模型能装下吗？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-28.jpg" alt="Slide 28：8 卡 A100 80GB 下 ZeRO 各阶段最大可训练模型规模表" loading="lazy" /><figcaption>Slide 28：8 卡 A100 80GB 下 ZeRO 各阶段最大可训练模型规模表</figcaption></figure>
+<p>采用纯 BF16 训练（配合 Kahan 求和补偿精度）在工程上可行，且优化器状态占用更轻。假设除 FP32 主权重外其余全部采用 BF16，即每个参数总共占 <strong>12 字节</strong>（2 字节 BF16 参数 + 2 字节 BF16 梯度 + 8 字节优化器状态，其中含 4 字节 FP32 主权重与各 2 字节的 BF16 一、二阶矩）。</p>
+<p>在单台 <strong>8 × A100 80GB</strong> 机器（单卡 80 GB）上，不计激活显存时各方案可容纳的最大参数规模如下：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">方法</th>
-<th style="text-align:left">单机 8×A100 80GB 可容纳最大参数量</th>
-<th style="text-align:left">每参数单卡显存公式（B/param）</th>
+<th style="text-align:left">方案</th>
+<th style="text-align:center">最大参数规模（params）</th>
+<th style="text-align:left">单卡每参数字节数公式（B/param）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>Baseline (DDP)</strong></td>
-<td style="text-align:left">$80 / 12 \approx \mathbf{6.66\text{ B}}$</td>
+<td style="text-align:left"><strong>Baseline</strong></td>
+<td style="text-align:center">$6.66\dots\text{ B}$</td>
 <td style="text-align:left">$12$</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>ZeRO Stage 1</strong></td>
-<td style="text-align:left">$80 / 5 = \mathbf{16\text{ B}}$（注：表内按 $2(\text{p}) + 2(\text{g}) + 8/8 = 5$ B/param 计，对应 FP32 master+m+v 共 8B 切分 8 卡）</td>
-<td style="text-align:left">$5$（按表内估算：$2+2+8/8$）</td>
+<td style="text-align:center">$16\text{ B}$</td>
+<td style="text-align:left">$5$（即 $2 + 2 + 8/8$）</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>ZeRO Stage 2</strong></td>
-<td style="text-align:left">$80 / 3.25 \approx \mathbf{24.62\text{ B}}$</td>
-<td style="text-align:left">$2\text{ (param)} + \frac{10\text{ (grad+state)}}{8} = 3.25$</td>
+<td style="text-align:center">$24.62\text{ B}$</td>
+<td style="text-align:left">$2\text{ (param)} + (10\text{ (grad+state)}) / 8 = 3.25$</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>ZeRO Stage 3</strong></td>
-<td style="text-align:left">$80 / 1.5 \approx \mathbf{53.33\text{ B}}$</td>
-<td style="text-align:left">$\frac{12}{8} = 1.5$</td>
+<td style="text-align:center">$53.33\text{ B}$</td>
+<td style="text-align:left">$12 / 8 = 1.5$</td>
 </tr>
 </tbody>
 </table></div>
-<p><em>(注：幻灯片表格第 2 行“5 B/param”与第 3 行“2 + 10/8”在原课件估算时分别取了不同的 optimizer 字节基准，核心传达的是从 6.6B $\rightarrow$ 16B $\rightarrow$ 24.6B $\rightarrow$ 53.3B 的逐级容量跃迁；真实训练还必须为激活值预留大量显存！)</em></p>
-<h3 id="slide-29数据并行的遗留难题一算力缩放上限与临界-batch-size">Slide 29：数据并行的遗留难题一——算力缩放上限与临界 Batch Size</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-29.jpg" alt="Slide 29" loading="lazy" /><figcaption>Slide 29</figcaption></figure>
-<p>即便加上 ZeRO-3，纯数据并行依然存在两大硬伤。首先是<strong>算力缩放瓶颈</strong>：</p>
+<h3 id="slide-29-数据并行的遗留问题一算力扩展与批大小瓶颈">Slide 29 · 数据并行的遗留问题（一）：算力扩展与批大小瓶颈</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-29.jpg" alt="Slide 29：临界批大小与训练速度收益递减曲线" loading="lazy" /><figcaption>Slide 29：临界批大小与训练速度收益递减曲线</figcaption></figure>
 <ul>
-<li>数据并行要求 <strong>机器/卡数必须严格小于全局 Batch Size</strong>（$\#\text{machines} < B$），且当卡数逼近 $B$ 时每卡分摊到的样本过少，通信开销占比急剧飙升。</li>
-<li><strong>大 Batch Size 的边际收益递减</strong>：图中引用 McCandlish et al. 的梯度噪声尺度（Gradient Noise Scale, $\mathcal{B}$）曲线（横轴 $B/\mathcal{B}$，纵轴相对训练速度 $\epsilon_{\text{opt}}(B)/\epsilon_{\max}$）：
+<li>在纯数据并行下，必须满足 <strong>$\#\text{machines} < \text{batch size}$</strong>（且当机器数逼近批大小时，每卡仅分得极少样本，通信开销占比急剧升高）。</li>
+<li>与此同时，增大批大小存在<strong>收益递减</strong>（diminishing returns）。</li>
+<li><strong>图示解析（Predicted Training Speed）</strong>：纵轴为最优有效训练速度归一化值 $\epsilon_{\text{opt}}(B) / \epsilon_{\max}$，横轴为批大小与梯度噪声尺度之比 $B / \mathcal{B}$（临界批大小比率），虚线位于 $B / \mathcal{B} = 10^0 = 1$：
 <ul>
-<li>当 $B \ll \mathcal{B}$ 时处于 <strong>Perfect scaling</strong>（线性加速区）；</li>
-<li>当 $B > \mathcal{B}$ 时进入 <strong>Ineffective scaling</strong>（无效缩放区）——继续增大全局 Batch Size 并不会加速收敛，只会白白浪费算力。</li>
+<li>虚线左侧（$B \ll \mathcal{B}$）：处于<strong>完美扩展区</strong>（Perfect scaling），加大批大小可近线性加速训练；</li>
+<li>虚线右侧（$B \gg \mathcal{B}$）：进入<strong>低效扩展区</strong>（Ineffective scaling），继续放大全局批大小几乎不再加快收敛，导致算力浪费。</li>
 </ul>
 </li>
 </ul>
-<h3 id="slide-30数据并行的遗留难题二模型与激活值依然塞不下">Slide 30：数据并行的遗留难题二——模型与激活值依然塞不下</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-30.jpg" alt="Slide 30" loading="lazy" /><figcaption>Slide 30</figcaption></figure>
-<p>第二个硬伤是<strong>显存与扩展效率</strong>：</p>
+<h3 id="slide-30-数据并行的遗留问题二超大模型依然装不下且扩展退化">Slide 30 · 数据并行的遗留问题（二）：超大模型依然装不下且扩展退化</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-30.jpg" alt="Slide 30：ZeRO-3 与 PTD-P 在 175B 和 530B 模型上的单卡算力吞吐对比" loading="lazy" /><figcaption>Slide 30：ZeRO-3 与 PTD-P 在 175B 和 530B 模型上的单卡算力吞吐对比</figcaption></figure>
 <ul>
-<li>ZeRO Stage 1 和 Stage 2 无法让最大参数量随集群无限线性缩放。</li>
-<li><strong>ZeRO Stage 3 虽然切分了静态参数，但完全不减少激活值显存（Activation memory）</strong>！随着批大小或序列长度增长，激活值会迅速撑爆显存；同时在千卡规模、固定全局 Batch Size 下，纯 ZeRO-3 需要频繁跨机拉取全量权重，通信无法被极小的局部微批计算掩盖。</li>
-<li>图中（来自 Megatron-LM 论文）对比了 175B 与 530B 模型从 768 卡扩至 2000+ 卡的单卡实测算力：纯 <strong>ZeRO-3</strong> 随卡数增加单卡吞吐从 ~140 TFLOP/s 暴跌至 &lt;50 TFLOP/s；而结合模型并行的 <strong>PTD-P（3D 并行）</strong> 始终保持 ~150–170 TFLOP/s 的平稳高利用率。因此必须引入更好的模型切分方式！</li>
+<li><strong>ZeRO Stage 1 和 Stage 2</strong> 无法让参数显存随 GPU 数量无限扩展。</li>
+<li><strong>ZeRO Stage 3</strong> 原则上能切分静态参数，但<strong>无法减少激活值显存</strong>（does not reduce activation memory），且在超大规模固定全局批大小下通信开销会拖垮效率。</li>
+<li><strong>图示解析</strong>：横轴为 GPU 数量（768 至超过 1920），纵轴为单卡实测算力（Achieved teraFLOP/s per GPU）：
+<ul>
+<li>橙色曲线（<strong>PTD-P</strong>，即流水线 + 张量 + 数据 3D 并行）在 175B 与 530B 模型上均保持平坦高位（约 140–170 TFLOP/s）；</li>
+<li>蓝色曲线（纯 <strong>ZeRO-3</strong>）随 GPU 数量增加急剧下滑，从约 145 TFLOP/s 暴跌至不足 50 TFLOP/s。</li>
+</ul>
+</li>
+<li><strong>结论</strong>：我们需要更好的模型切分方法。</li>
 </ul>
 <hr>
-<h2 id="part-2续模型并行流水线张量与序列并行slide-3149">Part 2（续）：模型并行——流水线、张量与序列并行（Slide 31–49）</h2>
-<h3 id="slide-31超越数据并行模型并行model-parallelism">Slide 31：超越数据并行——模型并行（Model Parallelism）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-31.jpg" alt="Slide 31" loading="lazy" /><figcaption>Slide 31</figcaption></figure>
+<h2 id="part-2b模型并行流水线并行与张量并行">Part 2B：模型并行——流水线并行与张量并行</h2>
+<h3 id="slide-31-超越数据并行模型并行概览">Slide 31 · 超越数据并行：模型并行概览</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-31.jpg" alt="Slide 31：模型并行定义与三种切分方式" loading="lazy" /><figcaption>Slide 31：模型并行定义与三种切分方式</figcaption></figure>
+<p>利用<strong>模型并行</strong>（model parallelism）在不改变全局批大小的前提下扩展显存容量：</p>
 <ul>
-<li><strong>核心目标</strong>：在不改变（不盲目扩大）全局 Batch Size 的前提下，按模型结构本身切分显存与算力。</li>
 <li><strong>什么是模型并行？</strong>
 <ul>
-<li>它同样把模型参数切分到多张 GPU 上（与 ZeRO-3 相似）；</li>
-<li><strong>本质区别</strong>：模型并行在机器间<strong>通信的是激活值（Activations）</strong>，而 ZeRO-3 通信的是模型参数（Parameters）。</li>
+<li>它同样把模型参数切分到多张 GPU 上（这一点与 ZeRO-3 相似）；</li>
+<li>但它在设备间通信的是<strong>激活值</strong>（activations），而 ZeRO-3 传输的是<strong>模型参数</strong>（params）。</li>
 </ul>
 </li>
-<li>本讲涵盖三种截然不同的模型切分方式：
+<li>本讲覆盖三种模型并行方式，分别对应三种不同的模型切分维度：
 <ol>
-<li><strong>流水线并行（Pipeline Parallel）</strong>——按“深度（层数）”切分。</li>
-<li><strong>张量并行 + 序列并行（Tensor Parallel + Sequence Parallel）</strong>——按“宽度（矩阵维度）”切分。</li>
-<li><strong>专家并行（Expert Parallel）</strong>——按 MoE“专家模块”路由切分。</li>
+<li><strong>流水线并行</strong>（Pipeline parallel）</li>
+<li><strong>张量并行</strong>（Tensor parallel）+ <strong>序列并行</strong>（Sequence parallel）</li>
+<li><strong>专家并行</strong>（Expert parallel）</li>
 </ol>
 </li>
 </ul>
-<h3 id="slide-32朴素逐层并行layer-wise-parallel">Slide 32：朴素逐层并行（Layer-wise Parallel）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-32.jpg" alt="Slide 32" loading="lazy" /><figcaption>Slide 32</figcaption></figure>
+<h3 id="slide-32-按层切分并行layer-wise-parallel">Slide 32 · 按层切分并行（Layer-wise Parallel）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-32.jpg" alt="Slide 32：按层切分并行的前反向激活与梯度传递示意图" loading="lazy" /><figcaption>Slide 32：按层切分并行的前反向激活与梯度传递示意图</figcaption></figure>
 <ul>
-<li>最直观的切分是<strong>按层切分（Layer-wise parallel）</strong>：将模型第 0、1、2、3 层分别放置在 GPU 0、GPU 1、GPU 2、GPU 3 上。</li>
-<li>前向传播时，GPU 0 算完 Layer 0 后将输出激活值发送给 GPU 1，依次向后传递；反向传播时，梯度再沿反方向从 GPU 3 逐级传回 GPU 0。</li>
+<li><strong>按层并行</strong>（Layer-wise parallel）沿网络深度切分各层，将连续的若干层子集分别分配给不同 GPU（如图所示，Layer 0 分配给 GPU 0，Layer 1 给 GPU 1，Layer 2 给 GPU 2，Layer 3 给 GPU 3）。</li>
+<li>前向传播时将激活值（forward，红色箭头）顺序向右传递；反向传播时将局部激活梯度（backward，蓝色箭头）逆序向左传回。</li>
 </ul>
-<h3 id="slide-33逐层并行的致命缺陷严重的气泡闲置">Slide 33：逐层并行的致命缺陷——严重的气泡闲置</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-33.jpg" alt="Slide 33" loading="lazy" /><figcaption>Slide 33</figcaption></figure>
+<h3 id="slide-33-按层切分并行的致命缺陷">Slide 33 · 按层切分并行的致命缺陷</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-33.jpg" alt="Slide 33：朴素按层并行的极低硬件利用率时间线" loading="lazy" /><figcaption>Slide 33：朴素按层并行的极低硬件利用率时间线</figcaption></figure>
+<p>按层并行的硬件利用率<strong>极其糟糕</strong>（terrible）：</p>
 <ul>
-<li>朴素逐层并行的硬件利用率极其惨烈：在 $n$ 张 GPU 上，每张 GPU 只有 <strong>$1/n$ 的时间处于工作状态</strong>。</li>
-<li>如图中时间轴所示：GPU 0 执行完 $F_0$ 后，必须干等 $F_1 \rightarrow F_2 \rightarrow F_3 \rightarrow B_3 \rightarrow B_2 \rightarrow B_1$ 全部依次走完，才能执行 $B_0$ 并与大家同步 <code>Update</code>。绝大多数时间内，其余 $n-1$ 张卡都在空转等待（Idle）。</li>
+<li>在 $n$ 张 GPU 上，每张 GPU 只有 $\dfrac{1}{n}$ 的时间处于活跃计算状态。</li>
+<li>如图所示（4 张 GPU 从下至上依次执行 $F_0$ 前向，再从顶层 GPU 依次执行 $B_0$ 反向，最后同步 <code>Update</code>），任意时刻只有一张 GPU 在干活，其余 GPU 绝大多数时间都在空转等待反向传播回传。</li>
 </ul>
-<h3 id="slide-34解决方案流水线并行pipeline-parallelism-gpipe">Slide 34：解决方案——流水线并行（Pipeline Parallelism / GPipe）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-34.jpg" alt="Slide 34" loading="lazy" /><figcaption>Slide 34</figcaption></figure>
+<h3 id="slide-34-解决方案流水线并行pipeline-parallel">Slide 34 · 解决方案：流水线并行（Pipeline Parallel）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-34.jpg" alt="Slide 34：基于微批次的 GPipe 流水线并行时间线与气泡比率" loading="lazy" /><figcaption>Slide 34：基于微批次的 GPipe 流水线并行时间线与气泡比率</figcaption></figure>
 <ul>
-<li><strong>核心解法</strong>：将一个 Batch 进一步切分为多个更小的<strong>微批（Micro-batches）</strong>（图中以 $n_{\text{micro}} = 4$ 个微批、$n_{\text{stages}} = 4$ 个流水线阶段为例）。</li>
-<li>Stage 0 算完第 0 个微批 $F_{0,0}$ 后立刻发送给 Stage 1，自己紧接着开始计算第 1 个微批 $F_{0,1}$，无需等待后续阶段完成，使各阶段流水线重叠并行。</li>
-<li><strong>气泡时间（Bubble）分析</strong>：在前向末尾与反向开头之间仍有一段斜坡式的等待空隙（Bubble）。气泡时间与有效计算时间的比值为：
-\[\frac{\text{Bubble Time}}{\text{Compute Time}} = \frac{n_{\text{stages}} - 1}{n_{\text{micro}}}\]
-（注：若定义为气泡占总训练步时间的比例，则为 $\frac{n_{\text{stages}}-1}{n_{\text{micro}} + n_{\text{stages}} - 1}$）。要让气泡占比足够小，就必须保证微批数量 $n_{\text{micro}}$ 远大于流水线级数 $n_{\text{stages}}$，因此流水线并行需要较大的全局 Batch Size！</li>
+<li><strong>解决方案</strong>：流水线并行（Pipeline-parallel）。</li>
+<li>将一个批次进一步拆分为多个<strong>微批次</strong>（micro-batches，如图所示拆分为 4 个微批次 $0,1,2,3$）。</li>
+<li>每张 GPU 算完第一个微批次并发送给下一阶段后，立刻开始计算第二个微批次（例如 Stage 0 连续执行 $F_{0,0}, F_{0,1}, F_{0,2}, F_{0,3}$，反向依次执行 $B_{0,3}, B_{0,2}, B_{0,1}, B_{0,0}$，最后所有阶段统一 <code>Update</code>）。</li>
+<li><strong>流水线气泡</strong>（Bubble）占比公式——空闲气泡时间与有效计算时间之比为：
+\[\frac{n_{\text{stages}} - 1}{n_{\text{micro}}}\]</li>
+<li>因此为了压低气泡比例，流水线并行需要足够大的批大小（从而切分出足够多的微批次 $n_{\text{micro}}$）。</li>
 </ul>
-<h3 id="slide-35为什么还要用流水线并行">Slide 35：为什么还要用流水线并行？</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-35.jpg" alt="Slide 35" loading="lazy" /><figcaption>Slide 35</figcaption></figure>
-<p>既然流水线既有气泡又依赖大 Batch Size，为什么大模型训练仍广泛采用它？核心优势有两点：</p>
+<h3 id="slide-35-为什么要用流水线并行">Slide 35 · 为什么要用流水线并行？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-35.jpg" alt="Slide 35：使用流水线并行的两大核心理由" loading="lazy" /><figcaption>Slide 35：使用流水线并行的两大核心理由</figcaption></figure>
+<p>流水线并行看起来既复杂又有气泡，那我们为什么还要用它？</p>
 <ol>
-<li><strong>显著节省显存</strong>（相比 DDP，参数与激活分布到各阶段，每卡只存 $1/p$ 层）。</li>
-<li><strong>极佳的通信特性</strong>（相比 FSDP）：通信量只取决于单层边界的激活值张量大小（$b \times s \times h$），并且只是<strong>点对点（Point-to-Point, Send/Recv）</strong>相邻通信，不需要跨节点全组集合通信。</li>
+<li><strong>节省显存</strong>（相比 DDP）：模型参数、梯度和优化器状态按阶段数线性切分。</li>
+<li><strong>极佳的通信特性</strong>（相比 FSDP）：通信量仅取决于边界层激活值大小 $b \times s \times h$，且属于简单的<strong>点对点通信</strong>（point to point），无需全局集合通信。</li>
 </ol>
 <ul>
-<li><strong>工程放置准则</strong>：通常将流水线并行部署在<strong>较慢的网络链路上（即跨节点 Inter-node InfiniBand/Ethernet）</strong>，以最低的带宽代价换取模型的跨机显存扩展能力。</li>
+<li><strong>工程定位</strong>：通常在<strong>较慢的网络链路</strong>（即跨节点 inter-node）上部署流水线并行，以此获取更优的显存扩展性。</li>
 </ul>
-<h3 id="slide-36流水线性能对-batch-size-的高度敏感性">Slide 36：流水线性能对 Batch Size 的高度敏感性</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-36.jpg" alt="Slide 36" loading="lazy" /><figcaption>Slide 36</figcaption></figure>
+<h3 id="slide-36-流水线性能高度依赖批大小">Slide 36 · 流水线性能高度依赖批大小</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-36.jpg" alt="Slide 36：不同批大小下流水线并行单卡算力变化曲线" loading="lazy" /><figcaption>Slide 36：不同批大小下流水线并行单卡算力变化曲线</figcaption></figure>
 <ul>
-<li>图表（横轴为流水线并行度 Pipeline-parallel size $1, 2, 4, 8$，纵轴为单卡实测 TFLOP/s）展示了批大小对气泡掩盖的决定性影响：
+<li>批大小是隐藏流水线气泡的关键——若批大小不足，流水线并行性能会迅速恶化。</li>
+<li><strong>图示解析</strong>：横轴为流水线并行度（Pipeline-parallel size：1、2、4、8），纵轴为单卡实测算力（Achieved teraFLOP/s per GPU）：
 <ul>
-<li>当 <strong>Batch size = 128</strong>（橙色菱形线）时，随 PP 从 1 扩到 8，单卡算力仅微弱下降（从 ~175 降至 ~160 TFLOP/s），气泡被充分隐藏；</li>
-<li>当 <strong>Batch size = 8</strong>（蓝色圆点线）时，由于 $n_{\text{micro}}$ 太小，气泡急剧膨胀，PP=8 时单卡算力几乎腰斩至 &lt;90 TFLOP/s。</li>
-</ul>
-</li>
-</ul>
-<h3 id="slide-37用通信带宽换取利用率交错流水线调度interleaved-1f1b">Slide 37：用通信带宽换取利用率——交错流水线调度（Interleaved 1F1B）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-37.jpg" alt="Slide 37" loading="lazy" /><figcaption>Slide 37</figcaption></figure>
-<ul>
-<li>可以通过更精巧的调度模式压低气泡占比，但代价是增加阶段间通信量：
-<ul>
-<li>上图是标准 <strong>1F1B（One-Forward-One-Backward）</strong> 调度：每个设备只负责连续的一组层（1 个 stage），在前向热身（Warm-up）后进入“1 次前向 + 1 次反向”的稳态交替。1F1B 的气泡率与 GPipe 相同，但<strong>大幅降低了同时驻留在显存中的在飞微批激活值上限</strong>（从 $m$ 降至 $p$）。</li>
-<li>下图是 Megatron-LM 提出的 <strong>交错 1F1B（Interleaved 1F1B / Virtual Pipeline Parallelism）</strong>：给每个设备分配<strong>多个不连续的模型块（Multiple virtual stages, $v$ chunks）</strong>（例如 Device 1 负责第 1 块和第 5 块）。气泡时间缩短为原来的 $1/v$（比值降至 $\frac{p-1}{v \cdot m}$），但微批激活需要在设备环上多绕行 $v$ 圈，通信量放大为 $v$ 倍。</li>
+<li><strong>Batch size = 128</strong>（橙色菱形）：当 PP 从 1 增至 8 时，单卡吞吐几乎保持水平（从约 175 缓降至约 160 TFLOP/s）；</li>
+<li><strong>Batch size = 8</strong>（蓝色圆点）：当 PP 从 1 增至 8 时，受严重气泡拖累，单卡吞吐从约 165 断崖式跌至约 85 TFLOP/s（几乎腰斩）。</li>
 </ul>
 </li>
 </ul>
-<h3 id="slide-38零气泡流水线并行zero-bubble-pipelining-zb-h1-zb-h2">Slide 38：“零气泡”流水线并行（Zero-Bubble Pipelining, ZB-H1 / ZB-H2）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-38.jpg" alt="Slide 38" loading="lazy" /><figcaption>Slide 38</figcaption></figure>
+<h3 id="slide-37-以通信带宽换取设备利用率1f1b-与交错调度">Slide 37 · 以通信带宽换取设备利用率：1F1B 与交错调度</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-37.jpg" alt="Slide 37：1F1B 调度与交错式多阶段虚拟流水线调度对比" loading="lazy" /><figcaption>Slide 37：1F1B 调度与交错式多阶段虚拟流水线调度对比</figcaption></figure>
+<p>一些更激进的流水线调度模式可以进一步压低气泡、提升设备利用率，但代价是增加了跨阶段通信带宽需求：</p>
 <ul>
-<li><strong>核心洞察（Qi et al., 2024）</strong>：传统反向传播被当作一个不可分割的黑盒，实际上反向计算包含两个截然不同的部分（见左下角 MLP 计算图）：
+<li><strong>上图（1F1B 调度）</strong>：Device 1–4 在预热阶段后交替执行 1 次前向（蓝色）和 1 次反向（绿色），不仅相比 GPipe 大幅降低了峰值激活显存，还紧凑排布了执行序列。</li>
+<li><strong>下图（交错式 1F1B / 虚拟流水线阶段）</strong>：如中间箭头标注 <strong>Assign multiple stages to each device</strong>（为每张设备分配多个非连续的虚拟阶段，图中用深浅蓝/绿区分不同虚拟阶段）。每个虚拟阶段计算粒度变小，将流水线气泡时间缩小为原来的 $1/v$（$v$ 为单卡虚拟阶段数），但跨设备点对点通信次数也相应增加 $v$ 倍。</li>
+</ul>
+<h3 id="slide-38-零气泡zero-bubble流水线调度">Slide 38 · “零气泡”（Zero Bubble）流水线调度</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-38.jpg" alt="Slide 38：Zero Bubble 流水线将反向拆分为 B 与 W 的原理和调度图" loading="lazy" /><figcaption>Slide 38：Zero Bubble 流水线将反向拆分为 B 与 W 的原理和调度图</figcaption></figure>
+<p><strong>核心洞见</strong>：将反向传播显式拆分为两个独立部分：</p>
 <ol>
-<li><strong>激活梯度反向传播（$B$）</strong>：计算 $\nabla_x L = W^T \nabla_z L$，它处在层间关键依赖链上，必须尽快传给上一层。</li>
-<li><strong>权重梯度计算（$W$）</strong>：计算 $\nabla_W L = \nabla_z L \cdot x^T$，<strong>它只依赖本层的 $\nabla_z L$ 和缓存输入 $x$，完全不阻塞任何其他流水线阶段</strong>，因此 <strong>“可以随时择机执行（can be done whenever）”</strong>！</li>
+<li><strong>激活梯度反向传播（B）</strong>：计算对中间激活与输入 $z, x$ 的梯度（Backpropagating activations）；</li>
+<li><strong>权重梯度计算（W）</strong>：计算对参数权重 $W$ 的梯度（Computing weight gradients）。</li>
 </ol>
-</li>
-<li><strong>调度效果（右侧 Figure 2 &amp; 3）</strong>：相比传统 1F1B（橙色整块 Backward），<strong>ZB-H1 / ZB-H2</strong> 把 $B$（青色）和 $W$（绿色）解耦，用自由调度的 $W$ 任务精准填满尾部的流水线气泡，甚至在允许微调优化器同步时序下实现理论上的 <strong>零气泡（Zero-Bubble）</strong> 满载运行！</li>
-</ul>
-<h3 id="slide-39沿着宽度轴的模型并行">Slide 39：沿着“宽度”轴的模型并行</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-39.jpg" alt="Slide 39" loading="lazy" /><figcaption>Slide 39</figcaption></figure>
+<p>由于上游阶段的反向传播只依赖第 1 部分（B），<strong>第 2 部分（W）可以在后续任意空闲时段灵活调度</strong>，从而填满流水线气泡。</p>
+<p><strong>图示解析</strong>：</p>
 <ul>
-<li>流水线并行相当于沿着模型的<strong>深度（层数）</strong>切分，且不可避免地存在依赖等待；如果沿着矩阵的<strong>宽度（隐藏维度）</strong>切分呢？</li>
-<li><strong>基本矩阵乘法分块观察</strong>：给定矩阵乘 $Y = X \cdot A$，若将 $X$ 按列分块为 $[X_1, X_2]$、将 $A$ 按行分块为 $\begin{bmatrix} A_1 \\ A_2 \end{bmatrix}$（或对应另一组维度的分块），则：
-\[Y = X_1 A_1 + X_2 A_2 = Y_1 + Y_2\]
-两张卡各自独立算出局部和 $Y_1, Y_2$，最后只需一次求和即可得到精确的完整矩阵 $Y$。</li>
-</ul>
-<h3 id="slide-40张量并行tensor-parallelismmegatron-lm-子矩阵切分">Slide 40：张量并行（Tensor Parallelism）——Megatron-LM 子矩阵切分</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-40.jpg" alt="Slide 40" loading="lazy" /><figcaption>Slide 40</figcaption></figure>
-<p>为了避免每一层线性层都做一次昂贵的同步，Megatron-LM 采用经典的<strong>先列切分（Column-wise）再行切分（Row-wise）</strong>的配对策略：</p>
+<li><strong>Figure 1（MLP 计算图拆分）</strong>：
 <ul>
-<li><strong>第一层（列并行）</strong>：$Y = \text{GeLU}(XA)$，将权重矩阵按列切分为 $A = [A_1, A_2]$ 分给两张 GPU。两张 GPU 均持有完整输入 $X$（前向算子 $f$ 为<strong>恒等映射 Identity</strong>），各自独立算出 $XA_1$ 与 $XA_2$；由于 $\text{GeLU}$ 是逐元素（Element-wise）非线性函数，可以直接在分片上各自计算得到 $Y_1 = \text{GeLU}(XA_1)$ 与 $Y_2 = \text{GeLU}(XA_2)$，<strong>无需通信</strong>！</li>
-<li><strong>第二层（行并行）</strong>：$Z = \text{Dropout}(YB)$，将权重矩阵按行切分为 $B = \begin{bmatrix} B_1 \\ B_2 \end{bmatrix}$ 分给两张 GPU。两张 GPU 直接把局部 $Y_1, Y_2$ 乘以 $B_1, B_2$ 得到局部和 $Z_1 = Y_1 B_1$、$Z_2 = Y_2 B_2$，随后在算子 $g$ 处做一次 <strong>All-Reduce</strong> 求和即得到完整的 $Z$（之后再执行 Dropout）。</li>
-<li><strong>前反向共轭性质</strong>：
-<ul>
-<li><strong>前向传播</strong>：$f$ 是 Identity，$g$ 是 <strong>All-Reduce</strong>。</li>
-<li><strong>反向传播</strong>：梯度回传共轭翻转，$g$ 是 Identity，$f$ 是 <strong>All-Reduce</strong>。</li>
+<li><strong>F（前向）</strong>：$z = Wx$，$y = \sigma(z)$；</li>
+<li><strong>B（激活反向）</strong>：接收 $\nabla_y L \to \nabla_z L = \frac{d\sigma(z)}{dz}\nabla_y L \to \nabla_x L = W^\top \nabla_z L$；</li>
+<li><strong>W（权重梯度）</strong>：利用 $\nabla_z L$ 与前向保存的 $x$ 计算 $\nabla_W L = \nabla_z L \cdot x^\top$。</li>
 </ul>
 </li>
+<li><strong>Figure 2</strong>：传统 1F1B 流水线调度图，尾部仍有明显空白气泡。</li>
+<li><strong>Figure 3</strong>：手工构造的零气泡调度方案——上方为 <strong>ZB-H1</strong>（显存与 1F1B 持平，大幅压缩尾部气泡），下方为 <strong>ZB-H2</strong>（进一步利用 $W$ 块完全填平时间线间隙，几乎实现零气泡）。</li>
 </ul>
-<h3 id="slide-41transformer-块中的行并行与列并行划分">Slide 41：Transformer 块中的行并行与列并行划分</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-41.jpg" alt="Slide 41" loading="lazy" /><figcaption>Slide 41</figcaption></figure>
-<p>在一个标准 Transformer 层中，<strong>（a）MLP</strong> 与 <strong>（b）Self-Attention</strong> 共享完全同构的“列切分 $\rightarrow$ 行切分”设计：</p>
+<h3 id="slide-39-沿宽度维度的模型并行">Slide 39 · 沿宽度维度的模型并行</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-39.jpg" alt="Slide 39：分块矩阵乘法拆分与局部求和示意" loading="lazy" /><figcaption>Slide 39：分块矩阵乘法拆分与局部求和示意</figcaption></figure>
+<p><strong>问题</strong>：是否存在硬件利用率更高的模型并行方案？我们可以把流水线并行理解为沿<strong>深度</strong>（depth）切分模型，那么沿<strong>宽度</strong>（width）切分呢？</p>
 <ul>
-<li><strong>列切分（Column-wise）</strong>：
-<ul>
-<li>注意力层中的 $Q, K, V$ 投影矩阵（等价于按注意力头 Head 切分，$Q = [Q_1, Q_2], K = [K_1, K_2], V = [V_1, V_2]$，各 GPU 独立算完对应 Head 的 Softmax 与注意力加权和）；</li>
-<li>MLP 中的升维投影（Up-projection / Gate-projection）。</li>
+<li><strong>简单的矩阵乘法观察</strong>：将大矩阵乘法分解为子矩阵乘法，再对局部和相加即可等价还原。</li>
+<li><strong>图示数值示例</strong>：
+\[X \cdot A = \begin{bmatrix} 0 & 1 & 2 & 3 \\ 4 & 5 & 6 & 7 \end{bmatrix} \begin{bmatrix} 10 & 14 \\ 11 & 15 \\ 12 & 16 \\ 13 & 17 \end{bmatrix} = \begin{bmatrix} 74 & 98 \\ 258 & 346 \end{bmatrix} = Y\]
+拆分为两对子矩阵分别计算再求和：
+\[Y_1 = X_1 A_1 = \begin{bmatrix} 0 & 1 \\ 4 & 5 \end{bmatrix}\begin{bmatrix} 10 & 14 \\ 11 & 15 \end{bmatrix} = \begin{bmatrix} 11 & 15 \\ 95 & 131 \end{bmatrix}, \quad Y_2 = X_2 A_2 = \begin{bmatrix} 2 & 3 \\ 6 & 7 \end{bmatrix}\begin{bmatrix} 12 & 16 \\ 13 & 17 \end{bmatrix} = \begin{bmatrix} 63 & 83 \\ 163 & 215 \end{bmatrix}\]
+\[Y = Y_1 + Y_2 = \begin{bmatrix} 74 & 98 \\ 258 & 346 \end{bmatrix}\]</li>
 </ul>
-</li>
-<li><strong>行切分（Row-wise）</strong>：
+<h3 id="slide-40-张量并行tensor-parallel各-gpu-持有子矩阵">Slide 40 · 张量并行（Tensor Parallel）：各 GPU 持有子矩阵</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-40.jpg" alt="Slide 40：Megatron-LM MLP 层张量并行列切加行切数据流图" loading="lazy" /><figcaption>Slide 40：Megatron-LM MLP 层张量并行列切加行切数据流图</figcaption></figure>
+<p>以两层 MLP 块 $Y = \text{GeLU}(XA)$、$Z = \text{Dropout}(YB)$ 为例，将第一个权重矩阵按<strong>列</strong>切分 $A = [A_1, A_2]$、第二个权重矩阵按<strong>行</strong>切分 $B = \begin{bmatrix} B_1 \\ B_2 \end{bmatrix}$，分配给不同 GPU：</p>
 <ul>
-<li>注意力输出投影矩阵 $W_O$；</li>
-<li>MLP 中的降维投影（Down-projection）。</li>
-</ul>
-</li>
-<li><strong>复制（Replicated）</strong>：LayerNorm / RMSNorm、残差连接、MoE Router 门控等轻量级/跨特征维度的操作在各卡上保持复制（在开启序列并行前）。</li>
-<li>因此，<strong>每个 Transformer 层在前向包含 2 次 All-Reduce（Attention 后 + MLP 后），反向也包含 2 次 All-Reduce，每层合计 4 次 All-Reduce</strong>。</li>
-</ul>
-<h3 id="slide-42什么时候使用张量并行节点内极限tp-le-8">Slide 42：什么时候使用张量并行？——节点内极限（$TP \le 8$）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-42.jpg" alt="Slide 42" loading="lazy" /><figcaption>Slide 42</figcaption></figure>
+<li>各 GPU 本地独立计算 $Y_i = \text{GeLU}(XA_i)$（由于 GeLU 为逐元素算子，无需通信），再直接计算局部矩阵乘 $Z_i = Y_i B_i$；</li>
+<li>图中共轭算子 $f$ 与 $g$ 的行为定义如下：
 <ul>
-<li>在 GPU 集群上，由于张量并行的每次集合通信都<strong>直接阻塞前反向主计算路径</strong>，通常<strong>仅在单机节点内部使用（最多 8 卡）</strong>，依靠超高带宽、超低延迟的 NVLink/NVSwitch 完成同步。</li>
-<li>图中柱状图《Throughput Scaling with TP (3B Model)》展示了跨节点强行拉大 TP 的灾难性衰减：
-<ul>
-<li>TP 从 2 扩到 4：单卡吞吐下降 <strong>-10.8%</strong>；</li>
-<li>TP 从 4 扩到 8（仍在单机 NVLink 域内）：下降 <strong>-12.2%</strong>，尚可接受；</li>
-<li>TP 从 8 扩到 16（一旦跨越 InfiniBand 节点边界）：单卡吞吐断崖式暴跌 <strong>-42.7%</strong>；</li>
-<li>TP 扩到 32：继续暴跌 <strong>-65.6%</strong>，集群几乎全耗在等待通信上。</li>
+<li><strong>前向传播</strong>：$f$ 是恒等映射（identity），$g$ 是一次 <strong>All-Reduce</strong>（将 $Z_1 + Z_2$ 求和）；</li>
+<li><strong>反向传播</strong>：$f$ 是一次 <strong>All-Reduce</strong>，$g$ 是恒等映射（identity）。</li>
 </ul>
 </li>
 </ul>
-<h3 id="slide-43张量并行-vs-流水线并行优缺点量化对比">Slide 43：张量并行 vs 流水线并行——优缺点量化对比</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-43.jpg" alt="Slide 43" loading="lazy" /><figcaption>Slide 43</figcaption></figure>
+<h3 id="slide-41-行切分与列切分在-transformer-块中的应用">Slide 41 · 行切分与列切分在 Transformer 块中的应用</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-41.jpg" alt="Slide 41：MLP 与自注意力层的张量并行切分结构图" loading="lazy" /><figcaption>Slide 41：MLP 与自注意力层的张量并行切分结构图</figcaption></figure>
+<p>如何在一个完整的 Transformer 块中配置张量并行？如图所示（左侧 <strong>(a) MLP</strong>，右侧 <strong>(b) Self-Attention</strong>，将多头注意力按头切分为 $Q=[Q_1, Q_2], K=[K_1, K_2], V=[V_1, V_2]$，输出投影矩阵 $B$ 按行切分）：</p>
 <ul>
-<li><strong>张量并行优势（Pros）</strong>：
+<li><strong>按列切分</strong>（Columnwise）：QKV 投影矩阵、MLP 升维投影（up-projection）；</li>
+<li><strong>按行切分</strong>（Rowwise）：注意力输出投影（Attention output）、MLP 降维投影（down-projection）；</li>
+<li><strong>保持复制</strong>（Replicated）：归一化层（norms）、MoE 路由器（routers）等小参数模块。</li>
+</ul>
+<p>这种“先列切、后行切”的配对设计，使得整个 Self-Attention 子层与 MLP 子层在前向和反向中各自只需 <strong>1 次 All-Reduce</strong>（每个 Transformer 层共 2 次前向 + 2 次反向 All-Reduce）。</p>
+<h3 id="slide-42-何时使用张量并行">Slide 42 · 何时使用张量并行？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-42.jpg" alt="Slide 42：3B 模型在不同张量并行度下的单卡吞吐衰减柱状图" loading="lazy" /><figcaption>Slide 42：3B 模型在不同张量并行度下的单卡吞吐衰减柱状图</figcaption></figure>
 <ul>
-<li><strong>无气泡（No bubble）</strong>：只要互联网络足够快，各卡同步推进，没有空转等待。</li>
-<li><strong>框架改动较轻量</strong>：可作为模块包装器（wrapper）嵌入线性层，无需重构复杂的全局微批调度器。</li>
-<li><strong>不依赖大 Batch Size</strong>：即使全局 Batch 很小也能维持满载计算效率。</li>
+<li>在 GPU 集群上，通常<strong>仅在单个节点内部（最多 8 张 GPU）使用张量并行</strong>，以依托节点内高速 NVLink 互联。</li>
+<li><strong>图示解析（Throughput Scaling with TP, 3B Model）</strong>：纵轴为每张 GPU 每秒处理的 token 数（Tokens/sec/GPU），横轴为张量并行度 TP = 2, 4, 8, 16, 32：
+<ul>
+<li>TP 从 2 增至 4：单卡吞吐下降 <strong>-10.8%</strong>；</li>
+<li>TP 从 4 增至 8：单卡吞吐下降 <strong>-12.2%</strong>（仍在单节点 NVLink 内，损耗温和）；</li>
+<li>TP 从 8 增至 16（跨越节点边界进入低速跨机网络）：单卡吞吐暴跌 <strong>-42.7%</strong>；</li>
+<li>TP 从 16 增至 32：单卡吞吐再暴跌 <strong>-65.6%</strong>。</li>
 </ul>
 </li>
-<li><strong>张量并行劣势（Cons）</strong>：通信量<strong>远高于</strong>流水线并行：
+</ul>
+<h3 id="slide-43-张量并行与流水线并行的优缺点对比">Slide 43 · 张量并行与流水线并行的优缺点对比</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-43.jpg" alt="Slide 43：张量并行与流水线并行优劣及通信公式对比" loading="lazy" /><figcaption>Slide 43：张量并行与流水线并行优劣及通信公式对比</figcaption></figure>
+<p>与流水线并行相比，张量并行表现如何？</p>
 <ul>
-<li><strong>流水线并行</strong>：每个微批在跨阶段边界仅需传递 $bsh$ 个元素的<strong>点对点（P2P）</strong>激活通信。</li>
-<li><strong>张量并行</strong>：每层包含 4 次全组 <strong>All-Reduce</strong>，按环形算法传输量约为：
+<li><strong>优点（Pros）</strong>：
+<ul>
+<li><strong>无气泡</strong>（no bubble）：只要网络足够快，不存在等待其他设备的流水线空转；</li>
+<li><strong>低工程复杂度</strong>：易于通过封装模型层直接接入，无需大改训练基础设施；</li>
+<li><strong>不依赖大 batch size</strong> 就能高效工作。</li>
+</ul>
+</li>
+<li><strong>缺点（Cons）</strong>：
+<ul>
+<li>通信量<strong>远大于</strong>流水线并行：
+<ul>
+<li><strong>流水线并行</strong>：每个微批次在阶段边界仅需 $bsh$ 的点对点通信；</li>
+<li><strong>张量并行</strong>：<strong>每一层</strong>都需要进行如下通信量的 <strong>All-Reduce</strong> 集合通信：
 \[8 b s h \left(\frac{n_{\text{devices}} - 1}{n_{\text{devices}}}\right)\]
-（注：4 次 All-Reduce $\times$ 每次 $2 \frac{n-1}{n} bsh$ 元素 = $8 bsh \frac{n-1}{n}$）。</li>
-</ul>
-</li>
-<li><strong>结论</strong>：只要拥有低延迟、高带宽互联（如单节点 NVLink / NVL72），就优先用张量并行；跨节点则严格克制。</li>
-</ul>
-<h3 id="slide-44最后的复杂性显存是动态的activation-memory">Slide 44：最后的复杂性——显存是动态的（Activation Memory）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-44.jpg" alt="Slide 44" loading="lazy" /><figcaption>Slide 44</figcaption></figure>
-<ul>
-<li>前面的讨论大多聚焦于权重/梯度/优化器等<strong>静态显存</strong>，但实际训练中显存占用是剧烈动态波动的！</li>
-<li>图中展示了 PyTorch Memory Profiler 绘出的真实训练显存随时间（ms）变化曲线：底部的绿色（<code>PARAMETER</code>）和黄色（<code>OPTIMIZER_STATE</code>）是平坦不变的基线，但每一次前向–反向迭代都会隆起巨大的红色（<code>ACTIVATION</code>）与蓝色（<code>GRADIENT</code>）山峰。如果不对激活显存做切分或重计算，这些动态峰值照样会引发 OOM。</li>
-</ul>
-<h3 id="slide-45激活显存的真实体量korthikanti-et-al-2022">Slide 45：激活显存的真实体量（Korthikanti et al. 2022）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-45.jpg" alt="Slide 45" loading="lazy" /><figcaption>Slide 45</figcaption></figure>
-<ul>
-<li>张量并行和流水线并行能够线性削减参数显存，但<strong>激活值显存呢</strong>？</li>
-<li>图中引用 NVIDIA Megatron-LM 团队 Korthikanti et al. (2022)《Reducing Activation Recomputation in Large Transformer Models》的经典柱状图（覆盖 22B、175B、530B、1T 参数模型，红色虚线为 80GB A100 显存红线）：
-<ul>
-<li>在仅使用标准 TP+PP 的基线配置（<code>baseline</code>）下，蓝色部分（参数+优化器）已经被压缩到 40GB 左右，但绿色的<strong>激活显存（activation memory）</strong>却高达 60–130 GB，总显存全面突破 80GB 红线（1T 模型逼近 170GB）！</li>
-<li>引入本文后续介绍的优化（<code>present work</code>）后，激活显存被大幅砍掉，全系列模型总显存稳定压在 60GB 以下。</li>
+（每层 2 个子层 × 前反向共 4 次 All-Reduce × 每次环状 All-Reduce 因子 $2 \cdot \frac{n-1}{n}$）。</li>
 </ul>
 </li>
 </ul>
-<h3 id="slide-46每层-transformer-的激活显存精确核算">Slide 46：每层 Transformer 的激活显存精确核算</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-46.jpg" alt="Slide 46" loading="lazy" /><figcaption>Slide 46</figcaption></figure>
-<p>定义符号：$a$ 为注意力头数，$b$ 为微批大小，$h$ 为隐藏层维度，$L$ 为层数，$p$ 为流水线并行度，$s$ 为序列长度，$t$ 为张量并行度，$v$ 为词表大小。如果保存前向过程中的全部中间激活（以 BF16 2 字节存储计）：
-\[\text{Activations memory per layer} = sbh \left(34 + 5\frac{as}{h}\right)\text{ bytes}\]</p>
-<ul>
-<li>其中 <strong>$5\frac{as}{h}$ 项</strong> 来自注意力分数矩阵 $QK^T$ 相关的二次方项（即 $5 a b s^2$ 字节：Softmax 输入/输出、Attention Dropout mask 等，随序列长度 $s$ 呈平方级增长！）。</li>
-<li>与 <strong>FlashAttention</strong> 或<strong>选择性激活重计算（Selective Activation Recomputation）</strong>一样，这部分计算便宜但极其占显存的 $5\frac{as}{h}$ 项可以直接通过反向时重算来彻底消去，不予保存。</li>
-</ul>
-<h3 id="slide-47常规张量并行下的激活显存瓶颈残留的-10-sbh">Slide 47：常规张量并行下的激活显存瓶颈——残留的 $10 sbh$</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-47.jpg" alt="Slide 47" loading="lazy" /><figcaption>Slide 47</figcaption></figure>
-<p>在标准张量并行（并行度 $t$）下，注意力与 MLP 内部的矩阵乘中间激活成功缩小为原来的 $1/t$，公式变为：
-\[\text{Activations memory per layer} = sbh \left(10 + \frac{24}{t} + 5\frac{as}{ht}\right)\]</p>
-<ul>
-<li><strong>关键问题</strong>：公式里依然顽固地留着一个<strong>不随 $t$ 缩放的常数项 $10 sbh$</strong>！它来自：
-<ul>
-<li>两个 LayerNorm 的输入（共 $4 sbh$）；</li>
-<li>两个残差后的 Dropout（共 $2 sbh$）；</li>
-<li>注意力层与 MLP 层的输入张量（共 $4 sbh$）。</li>
-</ul>
 </li>
-<li>由于这 $10 sbh$ 在所有 TP 卡上<strong>完全冗余复制</strong>，当模型规模与并发增大时，单卡激活显存仍会不断膨胀。</li>
+<li><strong>使用原则</strong>：只要拥有<strong>低延迟、高带宽互联</strong>（如节点内 NVLink），就应优先使用张量并行。</li>
 </ul>
-<h3 id="slide-48实现真正的线性显存缩放序列并行sequence-parallelism-sp">Slide 48：实现真正的线性显存缩放——序列并行（Sequence Parallelism, SP）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-48.jpg" alt="Slide 48" loading="lazy" /><figcaption>Slide 48</figcaption></figure>
+<hr>
+<h2 id="part-2c激活显存序列并行专家并行与上下文并行">Part 2C：激活显存、序列并行、专家并行与上下文并行</h2>
+<h3 id="slide-44-最后一层复杂性显存是动态的">Slide 44 · 最后一层复杂性：显存是动态的！</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-44.jpg" alt="Slide 44：PyTorch 训练步内动态显存分配时间曲线" loading="lazy" /><figcaption>Slide 44：PyTorch 训练步内动态显存分配时间曲线</figcaption></figure>
 <ul>
-<li><strong>核心观察</strong>：导致那 $10 sbh$ 冗余的算子——LayerNorm、Dropout 以及残差加法——全部都是<strong>沿序列长度维度彼此独立（Pointwise ops over the sequence）</strong>的操作，在 $h$ 维度耦合但在 $s$ 维度毫无耦合！</li>
-<li><strong>解法（Sequence Parallelism）</strong>：在 LayerNorm 与 Dropout 区域，将激活张量沿<strong>序列轴 $s$</strong> 切分到 $t$ 张 GPU 上（每卡只存 $s/t$ 长度的激活），而在 Attention 与 MLP 区域保持标准的张量并行（切分 $h$ 维度）！</li>
-<li><strong>零额外通信代价的算子替换</strong>：
+<li>显存占用绝不仅仅是静态部分（参数与优化器状态），还包括动态的<strong>激活值</strong>（activations）！而且激活显存可以非常庞大。</li>
+<li><strong>图示解析</strong>（PyTorch Memory Profiler 显存时间线，横轴 Time 0–270 ms，纵轴 Memory GB，峰值分配 <code>Max memory allocated: 0.53 GB</code>，峰值预留 <code>Max memory reserved: 0.59 GB</code>）：
 <ul>
-<li>把原本标准 TP 在前向的 <code>Identity</code> ($f$) + <code>All-Reduce</code> ($g$)，替换为 <strong>All-Gather ($g$)</strong>（在进入 TP 区前沿序列维收集齐整段输入）和 <strong>Reduce-Scatter ($\bar{g}$)</strong>（在离开 TP 区后归约并立即按序列维切分回各卡）；</li>
-<li>反向传播时两者恰好互换（$\bar{g}$ 变为 All-Gather，$g$ 变为 Reduce-Scatter）。</li>
-<li>因为 $\text{All-Reduce} = \text{Reduce-Scatter} + \text{All-Gather}$，<strong>SP 与原始 TP 的总通信字节数完全相同，没有增加哪怕 1 字节的额外通信</strong>！</li>
+<li><strong>PARAMETER</strong>（绿色底部）：恒定不变的参数显存；</li>
+<li><strong>OPTIMIZER_STATE</strong>（黄色块）：第一步优化器更新后分配并常驻的优化器状态；</li>
+<li><strong>ACTIVATION</strong>（红色拱形波峰）：每个训练步前向传播期间持续攀升、反向传播期间逐步释放；</li>
+<li><strong>GRADIENT</strong>（蓝色波峰）：反向传播期间累加产生并在更新后清空；</li>
+<li>此外图例还包含 <code>INPUT</code>、<code>TEMPORARY</code>、<code>AUTOGRAD_DETAIL</code> 与灰色尖峰 <code>Unknown</code>（临时缓冲区与框架开销）。</li>
 </ul>
 </li>
 </ul>
-<h3 id="slide-49激活显存完全随机器数线性缩放的最终公式表">Slide 49：激活显存完全随机器数线性缩放的最终公式表</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-49.jpg" alt="Slide 49" loading="lazy" /><figcaption>Slide 49</figcaption></figure>
-<p>将张量并行、序列并行与选择性激活重计算（Selective Activation Recomputation，只重算注意力的 $5\frac{as}{ht}$ 部分）组合起来，每层 Transformer 激活显存的演进如下表：</p>
+<h3 id="slide-45-激活显存的规模瓶颈">Slide 45 · 激活显存的规模瓶颈</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-45.jpg" alt="Slide 45：不同参数规模模型在传统并行下激活显存突破 80GB 红线柱状图" loading="lazy" /><figcaption>Slide 45：不同参数规模模型在传统并行下激活显存突破 80GB 红线柱状图</figcaption></figure>
+<ul>
+<li>至此我们主要讨论的都是参数显存。张量并行与流水线并行可以线性削减参数显存……<strong>但激活值怎么办？</strong></li>
+<li><strong>图示解析</strong>（来源：[Korthikanti et al. 2022]）：对比了 22B、175B、530B 与 1T 四种规模模型在 <code>baseline</code>（常规 3D 并行）与 <code>present work</code>（引入序列并行与选择性激活重计算）下的单卡显存组成，蓝色为参数与优化器状态显存，绿色为激活显存，红色虚线标出 <strong>80 GB</strong>（单张 A100 显存上限）：
+<ul>
+<li>在 <code>baseline</code> 下，尽管蓝色静态显存已被模型并行压缩到 30–45 GB，但绿色激活显存随模型规模急剧膨胀，1T 模型总显存突破 160 GB（远超 80 GB 显存墙）；</li>
+<li>采用新方案后，所有规模的激活显存均被大幅压低，总显存全部回落至 60 GB 以下。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-46-单层-transformer-的激活显存公式">Slide 46 · 单层 Transformer 的激活显存公式</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-46.jpg" alt="Slide 46：未并行时单层 Transformer 激活显存公式与符号表" loading="lazy" /><figcaption>Slide 46：未并行时单层 Transformer 激活显存公式与符号表</figcaption></figure>
+<ul>
+<li><strong>出发点</strong>：如果保存前向传播中的所有中间激活值，单层 Transformer 所需激活显存（单位：字节，BF16/FP16 存储）为：
+\[\text{Activations memory per layer} = sbh \left(34 + 5\frac{as}{h}\right)\]</li>
+<li>其中 $5\dfrac{as}{h}$ 项（即 $5as^2b$）源自与序列长度呈二次方关系的自注意力矩阵（包括 attention dropout）。</li>
+<li>与 FlashAttention 的思路一致，我们可以通过<strong>激活重计算</strong>（recomputation）消去这一二次项。</li>
+</ul>
+<p><strong>符号定义表</strong>（幻灯片右下角图例）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">并行与优化配置</th>
-<th style="text-align:left">每层 Transformer 激活显存（Bytes）</th>
+<th style="text-align:center">符号</th>
+<th style="text-align:left">含义</th>
+<th style="text-align:center">符号</th>
+<th style="text-align:left">含义</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>无并行（No parallelism）</strong></td>
-<td style="text-align:left">$sbh\left(34 + 5\frac{as}{h}\right)$</td>
+<td style="text-align:center">$a$</td>
+<td style="text-align:left">注意力头数（number of attention heads）</td>
+<td style="text-align:center">$p$</td>
+<td style="text-align:left">流水线并行度（pipeline parallel size）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>张量并行（TP baseline）</strong></td>
-<td style="text-align:left">$sbh\left(10 + \frac{24}{t} + 5\frac{as}{ht}\right)$</td>
+<td style="text-align:center">$b$</td>
+<td style="text-align:left">微批大小（microbatch size）</td>
+<td style="text-align:center">$s$</td>
+<td style="text-align:left">序列长度（sequence length）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>张量并行 + 序列并行（TP + SP）</strong></td>
-<td style="text-align:left">$sbh\left(\frac{34}{t} + 5\frac{as}{ht}\right)$</td>
+<td style="text-align:center">$h$</td>
+<td style="text-align:left">隐藏层维度（hidden dimension size）</td>
+<td style="text-align:center">$t$</td>
+<td style="text-align:left">张量并行度（tensor parallel size）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>张量并行 + 选择性重计算</strong></td>
-<td style="text-align:left">$sbh\left(10 + \frac{24}{t}\right)$</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>张量并行 + 序列并行 + 选择性重计算</strong></td>
-<td style="text-align:left">$sbh\left(\frac{34}{t}\right)$</td>
+<td style="text-align:center">$L$</td>
+<td style="text-align:left">Transformer 层数（number of transformer layers）</td>
+<td style="text-align:center">$v$</td>
+<td style="text-align:left">词表大小（vocabulary size）</td>
 </tr>
 </tbody>
 </table></div>
-<p>最终实现了每层激活显存严格按 $1/t$ <strong>完全线性缩放（Full linear scaling）</strong>！</p>
-<hr>
-<h2 id="part-2续专家并行上下文并行与并行原语总表slide-5055">Part 2（续）：专家并行、上下文并行与并行原语总表（Slide 50–55）</h2>
-<h3 id="slide-50专家并行expert-parallelism-ep">Slide 50：专家并行（Expert Parallelism, EP）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-50.jpg" alt="Slide 50" loading="lazy" /><figcaption>Slide 50</figcaption></figure>
+<h3 id="slide-47-张量并行下的激活显存">Slide 47 · 张量并行下的激活显存</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-47.jpg" alt="Slide 47：张量并行下仍残留 10sbh 未切分激活显存公式" loading="lazy" /><figcaption>Slide 47：张量并行下仍残留 10sbh 未切分激活显存公式</figcaption></figure>
+<p>启用张量并行（并行度为 $t$）后，单层激活显存变为：</p>
+<p>\[\text{Activations memory per layer} = sbh \left(10 + \frac{24}{t} + 5\frac{as}{ht}\right)\]</p>
 <ul>
-<li>对于混合专家模型（MoE），与其像 TP 那样把单个庞大的矩阵乘法切碎，不如直接把<strong>不同的专家网络（$\text{FFN}_1, \dots, \text{FFN}_E$）分散放置到不同的设备上，通过路由（Route）移动激活值</strong>。</li>
-<li>如图右侧所示：Device 1 至 Device $E$ 上复制相同的 Attention 与 Norm 层，但每个设备只持有部分专家（如 Device 1 持 $\text{FFN}_1$，Device $E$ 持 $\text{FFN}_E$）。门控（Gating）算出路由目标后，通过一次 <strong>All-to-All Dispatch</strong> 将对应 Token 发送到目标专家所在卡计算，再通过 <strong>All-to-All Combine</strong> 将专家输出按原序汇回各卡继续后续层。</li>
-</ul>
-<h3 id="slide-51为什么-moe-优先选专家并行ep而非张量并行tp">Slide 51：为什么 MoE 优先选专家并行（EP）而非张量并行（TP）？</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-51.jpg" alt="Slide 51" loading="lazy" /><figcaption>Slide 51</figcaption></figure>
+<li><strong>张量并行</strong>切分了自注意力与 MLP 中的矩阵乘法中间激活（将 $24$ 和 $5\frac{as}{h}$ 除以 $t$）。</li>
+<li>但仍然残留着一项无法随 $t$ 缩小的 <strong>$10sbh$</strong>，它来自：
 <ul>
-<li>针对 MoE 中的 MLP 层，EP 的作用在宏观上类似 TP（都能切分权重与激活，均需要高带宽网络），但 EP 具备四项决定性工程优势（图中引用 NVIDIA Megatron Core 文档 <em>Guideline 4: Prefer EP over TP for Expert Layers</em>）：
-<ol>
-<li><strong>更高的 GEMM 矩阵计算效率（Better GEMM efficiency）</strong>：不切分单个专家的权重矩阵，保留更大的局部矩阵尺寸，显著提升 Tensor Core 利用率。</li>
-<li><strong>更低的通信开销（Lower communication）</strong>：对 MoE 层而言，EP 的点对点/All-to-All token 路由通信量低于 TP 的层内 All-Reduce。</li>
-<li><strong>更简单的计算图（Simpler computation graph）</strong>：更容易将专家通信与计算流水线重叠。</li>
-<li><strong>消除局部 Token 重排（Token permutation）</strong>：当设置 <code>EP = num_experts</code>（每卡正好放 1 个专家）时，本地不再需要额外的 token 重排开销。</li>
-</ol>
-</li>
-<li><strong>实例</strong>：对于 Mixtral 8x7B 模型，实测 <strong><code>EP8 × TP1</code> 显著优于 <code>EP4 × TP2</code></strong>。</li>
-</ul>
-<h3 id="slide-52ep-与其他并行策略组合时的复杂性">Slide 52：EP 与其他并行策略组合时的复杂性</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-52.jpg" alt="Slide 52" loading="lazy" /><figcaption>Slide 52</figcaption></figure>
-<ul>
-<li>从理论上，EP 可以与 DP、TP、PP 任意正交组合（如图中来自论文的 4 种组合模式：（a）DP+EP，（b）DP+EP+TP，（c）DP+EP+PP，（d）EP+TP）。</li>
-<li>但实战中有两个重要制约：
-<ul>
-<li>DP 通常与 EP 共享副本维度或存在映射约束（常规设置下需协调 token 分组，如共享并行域或保持 $EP$ 与 $DP$ 拓扑对齐，幻灯片指出常见约束中 DP 往往与 EP 切分共享设备组）。</li>
-<li><strong>DP 与 TP 之间可能发生不良交互导致利用率下降</strong>（若同时拉高 TP 和 EP 会把每个专家分到的 token 数与矩阵宽度切得太碎）。</li>
+<li><strong>LayerNorm</strong>（$4sbh$）；</li>
+<li><strong>Dropout</strong>（$2sbh$）；</li>
+<li><strong>Attention 与 MLP 的输入激活</strong>（$4sbh$）。</li>
 </ul>
 </li>
+<li>单靠这些未被切分的复制激活项，显存就会随模型与序列长度持续膨胀，无法实现真正的线性缩减。</li>
 </ul>
-<h3 id="slide-53进阶方案解耦注意力层与专家层的并行度moe-parallel-folding">Slide 53：进阶方案——解耦注意力层与专家层的并行度（MoE Parallel Folding）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-53.jpg" alt="Slide 53" loading="lazy" /><figcaption>Slide 53</figcaption></figure>
+<h3 id="slide-48-让显存真正线性扩展序列并行sequence-parallel">Slide 48 · 让显存真正线性扩展：序列并行（Sequence Parallel）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-48.jpg" alt="Slide 48：张量并行与序列并行交替协作的 Transformer 层架构图" loading="lazy" /><figcaption>Slide 48：张量并行与序列并行交替协作的 Transformer 层架构图</figcaption></figure>
 <ul>
-<li><strong>矛盾根源</strong>：MoE 只替换了 MLP 层，并没有替换 Attention 层（极少数实验架构除外）。这就导致了注意力层与 MLP 层对并行策略的<strong>天然需求冲突</strong>：
+<li><strong>核心观察</strong>：上述残留的 $10sbh$ 项对应的全部算子（LayerNorm、Dropout、残差加法）在序列维度上都是<strong>逐位置独立运算</strong>（pointwise ops over the sequence）。</li>
+<li>因此，只需在张量并行组内，沿<strong>序列维度</strong>（sequence axis）将 LayerNorm / Dropout / 残差连接区域切分到各张 GPU 上，即可将 $10sbh$ 也除以 $t$。</li>
+<li><strong>通信算子设计</strong>（充分利用 All-Reduce = Reduce-Scatter + All-Gather 的零额外通信等价性）：
 <ul>
-<li><strong>Attention 层希望高 TP</strong>（因为 Attention 不能用 EP 切分，长序列或大 KV 只能靠 TP/CP 分摊）；</li>
-<li><strong>MoE MLP 层希望低 TP</strong>（宁可用 EP 也不愿把专家矩阵切碎）。</li>
+<li><strong>前向传播</strong>：算子 $g$ 为 <strong>All-Gather</strong>（进入 Tensor Parallel 区域前拼回完整序列），算子 $\bar{g}$ 为 <strong>Reduce-Scatter</strong>（离开 Tensor Parallel 区域后按序列切分同时完成归约）；</li>
+<li><strong>反向传播</strong>：两者互换（$g$ 为 Reduce-Scatter，$\bar{g}$ 为 All-Gather）。</li>
 </ul>
 </li>
-<li><strong>解决方案</strong>：Megatron Core 推出了更灵活的 <strong>MoE Parallel Folding（并行折叠）</strong>机制：将网络的两类层解耦为两套独立的进程组网格：
-<ul>
-<li><strong>Attention 层</strong>：使用 $\text{TP} \times \text{CP} \times \text{DP} \times \text{PP}$；</li>
-<li><strong>MoE 层</strong>：使用 $\text{ETP} \times \text{EP} \times \text{EDP} \times \text{PP}$（独立的专家张量并行 ETP、专家并行 EP 与专家数据并行 EDP）。</li>
+<li><strong>图示数据流</strong>：<code>Transformer Layer Input</code> → <code>[Sequence Parallel: LayerNorm]</code> → <code>$g$</code> → <code>[Tensor Parallel: Self Attention + Linear]</code> → <code>$\bar{g}$</code> → <code>[Sequence Parallel: Dropout + 残差相加 + LayerNorm]</code> → <code>$g$</code> → <code>[Tensor Parallel: Linear + GeLU + Linear]</code> → <code>$\bar{g}$</code> → <code>[Sequence Parallel: Dropout + 残差相加]</code> → <code>Transformer Layer Output</code>。</li>
 </ul>
-</li>
-</ul>
-<h3 id="slide-54上下文并行-环形注意力context-parallelism-ring-attention">Slide 54：上下文并行 / 环形注意力（Context Parallelism / Ring Attention）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-54.jpg" alt="Slide 54" loading="lazy" /><figcaption>Slide 54</figcaption></figure>
-<ul>
-<li>当训练超长上下文（例如 128K 到 1M tokens）时，即便是切分后的序列激活与 KV 缓存依然极其庞大。</li>
-<li><strong>上下文并行（CP / Ring Attention）</strong>直接沿<strong>长序列维度</strong>将所有激活（包括 Q, K, V 与前馈层中间激活）切分到多张 GPU 上：
-<ul>
-<li>如示意图所示，Device 1 与 Device 2 各自仅保存一段 <code>query block</code>，并在设备环（Ring）上轮流传递与接力消费 <code>Key Value Block</code>；</li>
-<li>前向与反向时利用在线 Softmax（类似 FlashAttention 的分块归约），一边用局部 Query 对当前抵达的 KV 块算 Blockwise Attention，一边异步传输下一份 KV 块，实现长文本内存线性切分与通信计算重叠。</li>
-</ul>
-</li>
-</ul>
-<h3 id="slide-55六大-llm-并行范式全维对比总表">Slide 55：六大 LLM 并行范式全维对比总表</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-55.jpg" alt="Slide 55" loading="lazy" /><figcaption>Slide 55</figcaption></figure>
+<h3 id="slide-49-组合拳实现激活显存随设备数完全线性缩减">Slide 49 · 组合拳实现激活显存随设备数完全线性缩减</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-49.jpg" alt="Slide 49：五种配置下单层 Transformer 激活显存公式汇总表" loading="lazy" /><figcaption>Slide 49：五种配置下单层 Transformer 激活显存公式汇总表</figcaption></figure>
+<p>将张量并行、序列并行与选择性激活重计算组合起来，即可实现激活显存的完全线性扩展（$1/t$）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">并行方法</th>
-<th style="text-align:left">通信/同步特征</th>
-<th style="text-align:left">每卡参数显存</th>
-<th style="text-align:left">每卡激活/KV 显存</th>
-<th style="text-align:left">主要带宽消耗</th>
-<th style="text-align:left">能否缩放全局 Batch?</th>
-<th style="text-align:left">工程易用性</th>
+<th style="text-align:left">并行与优化配置（Configuration）</th>
+<th style="text-align:left">单层 Transformer 激活显存（Activations Memory Per Transformer Layer）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">无并行（no parallelism）</td>
+<td style="text-align:left">$sbh \left(34 + 5\dfrac{as}{h}\right)$</td>
+</tr>
+<tr>
+<td style="text-align:left">仅张量并行（tensor parallel, baseline）</td>
+<td style="text-align:left">$sbh \left(10 + \dfrac{24}{t} + 5\dfrac{as}{ht}\right)$</td>
+</tr>
+<tr>
+<td style="text-align:left">张量并行 + 序列并行（tensor + sequence parallel）</td>
+<td style="text-align:left">$sbh \left(\dfrac{34}{t} + 5\dfrac{as}{ht}\right)$</td>
+</tr>
+<tr>
+<td style="text-align:left">张量并行 + 选择性激活重计算（tensor parallel + selective activation recomputation）</td>
+<td style="text-align:left">$sbh \left(10 + \dfrac{24}{t}\right)$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>张量并行 + 序列并行 + 选择性激活重计算</strong></td>
+<td style="text-align:left"><strong>$sbh \left(\dfrac{34}{t}\right)$</strong></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="slide-50-专家并行expert-parallelism">Slide 50 · 专家并行（Expert Parallelism）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-50.jpg" alt="Slide 50：MoE Transformer 专家并行跨设备放置与 All-to-All 路由图" loading="lazy" /><figcaption>Slide 50：MoE Transformer 专家并行跨设备放置与 All-to-All 路由图</figcaption></figure>
+<ul>
+<li><strong>核心思想</strong>：对于混合专家模型（MoE），与其把单个矩阵乘法拆碎（张量并行），不如直接<strong>把不同的专家（experts）拆分到不同设备上，并将 token 激活值动态路由过去</strong>。</li>
+<li><strong>图示详解</strong>：
+<ul>
+<li>左侧为标准 MoE Transformer 编码器结构，其中部分层的 FFN 被替换为含门控路由（Gating）与多个专家（$\text{FFN}_1 \dots \text{FFN}_E$）的 MoE 层。</li>
+<li>右侧为带设备放置（device placement）的专家并行架构：Device 1 至 Device $E$ 各自保存常规的注意力层与标准 FFN 层副本（处理各自的数据分片 shard 1 … shard $E$），而在 MoE 层中，每台设备仅存放对应专家（如 Device 1 存 $\text{FFN}_1$，Device $E$ 存 $\text{FFN}_E$）。经过门控计算后，通过一次 <strong>All-to-All Dispatch</strong> 将各 token 发送至目标专家所在设备计算，算完后再通过一次 <strong>All-to-All Combine</strong> 将结果送回原设备。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-51-为什么选择专家并行ep">Slide 51 · 为什么选择专家并行（EP）？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-51.jpg" alt="Slide 51：Megatron 准则 4——专家层优先使用 EP 而非 TP" loading="lazy" /><figcaption>Slide 51：Megatron 准则 4——专家层优先使用 EP 而非 TP</figcaption></figure>
+<ul>
+<li>对于 MoE 的 MLP 专家层而言，EP 在系统行为上大致类似 TP——都需要高通信带宽，且都能分摊显存。</li>
+<li>然而与路由激活值（EP）相比，强行切分矩阵乘法（TP）会降低单个矩阵尺寸从而损害计算效率。</li>
+</ul>
+<p><strong>幻灯片嵌入 Megatron Core 文档准则 4 完整翻译</strong>（Guideline 4: Prefer EP over TP for Expert Layers）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">EP 优势（EP Advantages）</th>
+<th style="text-align:left">详细说明（Details）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>更高的 GEMM 效率</strong>（Better GEMM efficiency）</td>
+<td style="text-align:left">更大的本地矩阵尺寸显著提升 GPU 利用率</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>更低的通信开销</strong>（Lower communication）</td>
+<td style="text-align:left">在 MoE 层上，EP 的通信量低于 TP</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>更简洁的计算图</strong>（Simpler computation graph）</td>
+<td style="text-align:left">更易于实现通信与计算重叠</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>消除本地 Token 重排</strong>（Token permutation）</td>
+<td style="text-align:left">当 <code>EP = num_experts</code> 时，可完全消除本地 token 重排开销</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>示例</strong>：在 Mixtral 8x7B 上，<code>EP8×TP1</code> 的性能优于 <code>EP4×TP2</code>。</li>
+</ul>
+<h3 id="slide-52-组合复杂性ep-与其他并行策略的协同">Slide 52 · 组合复杂性：EP 与其他并行策略的协同</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-52.jpg" alt="Slide 52：MoE 与 DP/TP/PP 组合的四种并行架构示意图" loading="lazy" /><figcaption>Slide 52：MoE 与 DP/TP/PP 组合的四种并行架构示意图</figcaption></figure>
+<ul>
+<li>朴素地看，我们可以将 EP 与其他所有并行策略自由正交组合。</li>
+<li><strong>但有两个重要实践注意事项</strong>：
+<ul>
+<li>数据并行（DP）通常与专家并行（EP）共享同一组设备维度（即复用 DP 副本组来切分专家，因此通常满足 $\text{EP} \le \text{DP}$）；</li>
+<li>DP 与 TP 的混用可能产生不良交互，反而拉低硬件利用率。</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示解析（Fig. 8：MoE 多种并行策略组合示意图）</strong>：</p>
+<ul>
+<li><strong>(a) Data + Expert Parallelism</strong>：GPU 1 与 GPU 2 各自处理输入 $X_1, X_2$ 的 Self-Attention，随后经 Gate、Encode 与 <code>All-to-All Dispatch</code> 分别路由至 GPU 1 的 FFN1 与 GPU 2 的 FFN2，再经 <code>All-to-All Combine</code> 与 Decode 返回。</li>
+<li><strong>(b) Data + Expert + Tensor Parallelism</strong>：GPU 1–2 与 GPU 3–4 构成两个 DP 副本，每组内跨 2 张卡做 TP（Self-Attention 与 FFN 权重横向跨卡切分），同时在专家维度跨卡分布 FFN1–FFN4。</li>
+<li><strong>(c) Data + Expert + Pipeline Parallelism</strong>：纵向划分为两个流水线阶段（下方 GPU 1–2 负责第 1 层 SA1 + FFN11/12，上方 GPU 3–4 负责第 2 层 SA2 + FFN21/22），每阶段内结合 DP 与 EP。</li>
+<li><strong>(d) Expert + Tensor Parallelism</strong>：单份输入 $X_1$ 在 GPU 1–2 间对 Self-Attention 做 TP，同时将 4 个专家（FFN1–2 在 GPU 1，FFN3–4 在 GPU 2）按 EP 切分。</li>
+<li><strong>图注说明</strong>：为保持清晰简洁，子图 (b)、(c)、(d) 省略了部分并行组内的 All-to-All、All-Reduce、点对点通信以及 Normalization、Encode、Decode、Gate 模块。</li>
+</ul>
+<h3 id="slide-53-复杂性进阶解耦注意力层与专家层的并行策略">Slide 53 · 复杂性进阶：解耦注意力层与专家层的并行策略</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-53.jpg" alt="Slide 53：Megatron Core MoE Parallel Folding 解耦注意力与 MoE 并行维度" loading="lazy" /><figcaption>Slide 53：Megatron Core MoE Parallel Folding 解耦注意力与 MoE 并行维度</figcaption></figure>
+<ul>
+<li><strong>回顾</strong>：MoE 通常仅作用于 MLP 层，而不作用于 Attention 层（除少数特殊变体外）。</li>
+<li>这导致 Attention 层与 MLP 层在并行策略需求上存在天然失衡：
+<ul>
+<li><strong>高 TP</strong> 对 Attention 层的并行化很有用（因为 Attention 无法使用 EP）；</li>
+<li><strong>低 TP</strong> 对 MLP 层的并行化更有利（我们宁愿用 EP 而不是 TP）。</li>
+</ul>
+</li>
+<li><strong>应对方案</strong>：采用更灵活的解耦并行策略（例如 NVIDIA Megatron Core 中的 <strong>MoE Parallel Folding</strong>）：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">并行组（Parallelism Group）</th>
+<th style="text-align:left">注意力层（Attention Layers）</th>
+<th style="text-align:left">MoE 层（MoE Layers）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>并行维度（Dimensions）</strong></td>
+<td style="text-align:left">$\text{TP} \times \text{CP} \times \text{DP} \times \text{PP}$</td>
+<td style="text-align:left">$\text{ETP} \times \text{EP} \times \text{EDP} \times \text{PP}$</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>该机制将用于注意力的 <code>TP/CP/DP</code> 与用于 MoE MLP 的 <code>ETP/EP/EDP</code> 彻底分离。</li>
+<li><strong>参考链接</strong>：<code>https://docs.nvidia.com/megatron-core/developer-guide/latest/user-guide/features/moe.html</code></li>
+</ul>
+<h3 id="slide-54-其他并行策略上下文并行-ring-attention">Slide 54 · 其他并行策略：上下文并行 / Ring Attention</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-54.jpg" alt="Slide 54：Context Parallel / Ring Attention 跨设备环形传递 KV 块示意图" loading="lazy" /><figcaption>Slide 54：Context Parallel / Ring Attention 跨设备环形传递 KV 块示意图</figcaption></figure>
+<ul>
+<li><strong>上下文并行 / 环形注意力</strong>（Context parallel / Ring attention）：针对超长序列训练，将长序列的激活值沿序列维度切分到多张 GPU 上。</li>
+<li><strong>图示解析</strong>：Device 1 与 Device 2 各自常驻本地的 <code>query block</code>；在执行 <code>Blockwise Attention</code> 时，各设备以环形流水方式向左/右循环传递 <code>Key Value Block</code>（键值块），一边计算当前 Q 块与本地 KV 块的注意力，一边异步通信下一轮所需的 KV 块；完成全序列注意力聚合后，再独立执行本地的 <code>Blockwise FeedForward</code>。</li>
+</ul>
+<h3 id="slide-55-part-2-总结大语言模型并行方法全景对比表">Slide 55 · Part 2 总结：大语言模型并行方法全景对比表</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-55.jpg" alt="Slide 55：六大类大模型并行策略全方位对比表" loading="lazy" /><figcaption>Slide 55：六大类大模型并行策略全方位对比表</figcaption></figure>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">方法（Method）</th>
+<th style="text-align:left">通信与同步特征（Comm/Sync）</th>
+<th style="text-align:left">单卡参数显存（Param memory per rank）</th>
+<th style="text-align:left">单卡激活/KV 显存（Activation / KV memory per rank）</th>
+<th style="text-align:left">主要带宽开销（Main bandwidth cost）</th>
+<th style="text-align:left">是否放大全局批大小？（Scales global batch?）</th>
+<th style="text-align:left">易用性（Easy to use?）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align:left"><strong>DDP / ZeRO-1</strong></td>
 <td style="text-align:left">每步梯度 All-Reduce</td>
-<td style="text-align:left"><strong>无参数缩放</strong>（ZeRO-1 仅分片优化器状态）</td>
-<td style="text-align:left">无缩减</td>
-<td style="text-align:left">梯度通信量 $\sim O(\text{params})$</td>
-<td style="text-align:left"><strong>是（随 DP 线性）</strong></td>
-<td style="text-align:left">非常高</td>
+<td style="text-align:left"><strong>无参数缩减</strong>（ZeRO-1 仅切分优化器状态）</td>
+<td style="text-align:left"><strong>无</strong>（None）</td>
+<td style="text-align:left">梯度流量 $\sim O(\text{params})$</td>
+<td style="text-align:left"><strong>是，随 DP 线性增长</strong></td>
+<td style="text-align:left">非常容易（Very）</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>FSDP / ZeRO-3</strong></td>
-<td style="text-align:left">梯度/参数增量通信，可与计算重叠</td>
-<td style="text-align:left"><strong>$\sim 1/\text{DP}$</strong>（参数/梯度/优化器全切分）</td>
-<td style="text-align:left">无缩减</td>
-<td style="text-align:left">参数通信量 $\sim O(\text{params})$，高于 DDP，可重叠</td>
-<td style="text-align:left"><strong>是（随 DP 线性）</strong></td>
-<td style="text-align:left">中等</td>
+<td style="text-align:left">梯度与参数集合通信——可与计算重叠</td>
+<td style="text-align:left">参数/梯度/优化器状态均约 $\sim 1/\text{DP}$</td>
+<td style="text-align:left"><strong>无</strong>（None）</td>
+<td style="text-align:left">参数流量 $\sim O(\text{params})$，高于 DDP，支持重叠</td>
+<td style="text-align:left"><strong>是，随 DP 线性增长</strong></td>
+<td style="text-align:left">中等（Moderate）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>流水线并行 (PP)</strong></td>
-<td style="text-align:left">层间激活传递，存在<strong>流水线气泡</strong></td>
-<td style="text-align:left"><strong>$\sim 1/\text{PP}$</strong></td>
-<td style="text-align:left">取决于流水线在飞微批缓存</td>
-<td style="text-align:left">阶段间点对点激活通信</td>
-<td style="text-align:left">否，但需要足够微批</td>
-<td style="text-align:left">困难</td>
+<td style="text-align:left"><strong>Pipeline parallel（流水线并行）</strong></td>
+<td style="text-align:left">层间激活点对点传输，存在<strong>流水线气泡</strong></td>
+<td style="text-align:left">$\sim 1/\text{PP}$</td>
+<td style="text-align:left">取决于流水线微批缓冲数</td>
+<td style="text-align:left">阶段间激活传输流量</td>
+<td style="text-align:left"><strong>否</strong>，但需要多个微批次</td>
+<td style="text-align:left"><strong>困难</strong>（Hard）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>张量并行 (TP)</strong></td>
-<td style="text-align:left"><strong>阻塞式</strong>激活集合通信</td>
-<td style="text-align:left"><strong>$\sim 1/\text{TP}$</strong>（针对 TP 切分权重）</td>
-<td style="text-align:left">配合 SP 时对应激活按 <strong>$\sim 1/\text{TP}$</strong> 缩减</td>
-<td style="text-align:left">每个 Block 都要做激活尺寸级集合通信</td>
-<td style="text-align:left">否</td>
-<td style="text-align:left">困难</td>
+<td style="text-align:left"><strong>Tensor parallel（张量并行）</strong></td>
+<td style="text-align:left"><strong>阻塞式激活通信</strong></td>
+<td style="text-align:left">被 TP 切分的权重约 $\sim 1/\text{TP}$</td>
+<td style="text-align:left">配合 SP 后相关矩阵乘激活约 $\sim 1/\text{TP}$</td>
+<td style="text-align:left"><strong>每个模块均有激活规模的集合通信</strong></td>
+<td style="text-align:left"><strong>否</strong></td>
+<td style="text-align:left">困难（Hard）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>序列/上下文并行 (SP/CP)</strong></td>
-<td style="text-align:left">每层交换序列分片 / KV 块</td>
-<td style="text-align:left">无缩减</td>
-<td style="text-align:left">序列侧激活与 KV 按 <strong>$\sim 1/\text{SP}$ 或 $1/\text{CP}$</strong> 缩减</td>
+<td style="text-align:left"><strong>Sequence / Context parallel（序列/上下文并行）</strong></td>
+<td style="text-align:left">每层进行序列分片交换</td>
+<td style="text-align:left"><strong>无</strong>（None）</td>
+<td style="text-align:left">序列侧激活 / KV 约 $\sim 1/\text{SP}$ 或 $1/\text{CP}$</td>
 <td style="text-align:left">激活 / KV 通信</td>
-<td style="text-align:left">否</td>
-<td style="text-align:left">困难</td>
+<td style="text-align:left"><strong>否</strong></td>
+<td style="text-align:left">困难（Hard）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>专家并行 (MoE EP)</strong></td>
-<td style="text-align:left">每层 MoE 执行 Token 分发 <strong>All-to-All</strong></td>
-<td style="text-align:left"><strong>$\sim 1/\text{EP}$</strong>（仅限专家权重）</td>
-<td style="text-align:left">无缩减</td>
-<td style="text-align:left">Token 路由 All-to-All</td>
-<td style="text-align:left">否，且需每个专家有足够 Token</td>
-<td style="text-align:left">困难</td>
+<td style="text-align:left"><strong>Expert parallel (MoE)（专家并行）</strong></td>
+<td style="text-align:left"><strong>每个 MoE 层执行 token 分发 All-to-All</strong></td>
+<td style="text-align:left">仅专家权重约 $\sim 1/\text{EP}$</td>
+<td style="text-align:left"><strong>无</strong>（None）</td>
+<td style="text-align:left"><strong>Token 路由 All-to-All</strong></td>
+<td style="text-align:left"><strong>否</strong>，但需保证每个专家有足够 token</td>
+<td style="text-align:left">困难（Hard）</td>
 </tr>
 </tbody>
 </table></div>
 <hr>
-<h2 id="part-3大规模集群上的-3d4d5d-并行扩展与前沿模型实战slide-5673">Part 3：大规模集群上的 3D/4D/5D 并行扩展与前沿模型实战（Slide 56–73）</h2>
-<h3 id="slide-56模型并行-vs-数据并行的临界点分析来自-tpu-scaling-book">Slide 56：模型并行 vs 数据并行的临界点分析（来自 TPU Scaling Book）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-56.jpg" alt="Slide 56" loading="lazy" /><figcaption>Slide 56</figcaption></figure>
+<h2 id="part-33d4d-并行组合准则与前沿大模型实践">Part 3：3D/4D 并行组合准则与前沿大模型实践</h2>
+<h3 id="slide-56-fsdp-与张量模型并行的理论对比tpu-scaling-book">Slide 56 · FSDP 与张量（模型）并行的理论对比（TPU Scaling Book）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-56.jpg" alt="Slide 56：TPU Scaling Book 算力与通信解析式及 4x4x4 网格批大小扩展相图" loading="lazy" /><figcaption>Slide 56：TPU Scaling Book 算力与通信解析式及 4x4x4 网格批大小扩展相图</figcaption></figure>
 <ul>
-<li><strong>关键决定量</strong>：<strong>单卡平均分摊到的全局批大小（Global batch size divided by number of GPUs, $B/N$）</strong>。</li>
-<li>左下角《TPU Scaling Book》公式表对比了 4 种策略（假设数据并行度 $X$、模型并行度 $Y$，特征维 $D$，FFN 维 $F$）的每层计算量与前反向通信字节数：
+<li><strong>决定并行模式优劣的关键物理量</strong>：<strong>每卡全局批大小</strong>（Global batch size divided by GPU，即 $B / N$）。</li>
+</ul>
+<p><strong>左表：各策略单层计算量与通信量解析式</strong>（$B$ 为批大小，$D$ 为模型隐藏维度，$F$ 为前馈层中间维度，$X$ 为 FSDP/DP 轴芯片数，$Y$ 为 MP/TP 轴芯片数）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">策略（Strategy）</th>
+<th style="text-align:left">单层计算量（Compute per layer，忽略门控 einsum）</th>
+<th style="text-align:left">单层通信量（Comms per layer，字节，前向 + 反向）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>DP</strong></td>
+<td style="text-align:left">$4BDF/X + 8BDF/X$</td>
+<td style="text-align:left">$0 + 8DF$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>FSDP</strong></td>
+<td style="text-align:left">$4BDF/X + 8BDF/X$</td>
+<td style="text-align:left">$4DF + 8DF$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>MP</strong></td>
+<td style="text-align:left">$4BDF/Y + 8BDF/Y$</td>
+<td style="text-align:left">$4BD + 4BD$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>FSDP + MP</strong></td>
+<td style="text-align:left">$4BDF/(XY) + 8BDF/(XY)$</td>
+<td style="text-align:left">$(4BD/X + 4DF/Y) + (8BD/X + 8DF/Y)$</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>右图解析</strong>（$4\times 4\times 4$ 网格上不同并行策略的批大小扩展行为）：</p>
 <ul>
-<li><strong>DP</strong>：计算 $4BDF/X + 8BDF/X$，通信 $0 + 8DF$（权重梯度）。</li>
-<li><strong>FSDP</strong>：计算 $4BDF/X + 8BDF/X$，通信 $4DF + 8DF$。</li>
-<li><strong>MP（张量模型并行）</strong>：计算 $4BDF/Y + 8BDF/Y$，通信 $4BD + 4BD$（激活通信，与权重大小 $F$ 无关，只与 $B \cdot D$ 成正比！）。</li>
-<li><strong>FSDP + MP</strong>：计算 $4BDF/(XY) + 8BDF/(XY)$，通信 $(4BD/X + 4DF/Y) + (8BD/X + 8DF/Y)$。</li>
+<li>横轴为每芯片分摊的批大小 $B/N$（0 至 2000），纵轴为计算时间与通信时间之比（FLOPS time / Comms time，对数坐标）；水平虚线 $10^0 = 1$ 以上为<strong>计算受限区</strong>（Computation bound，高效率），以下为<strong>通信受限区</strong>（Communication bound，带宽瓶颈）。</li>
+<li>三条曲线分别代表纯 FSDP（蓝）、纯 MP（橙，与 $B/N$ 无关的水平线，全程低于 $1$）和混合 <strong>FSDP + MP</strong>（绿）：
+<ul>
+<li><strong>$B < 400$</strong>：所有方案均落在通信受限区（No scheme works when $B < 400$）；</li>
+<li><strong>$400 < B < 850$</strong>：只有混合 <strong>FSDP + MP</strong> 能进入计算受限区（Only mixed FSDP + MP works when $B < 850$）；</li>
+<li><strong>$B > 850$</strong>：混合 FSDP + MP 与纯 FSDP 均能进入计算受限区（Both mixed FSDP + MP and pure FSDP work when $B > 850$）。</li>
 </ul>
 </li>
-<li>右侧在 $4 \times 4 \times 4$（64 芯片）Mesh 上的实测性能相图（横轴 $B/N$，纵轴 $\text{FLOPs time} / \text{Comms time}$，$10^0$ 以上为算力受限的计算高效区）：
-<ul>
-<li>当 <strong>$B < 400$</strong> 时：任何方案都处于通信瓶颈（No scheme works）；</li>
-<li>当 <strong>$400 < B < 850$</strong> 时：<strong>只有混合 FSDP + MP</strong> 能够跨过 $10^0$ 成为算力受限；</li>
-<li>当 <strong>$B > 850$</strong> 时：混合 FSDP+MP 与纯 FSDP 均能进入计算高效区。</li>
 </ul>
-</li>
-</ul>
-<h3 id="slide-573d4d并行将所有范式组合起来的黄金法则">Slide 57：“3D（4D）并行”——将所有范式组合起来的黄金法则</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-57.jpg" alt="Slide 57" loading="lazy" /><figcaption>Slide 57</figcaption></figure>
-<p>文献与工业界总结出的极简组合经验法则（Rules of thumb）：</p>
+<h3 id="slide-57-3d4d并行将全部原语融会贯通">Slide 57 · “3D（4D）并行”：将全部原语融会贯通</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-57.jpg" alt="Slide 57：3D/4D 并行经验法则与多维拓扑映射示意图" loading="lazy" /><figcaption>Slide 57：3D/4D 并行经验法则与多维拓扑映射示意图</figcaption></figure>
+<p>文献与大规模训练实践总结出的简洁经验法则（Simple rules of thumb）：</p>
 <ol>
-<li><strong>首先，扩充模型并行直到整个模型（含激活）能塞进显存</strong>：
+<li><strong>第一步：直到模型能装进显存为止（Until your model fits in memory）</strong>
 <ul>
-<li>在<strong>单机节点内</strong>使用 <strong>张量并行 / 专家并行</strong>（最多用到单机 GPU 数，如 8 卡）；</li>
-<li>若单机仍装不下，<strong>跨节点</strong>使用 <strong>流水线并行</strong>（或者视网络带宽情况改用 ZeRO-3 / FSDP）。</li>
+<li>先使用<strong>张量并行 / 专家并行</strong>，上限设为<strong>单机 GPU 数</strong>（GPUs / machine）；</li>
+<li>再跨机器使用<strong>流水线并行</strong>（或视网络带宽情况改用 ZeRO-3 / FSDP）。</li>
 </ul>
 </li>
-<li><strong>然后，把剩余的所有 GPU 全部用来做数据并行</strong>：
+<li><strong>第二步：接着填满剩余所有 GPU（Then until you run out of GPUs）</strong>
 <ul>
-<li>用 <strong>Data Parallel（配合 ZeRO-1 或 FSDP）</strong> 吃满整个集群的剩余显卡以扩展算力；</li>
-<li>如果单卡批大小太小，通过<strong>梯度累积（Gradient Accumulation）</strong>在本地多跑几个微批再同步，以增大有效 Batch Size 换取更高的通信计算比。</li>
+<li>剩余全部 GPU 规模用<strong>数据并行</strong>（DP）横向扩展。</li>
 </ul>
 </li>
 </ol>
 <ul>
-<li>右侧 3D 并行结构图直观展示了 2 个 DP Rank（Rank 0 与 Rank 1）内部各含 3 个跨节点的 Pipeline Stage（Stage 0/1/2，分别负责网络第 0–7、8–15、16–23 层），每个 Stage 内部再按 MP-0~MP-3 做 4 路张量并行，而两个 DP Rank 之间对应的 MP 切片通过垂直的 ZeRO 通道同步梯度与优化器。</li>
+<li><strong>批大小不足时的补充</strong>：如果你的批大小偏小，使用<strong>梯度累积</strong>（gradient accumulate），通过增大有效批大小换取更高的通信效率。</li>
 </ul>
-<h3 id="slide-58nvidia-megatron-core-当前官方推荐准则">Slide 58：NVIDIA Megatron Core 当前官方推荐准则</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-58.jpg" alt="Slide 58" loading="lazy" /><figcaption>Slide 58</figcaption></figure>
-<p>幻灯片整理了 NVIDIA Megatron Core 文档的五大工程指南（分为基础三原则与进阶两原则）：</p>
+<p><strong>右图解析</strong>（DeepSpeed 3D 并行架构示意）：</p>
 <ul>
-<li><strong>基础原则（The &quot;basics&quot;）</strong>：
+<li>外层纵向划分为两个数据并行副本（Data Parallel Rank 0 与 Rank 1），同位置分片间通过 <code>ZeRO</code> 双向箭头同步优化器状态与梯度；</li>
+<li>每个副本内部横向切分为多个流水线阶段（Pipeline Stage 0：第 0–7 层；Stage 1：第 8–15 层；Stage 2：第 16–23 层），阶段间通过彩色箭头点对点传递激活值；</li>
+<li>每个流水线阶段内部再沿模型宽度切分为 4 路张量并行（MP-0、MP-1、MP-2、MP-3）。</li>
+</ul>
+<h3 id="slide-58-nvidia-megatron-core-官方配置建议范例">Slide 58 · NVIDIA Megatron Core 官方配置建议范例</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-58.jpg" alt="Slide 58：Megatron Core 五条并行配置最佳实践指南" loading="lazy" /><figcaption>Slide 58：Megatron Core 五条并行配置最佳实践指南</figcaption></figure>
+<p>幻灯片整理了 NVIDIA Megatron Core 文档中的五条核心配置指南（原文链接：<code>https://docs.nvidia.com/megatron-core/developer-guide/latest/user-guide/features/moe.html</code>；标题中原拼写为 Metagron，实指 Megatron）：</p>
+<p><strong>左侧：基础准则（The &quot;basics&quot;）</strong></p>
 <ul>
-<li><strong>Guideline 1：最小化模型并行，最大化数据并行</strong>——在避免 OOM 的前提下尽量压低 TP/EP/PP；开启 <code>--use-distributed-optimizer</code>（即 ZeRO-1）切分优化器状态以释放更多显存给 DP。</li>
-<li><strong>Guideline 2：将 EP 与 TP 通信限制在 NVLink 域内</strong>——确保 $EP \times TP$ 落入单节点（通常 8 GPU）；超过单机规模时优先加 PP 而非跨节点拉大 TP/EP（除非像 DeepSeek-V3 那样专门设计 <code>1F1B A2A Overlap</code> 掩盖跨节点 EP 通信）。</li>
-<li><strong>Guideline 3：使用流水线并行（PP）进行多节点扩展</strong>——当 $PP \ge 2$ 时开启虚拟流水线并行（VPP / 交错 1F1B，<code>--num-layers-per-virtual-pipeline-stage</code>）以压低气泡。</li>
+<li><strong>准则 1：最小化模型并行，最大化数据并行</strong>（Minimize Model Parallelism, Maximize Data Parallelism）
+<ul>
+<li><strong>目标（Goal）</strong>：在不发生显存溢出（OOM）的前提下，尽量保持 TP / EP / PP 越小越好。</li>
+<li><strong>原因（Why）</strong>：模型并行会引入通信开销，损害整体训练吞吐。</li>
+<li><strong>做法（How）</strong>：启用分布式优化器（<code>--use-distributed-optimizer</code>）在 DP ranks 之间切分优化器状态，释放显存以支持更大的 DP 规模。</li>
 </ul>
 </li>
-<li><strong>进阶原则（Plus more advanced &quot;extras&quot;）</strong>：
+<li><strong>准则 2：将 EP 与 TP 通信限制在 NVLink 互联域内</strong>（Keep EP and TP Communication Within NVLink Domain）
 <ul>
-<li><strong>Guideline 4：在专家层优先使用 EP 而非 TP</strong>（更优 GEMM 效率、更低通信、更易重叠，且 <code>EP = num_experts</code> 时消除局部 token 重排）。</li>
-<li><strong>Guideline 5：长序列训练开启上下文并行（CP）</strong>——当序列长度 $\ge 8\text{K}$ tokens 时启用 <code>--context-parallel-size</code>，关键在于通信与计算的重叠。</li>
+<li><strong>目标（Goal）</strong>：确保 $\text{EP} \times \text{TP}$ 容纳在单节点内（通常为 8 张 GPU）。</li>
+<li><strong>原因（Why）</strong>：EP 与 TP 均属通信密集型操作；NVLink 带宽远高于跨节点网络。</li>
+<li><strong>扩展方式（Scaling）</strong>：当需要跨越多节点扩展时，优先引入 PP，而不是把 TP / EP 扩出节点边界。</li>
+<li><strong>注记（Note）</strong>：对于像 DeepSeek-V3 这类超大规模 MoE 模型，EP 通信可能超出单机 NVLink 范围；此时应考虑采用 <strong>1F1B A2A Overlap</strong> 将 EP 通信与计算重叠。</li>
+</ul>
+</li>
+<li><strong>准则 3：利用流水线并行实现多节点扩展</strong>（Use Pipeline Parallelism (PP) for Multi-Node Scaling）
+<ul>
+<li><strong>目标（Goal）</strong>：用 PP 将网络层分布到多台节点上，同时将 $\text{EP} \times \text{TP}$ 保持在 NVLink 域内。</li>
+<li><strong>虚拟流水线（VPP）</strong>：当 <code>PP &gt;= 2</code> 时启用虚拟流水线并行（Virtual Pipeline Parallelism）以降低流水线气泡。</li>
+<li><strong>配置参数（Config）</strong>：通过 <code>--num-layers-per-virtual-pipeline-stage</code> 控制 VPP 粒度。</li>
 </ul>
 </li>
 </ul>
-<h3 id="slide-59megatron-lm-经典扩缩配置表narayanan-et-al-2021">Slide 59：Megatron-LM 经典扩缩配置表（Narayanan et al., 2021）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-59.jpg" alt="Slide 59" loading="lazy" /><figcaption>Slide 59</figcaption></figure>
-<p>来自经典论文《Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM》的 1.7B 到 1T（1008B）参数模型缩放实验表（最右侧手动标注了对应的 DP Size）：</p>
+<p><strong>右侧：进阶“加分项”（Plus more advanced &quot;extras&quot;）</strong></p>
+<ul>
+<li><strong>准则 4：专家层优先使用 EP 而非 TP</strong>（Prefer EP over TP for Expert Layers）
+<ul>
+<li>更高的 GEMM 效率（更大的本地矩阵尺寸提升 GPU 利用率）；</li>
+<li>更低的通信量（MoE 层中 EP 通信开销低于 TP）；</li>
+<li>更简洁的计算图（更容易重叠通信与计算）；</li>
+<li>Token 重排优化（当 <code>EP = num_experts</code> 时消除本地 token 重排）。</li>
+<li>示例：对于 Mixtral 8x7B，<code>EP8×TP1</code> 优于 <code>EP4×TP2</code>。</li>
+</ul>
+</li>
+<li><strong>准则 5：长序列场景启用上下文并行</strong>（Enable Context Parallelism (CP) for Long Sequences）
+<ul>
+<li><strong>何时使用（When to use）</strong>：序列长度 $\ge 8\text{K}$ tokens。</li>
+<li><strong>关键因素（Key factor）</strong>：CP 效率取决于通信与计算的重叠程度。</li>
+<li><strong>配置参数（Config）</strong>：设置 <code>--context-parallel-size</code> 沿多张 GPU 切分序列。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-59-narayanan-et-al-2021-的规模扩展策略实证表">Slide 59 · Narayanan et al. (2021) 的规模扩展策略实证表</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-59.jpg" alt="Slide 59：Megatron-LM 从 1.7B 到 1T 参数的 3D 并行配置与算力利用率完整实验表" loading="lazy" /><figcaption>Slide 59：Megatron-LM 从 1.7B 到 1T 参数的 3D 并行配置与算力利用率完整实验表</figcaption></figure>
+<p>引自经典论文 <em>Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM</em>（Narayanan et al., 2021），完整展示了模型从 1.7B 扩展至 1 万亿参数（1008B）的 3D 并行配比与实测效率：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:center">参数量 (B)</th>
-<th style="text-align:center">头数</th>
-<th style="text-align:center">隐藏维 $h$</th>
-<th style="text-align:center">层数 $L$</th>
-<th style="text-align:center">TP</th>
-<th style="text-align:center">PP</th>
-<th style="text-align:center">DP</th>
+<th style="text-align:center">参数量（B）</th>
+<th style="text-align:center">注意力头数</th>
+<th style="text-align:center">隐藏维度</th>
+<th style="text-align:center">层数</th>
+<th style="text-align:center">张量并行度（TP）</th>
+<th style="text-align:center">流水线并行度（PP）</th>
 <th style="text-align:center">总 GPU 数</th>
-<th style="text-align:center">Batch Size</th>
-<th style="text-align:center">单卡算力 (TFLOP/s)</th>
+<th style="text-align:center">批大小</th>
+<th style="text-align:center">单卡实测 TFLOP/s</th>
 <th style="text-align:center">理论峰值占比</th>
-<th style="text-align:center">总算力 (PFLOP/s)</th>
+<th style="text-align:center">集群总算力（PFLOP/s）</th>
+<th style="text-align:center">数据并行度（DP）</th>
 </tr>
 </thead>
 <tbody>
@@ -913,11 +1313,11 @@
 <td style="text-align:center">1</td>
 <td style="text-align:center">1</td>
 <td style="text-align:center">32</td>
-<td style="text-align:center">32</td>
 <td style="text-align:center">512</td>
 <td style="text-align:center">137</td>
 <td style="text-align:center">44%</td>
 <td style="text-align:center">4.4</td>
+<td style="text-align:center"><strong>32</strong></td>
 </tr>
 <tr>
 <td style="text-align:center">3.6</td>
@@ -926,12 +1326,12 @@
 <td style="text-align:center">30</td>
 <td style="text-align:center">2</td>
 <td style="text-align:center">1</td>
-<td style="text-align:center">32</td>
 <td style="text-align:center">64</td>
 <td style="text-align:center">512</td>
 <td style="text-align:center">138</td>
 <td style="text-align:center">44%</td>
 <td style="text-align:center">8.8</td>
+<td style="text-align:center"><strong>32</strong></td>
 </tr>
 <tr>
 <td style="text-align:center">7.5</td>
@@ -940,12 +1340,12 @@
 <td style="text-align:center">36</td>
 <td style="text-align:center">4</td>
 <td style="text-align:center">1</td>
-<td style="text-align:center">32</td>
 <td style="text-align:center">128</td>
 <td style="text-align:center">512</td>
 <td style="text-align:center">142</td>
 <td style="text-align:center">46%</td>
 <td style="text-align:center">18.2</td>
+<td style="text-align:center"><strong>32</strong></td>
 </tr>
 <tr>
 <td style="text-align:center">18.4</td>
@@ -954,12 +1354,12 @@
 <td style="text-align:center">40</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">1</td>
-<td style="text-align:center">32</td>
 <td style="text-align:center">256</td>
 <td style="text-align:center">1024</td>
 <td style="text-align:center">135</td>
 <td style="text-align:center">43%</td>
 <td style="text-align:center">34.6</td>
+<td style="text-align:center"><strong>32</strong></td>
 </tr>
 <tr>
 <td style="text-align:center">39.1</td>
@@ -968,12 +1368,12 @@
 <td style="text-align:center">48</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">2</td>
-<td style="text-align:center">32</td>
 <td style="text-align:center">512</td>
 <td style="text-align:center">1536</td>
 <td style="text-align:center">138</td>
 <td style="text-align:center">44%</td>
 <td style="text-align:center">70.8</td>
+<td style="text-align:center"><strong>32</strong></td>
 </tr>
 <tr>
 <td style="text-align:center">76.1</td>
@@ -982,12 +1382,12 @@
 <td style="text-align:center">60</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">4</td>
-<td style="text-align:center">32</td>
 <td style="text-align:center">1024</td>
 <td style="text-align:center">1792</td>
 <td style="text-align:center">140</td>
 <td style="text-align:center">45%</td>
 <td style="text-align:center">143.8</td>
+<td style="text-align:center"><strong>32</strong></td>
 </tr>
 <tr>
 <td style="text-align:center">145.6</td>
@@ -996,12 +1396,12 @@
 <td style="text-align:center">80</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">8</td>
-<td style="text-align:center">24</td>
 <td style="text-align:center">1536</td>
 <td style="text-align:center">2304</td>
 <td style="text-align:center">148</td>
 <td style="text-align:center">47%</td>
 <td style="text-align:center">227.1</td>
+<td style="text-align:center"><strong>24</strong></td>
 </tr>
 <tr>
 <td style="text-align:center">310.1</td>
@@ -1010,12 +1410,12 @@
 <td style="text-align:center">96</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">16</td>
-<td style="text-align:center">15</td>
 <td style="text-align:center">1920</td>
 <td style="text-align:center">2160</td>
 <td style="text-align:center">155</td>
 <td style="text-align:center">50%</td>
 <td style="text-align:center">297.4</td>
+<td style="text-align:center"><strong>15</strong></td>
 </tr>
 <tr>
 <td style="text-align:center">529.6</td>
@@ -1024,12 +1424,12 @@
 <td style="text-align:center">105</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">35</td>
-<td style="text-align:center">9</td>
 <td style="text-align:center">2520</td>
 <td style="text-align:center">2520</td>
 <td style="text-align:center">163</td>
 <td style="text-align:center">52%</td>
 <td style="text-align:center">410.2</td>
+<td style="text-align:center"><strong>9</strong></td>
 </tr>
 <tr>
 <td style="text-align:center">1008.0</td>
@@ -1038,88 +1438,111 @@
 <td style="text-align:center">128</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">64</td>
-<td style="text-align:center">6</td>
 <td style="text-align:center">3072</td>
 <td style="text-align:center">3072</td>
 <td style="text-align:center">163</td>
 <td style="text-align:center">52%</td>
 <td style="text-align:center">502.0</td>
+<td style="text-align:center"><strong>6</strong></td>
 </tr>
 </tbody>
 </table></div>
+<p><strong>核心观察（Notes）</strong>：</p>
 <ul>
-<li><strong>规律总结</strong>：TP 首先随模型增大升至 8，随后封顶在 8（节点内卡数上限）；接着通过不断拉大 PP 使大模型装入显存；在总 GPU 上限下，最大模型对应的 DP 逐渐缩减至 $DP=6$，但单卡硬件利用率反而因大矩阵高算术强度而从 44% 稳步提升至 <strong>52%</strong>！</li>
+<li>张量并行度（TP）先一路升至 8，随后封顶停在 <strong>8</strong>（单机 NVLink 边界）；</li>
+<li>流水线并行度（PP）随之持续递增（1 → 2 → 4 → 8 → 16 → 35 → 64），确保超大模型能装入显存；</li>
+<li>数据并行度（DP，幻灯片原文笔误为 Dara parallel）随模型规模增大逐步缩减，在最大的 1T 模型上降至 $\text{DP} = 6$，同时集群实测峰值利用率反而稳步攀升至 <strong>52%</strong>（总有效算力达 $502\text{ PFLOP/s}$）。</li>
 </ul>
-<h3 id="slide-60精心调校的-3d-并行实现接近线性的算力扩展">Slide 60：精心调校的 3D 并行实现接近线性的算力扩展</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-60.jpg" alt="Slide 60" loading="lazy" /><figcaption>Slide 60</figcaption></figure>
+<h3 id="slide-60-精心设计的3d并行带来近线性扩展收益">Slide 60 · 精心设计的“3D”并行带来近线性扩展收益</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-60.jpg" alt="Slide 60：PTD-P 与纯 ZeRO-3 扩展至两千卡的单卡吞吐对比图" loading="lazy" /><figcaption>Slide 60：PTD-P 与纯 ZeRO-3 扩展至两千卡的单卡吞吐对比图</figcaption></figure>
 <ul>
-<li>再次回顾 Megatron-LM 论文 Figure 10：在固定全局 Batch Size 下扩展 GPU 数量（从 ~700 扩至 &gt;2000 GPU），采用 3D 并行（<strong>PTD-P</strong>，橙色线）的单卡吞吐量几乎保持水平一条直线（flat utilization），实现了近似完美的<strong>线性加速比</strong>；而无模型并行的纯 <strong>ZeRO-3</strong>（蓝色线）单卡吞吐大幅下滑。</li>
+<li><strong>核心结论</strong>：GPU 数量成倍增加，单卡利用率却依然保持平坦高位（More GPUs, same, flat utilization!）！</li>
+<li><strong>图注完整翻译</strong>（Figure 10）：展示了 PTD-P（流水线 + 张量 + 数据 3D 并行）与纯 ZeRO-3 在两个不同 GPT 模型上的单卡吞吐量对比（虚线为 175B GPT-3 模型，实线为 530B 模型）。实验中全局批大小固定，且 ZeRO-3 未搭配任何模型并行。可以看到 PTD-P 在两千卡规模上依然稳定在 150–170 TFLOP/s，而纯 ZeRO-3 随卡数增加单卡吞吐跌破 50 TFLOP/s。</li>
 </ul>
-<h3 id="slide-6164-卡规模下-tp-8-往往是最优甜点">Slide 61：64 卡规模下 $TP = 8$ 往往是最优甜点</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-61.jpg" alt="Slide 61" loading="lazy" /><figcaption>Slide 61</figcaption></figure>
+<h3 id="slide-61-张量并行度等于-8-往往是最优解">Slide 61 · 张量并行度等于 8 往往是最优解</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-61.jpg" alt="Slide 61：64 卡 A100 训练 162.2B 模型不同 PP 与 TP 组合吞吐曲线" loading="lazy" /><figcaption>Slide 61：64 卡 A100 训练 162.2B 模型不同 PP 与 TP 组合吞吐曲线</figcaption></figure>
 <ul>
-<li>图中展示 Megatron-LM 论文 Figure 13（在 64 张 A100 GPU 上训练 162.2B 参数 GPT 模型，横轴为 <code>(PP, TP)</code> 组合 <code>(2, 32), (4, 16), (8, 8), (16, 4), (32, 2)</code>）：
+<li>当在 64 张 GPU 上并行训练时，最佳配置往往是 <strong>$8 \times 8$</strong>（$\text{PP}=8, \text{TP}=8$）。</li>
+<li><strong>图注完整翻译</strong>（Figure 13）：展示了在 64 张 A100 GPU 上训练 162.2B 参数 GPT 模型时，不同 <code>(Pipeline-parallel size, Tensor-parallel size)</code> 组合——<code>(2, 32)</code>、<code>(4, 16)</code>、<code>(8, 8)</code>、<code>(16, 4)</code>、<code>(32, 2)</code>——在 Batch size = 32（蓝线）与 Batch size = 128（橙线）下的单卡实测 TFLOP/s：
 <ul>
-<li>无论在 Batch size = 32 还是 128 下，单卡吞吐都在 <strong><code>(PP=8, TP=8)</code></strong>（即 8 个跨节点流水线阶段 $\times$ 单机内部 8 路张量并行）处达到最高峰值！</li>
-<li><code>TP &gt; 8</code> 会因跨节点 All-Reduce 撞上 InfiniBand 带宽墙而暴跌；<code>TP &lt; 8</code> 则导致单阶段 PP 过多、气泡率上升且单卡权重切分不足。</li>
-</ul>
-</li>
-</ul>
-<h3 id="slide-62激活重计算能通过释放显存赚回本">Slide 62：激活重计算能通过释放显存“赚回本”</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-62.jpg" alt="Slide 62" loading="lazy" /><figcaption>Slide 62</figcaption></figure>
-<ul>
-<li>尽管激活重计算（Activation Recomputation / Checkpointing）在反向传播时会多出约 33% 的前向重算工作量，但图的对比显示（$t=8, p=16$ 配置）：
-<ul>
-<li>不开激活重计算（橙色线）虽然在相同小 Batch（1–8）下速度略快，但 Batch 刚到 <strong>8</strong> 就直接 OOM 无法继续增大；</li>
-<li>开启激活重计算（蓝色线）省出的大量显存使得微批/全局 Batch Size 可以一直拉高到 <strong>256</strong>，最终将流水线气泡充分打平，整体吞吐量（sequences/second）飙升至不开重计算上限的 <strong>2 倍</strong>！</li>
+<li>左侧 $\text{TP} > 8$（如 16、32）因 TP 跨出节点导致跨机 All-Reduce 瓶颈；</li>
+<li>右侧 $\text{PP} > 8$（如 16、32）因流水线过深导致气泡比例增大；</li>
+<li>中间点 <strong>$(8, 8)$</strong> 恰好在两种开销间达到全局峰值（Batch size = 128 时约 165 TFLOP/s）。</li>
 </ul>
 </li>
 </ul>
-<h3 id="slide-63前沿模型实战案例-1dolma-olmo7b-与-65b">Slide 63：前沿模型实战案例 1——Dolma / OLMo（7B 与 65B）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-63.jpg" alt="Slide 63" loading="lazy" /><figcaption>Slide 63</figcaption></figure>
+<h3 id="slide-62-激活重计算能通过释放显存赚回本钱">Slide 62 · 激活重计算能通过释放显存“赚回本钱”</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-62.jpg" alt="Slide 62：开启与关闭激活重计算在不同批大小下的吞吐对比曲线" loading="lazy" /><figcaption>Slide 62：开启与关闭激活重计算在不同批大小下的吞吐对比曲线</figcaption></figure>
 <ul>
-<li>节选自 OLMo/Dolma 论文第 3.1 节《Distributed Training Framework》：
+<li><strong>核心现象</strong>：激活重计算（Activation recomputation）虽然引入了一次额外的前向计算开销，但通过大幅节省显存，<strong>允许训练使用远更大的批大小，最终反而显著提升了整体吞吐量</strong>（配置为 $t=8, p=16$）。</li>
+<li><strong>图示解析</strong>：横轴为 Batch size（1 至 256），纵轴为吞吐量（sequences/second）：
 <ul>
-<li>使用 PyTorch <strong>FSDP（ZeRO-3）</strong>，在 7B 规模上每卡微批达 4096 tokens，全局批大小约 4M tokens（2048 样本 $\times$ 2048 序列长度）；OLMo-65B 采用 Batch Size Warmup（从 2M tokens 逐步翻倍至 16M tokens）。</li>
-<li>混合精度设置：除 Softmax 等数值敏感算子保持 FP32 外，主计算使用 <code>bfloat16</code>；分片权重与局部优化器状态保留全精度（FP32），仅在前向/反向物化整块参数时转为 BF16，梯度在全精度下归约。</li>
+<li><strong>关闭激活重计算</strong>（W/o act. recomputation，橙色菱形）：在相同小批大小（1–8）下略快，但批大小超过 8 即发生 OOM，最高吞吐止步于约 $3.9\text{ seq/s}$；</li>
+<li><strong>开启激活重计算</strong>（Act. recomputation，蓝色圆点）：批大小可一路扩展至 256，充分填满流水线与硬件算力，最终吞吐飙升至约 <strong>$7.8\text{ seq/s}$</strong>（接近关闭重计算极限的 2 倍）。</li>
 </ul>
 </li>
-<li><strong>简评</strong>：对于 7B 级别的模型，单机或少量节点通过 FSDP 即可轻松容纳，无需复杂 PP/TP。</li>
 </ul>
-<h3 id="slide-64前沿模型实战案例-2deepseek-与-deepseek-v3">Slide 64：前沿模型实战案例 2——DeepSeek 与 DeepSeek-V3</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-64.jpg" alt="Slide 64" loading="lazy" /><figcaption>Slide 64</figcaption></figure>
+<h3 id="slide-63-前沿大模型实践dolma-olmo">Slide 63 · 前沿大模型实践：Dolma / OLMo</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-63.jpg" alt="Slide 63：OLMo/Dolma 分布式训练框架原文摘录" loading="lazy" /><figcaption>Slide 63：OLMo/Dolma 分布式训练框架原文摘录</figcaption></figure>
 <ul>
-<li><strong>早期 DeepSeek（图中截自 DeepSeek 论文 2.4 节 Infrastructures）</strong>：基于幻方自研轻量框架 <strong>HAI-LLM</strong>，集成了 DP + TP + SP + 1F1B PP，配合 FlashAttention 与 <strong>ZeRO-1</strong>（仅切分优化器状态），并将最后微批的反向计算与 ZeRO-1 Reduce-Scatter 重叠，以及 GEMM 与 SP 的 All-Gather/Reduce-Scatter 重叠；BF16 计算、FP32 梯度累加，并通过 CUDA 核内原位（in-place）Cross-Entropy 避免大词表 logits 爆显存。</li>
-<li><strong>DeepSeek-V3（671B MoE）</strong>：采用 <strong>PP=16</strong>、<strong>EP=64（跨 8 个节点）</strong> 与 <strong>ZeRO-1</strong>（<strong>完全不使用 TP，TP=1</strong>）；针对跨节点 EP 巨大的 All-to-All 通信，首创 <strong>DualPipe / 1F1B A2A Overlap</strong> 将调度通信与前反向计算深度重叠。</li>
+<li><strong>幻灯片批注</strong>：<strong>Dolma</strong>（论文实际对应 AllenAI 同团队的 OLMo 系列）—— 7B 模型采用 <strong>FSDP</strong>（大致可在节点内或中小规模直接跑通）。</li>
+<li><strong>嵌入论文摘录完整翻译（3.1 Distributed Training Framework）</strong>：
+<blockquote>
+<p>我们通过 PyTorch 的 FSDP 框架（Zhao et al., 2023）采用 ZeRO 优化器策略（Rajbhandari et al., 2019）来训练模型，通过跨 GPU 切分模型权重及其对应的优化器状态降低显存消耗。在 7B 规模上，这使我们能够在现有硬件上以每 GPU $4096$ tokens 的微批大小进行训练（见 Section 3.4）。对于 OLMo-1B 和 OLMo-7B 模型，我们采用恒定约 $4\text{M}$ tokens 的全局批大小（$2048$ 个样本，每个样本序列长度为 $2048$ tokens）。对于正在训练中的 OLMo-65B 模型，我们采用批大小预热策略：从约 $2\text{M}$ tokens（$1024$ 个样本）起步，每训练 $100\text{B}$ tokens 翻倍一次，直至达到约 $16\text{M}$ tokens（$8192$ 个样本）。</p>
+<p>为提升吞吐量，我们结合 FSDP 内置配置与 PyTorch 的 <code>amp</code> 模块实施混合精度训练（Micikevicius et al., 2017）。后者确保 softmax 等特定算子始终以全精度运行以提升稳定性，其余算子则采用 <code>bfloat16</code> 半精度执行。在我们的具体配置中，每张 GPU 本地持有的已切分模型权重与优化器状态均以全精度保存；每个 Transformer 块内的权重仅在前向和反向传播期间于单卡上物化为完整参数时才转换为 <code>bfloat16</code>。跨 GPU 的梯度归约同样以全精度完成。</p>
+</blockquote>
+</li>
 </ul>
-<h3 id="slide-65前沿模型实战案例-3yi-与-yi-lightning">Slide 65：前沿模型实战案例 3——Yi 与 Yi-Lightning</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-65.jpg" alt="Slide 65" loading="lazy" /><figcaption>Slide 65</figcaption></figure>
+<h3 id="slide-64-前沿大模型实践deepseek-与-deepseek-v3">Slide 64 · 前沿大模型实践：DeepSeek 与 DeepSeek-V3</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-64.jpg" alt="Slide 64：DeepSeek 基础设施原文摘录与 DeepSeek-V3 并行配置" loading="lazy" /><figcaption>Slide 64：DeepSeek 基础设施原文摘录与 DeepSeek-V3 并行配置</figcaption></figure>
 <ul>
-<li><strong>Yi 系列（截自论文 Performance and Cost Efficiency）</strong>：采用 <strong>ZeRO-1 + TP + PP</strong>（3D 并行组合）以完全规避激活重计算带来的额外算力损耗并压低流水线气泡；同时结合 FlashAttention/JIT 算子融合减少全局访存，并采用拓扑感知资源分配（Topology-aware ranking）减少 Fat-Tree 交换机跨层通信。</li>
-<li><strong>Yi-Lightning (2025)</strong>：演进为 MoE 架构后，用 <strong>专家并行（EP）</strong> 替代了传统的张量并行（TP）。</li>
+<li><strong>幻灯片总结</strong>：
+<ul>
+<li><strong>DeepSeek（早期稠密模型）</strong>：ZeRO Stage 1 + 张量并行 + 序列并行 + 流水线并行。</li>
+<li><strong>DeepSeek-V3</strong>：$\text{PP} = 16$，<strong>$\text{EP} = 64$（跨 8 个节点）</strong>，ZeRO Stage 1；其专家并行采用 <strong>1F1B A2A Overlap</strong>（DualPipe / 双向流水线通信计算重叠）隐藏跨节点 All-to-All 开销。</li>
 </ul>
-<h3 id="slide-66前沿模型实战案例-4llama-3-405b最高-16384-张-h100">Slide 66：前沿模型实战案例 4——Llama 3 405B（最高 16,384 张 H100）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-66.jpg" alt="Slide 66" loading="lazy" /><figcaption>Slide 66</figcaption></figure>
-<p>图表展示 Meta <strong>Llama 3.1 405B</strong> 预训练三阶段的精确 4D 并行配置：</p>
+</li>
+<li><strong>嵌入论文摘录完整翻译（2.4. Infrastructures）</strong>：
+<blockquote>
+<p>我们使用名为 HAI-LLM（High-flyer, 2023）的高效轻量级训练框架来训练和评估大语言模型。该框架参照 Megatron（Korthikanti et al., 2023; Narayanan et al., 2021; Shoeybi et al., 2019）集成了数据并行、张量并行、序列并行以及 1F1B 流水线并行。我们还利用 FlashAttention（Dao, 2023; Dao et al., 2022）提升硬件利用率，并使用 ZeRO-1（Rajbhandari et al., 2020）在数据并行 ranks 间切分优化器状态。同时我们也着力将计算与通信重叠以最小化额外等待开销，包括将最后一个微批次的反向传播与 ZeRO-1 中的 reduce-scatter 重叠，以及将 GEMM 计算与序列并行中的 all-gather / reduce-scatter 重叠。部分层与算子经过融合以加速训练，包括 LayerNorm、尽可能融合的 GEMM 以及 Adam 参数更新。为提升训练稳定性，我们在 bf16 精度下训练模型，但以 fp32 精度累加梯度。此外我们实现了原位交叉熵（in-place cross-entropy）以减少 GPU 显存消耗：即在交叉熵 CUDA kernel 中实时将 bf16 logits 转为 fp32（而非预先在 HBM 中整体转换），计算对应的 bf16 梯度，并用梯度直接覆写原 logits 显存。</p>
+</blockquote>
+</li>
+</ul>
+<h3 id="slide-65-前沿大模型实践yi-与-yi-lightning">Slide 65 · 前沿大模型实践：Yi 与 Yi-Lightning</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-65.jpg" alt="Slide 65：Yi 技术报告性能与成本效率原文摘录及 Yi-Lightning 演进" loading="lazy" /><figcaption>Slide 65：Yi 技术报告性能与成本效率原文摘录及 Yi-Lightning 演进</figcaption></figure>
+<ul>
+<li><strong>幻灯片总结</strong>：
+<ul>
+<li><strong>Yi</strong>：ZeRO Stage 1 + 张量并行 + 流水线并行。</li>
+<li><strong>Yi-Lightning（2025）</strong>：用<strong>专家并行</strong>（Expert parallelism）取代了张量并行。</li>
+</ul>
+</li>
+<li><strong>嵌入论文摘录完整翻译（Performance and Cost Efficiency）</strong>：
+<blockquote>
+<p><em>显存</em>与<em>通信</em>受限是大规模模型训练面临的两大核心技术挑战，单靠堆砌更多 GPU 无法解决，需要综合方案。我们采用并改进了以下四项技术来攻克显存与通信瓶颈：(1) 采用 ZeRO-1 跨数据并行进程切分优化器状态以消除显存冗余；(2) 在计算节点内部结合张量并行与流水线并行以规避跨节点通信瓶颈，精心设计与优化的 3D 并行策略得以避免使用激活检查点（activation checkpointing）并将流水线气泡降至最低；(3) 采用 FlashAttention 与 JIT 算子融合技术，减少冗余全局显存访问与消耗；(4) 采用拓扑感知的资源分配（rank 排布策略），最小化跨越 Fat-Tree 典型网络中不同交换机层级的通信流量。</p>
+</blockquote>
+</li>
+</ul>
+<h3 id="slide-66-前沿大模型实践llama-3-405b-并行配置">Slide 66 · 前沿大模型实践：Llama 3 405B 并行配置</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-66.jpg" alt="Slide 66：Llama 3 405B 三阶段 4D 并行配置表与网络感知排布原文" loading="lazy" /><figcaption>Slide 66：Llama 3 405B 三阶段 4D 并行配置表与网络感知排布原文</figcaption></figure>
+<p><strong>Llama 3 405B 三阶段 4D 并行配置表</strong>（依次对应：Stage 1 小批大小/半规模预训练、Stage 2 全规模预训练、Stage 3 长上下文扩展）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">训练阶段</th>
 <th style="text-align:center">GPUs</th>
 <th style="text-align:center">TP</th>
 <th style="text-align:center">CP</th>
 <th style="text-align:center">PP</th>
 <th style="text-align:center">DP</th>
-<th style="text-align:center">序列长度</th>
-<th style="text-align:center">Batch/DP</th>
-<th style="text-align:center">Tokens/Batch</th>
-<th style="text-align:center">单卡 TFLOP/s</th>
+<th style="text-align:center">序列长度（Seq. Len.）</th>
+<th style="text-align:center">每 DP 批大小（Batch size/DP）</th>
+<th style="text-align:center">每步总 Token 数（Tokens/Batch）</th>
+<th style="text-align:center">TFLOPs/GPU</th>
 <th style="text-align:center">BF16 MFU</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left">Stage 1 (小 Batch 起步)</td>
 <td style="text-align:center">8,192</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">1</td>
@@ -1129,10 +1552,9 @@
 <td style="text-align:center">32</td>
 <td style="text-align:center">16M</td>
 <td style="text-align:center">430</td>
-<td style="text-align:center"><strong>43%</strong></td>
+<td style="text-align:center">43%</td>
 </tr>
 <tr>
-<td style="text-align:left">Stage 2 (主预训练)</td>
 <td style="text-align:center">16,384</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">1</td>
@@ -1142,91 +1564,363 @@
 <td style="text-align:center">16</td>
 <td style="text-align:center">16M</td>
 <td style="text-align:center">400</td>
-<td style="text-align:center"><strong>41%</strong></td>
+<td style="text-align:center">41%</td>
 </tr>
 <tr>
-<td style="text-align:left">Stage 3 (长上下文 128K)</td>
 <td style="text-align:center">16,384</td>
 <td style="text-align:center">8</td>
-<td style="text-align:center"><strong>16</strong></td>
 <td style="text-align:center">16</td>
-<td style="text-align:center"><strong>8</strong></td>
-<td style="text-align:center"><strong>131,072</strong></td>
+<td style="text-align:center">16</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">131,072</td>
 <td style="text-align:center">16</td>
 <td style="text-align:center">16M</td>
 <td style="text-align:center">380</td>
-<td style="text-align:center"><strong>38%</strong></td>
+<td style="text-align:center">38%</td>
 </tr>
 </tbody>
 </table></div>
+<p><strong>嵌入论文摘录完整翻译（Network-aware parallelism configuration）</strong>：</p>
+<blockquote>
+<p><strong>网络感知的并行配置</strong>：并行维度的嵌套顺序 <code>[TP, CP, PP, DP]</code> 针对网络通信特性进行了专门优化。最内层的并行需要最高的网络带宽和最低的延迟，因此通常被约束在同一台服务器内部；最外层的并行可能会跨越一个多跳网络（multi-hop network），因此必须能容忍更高的网络延迟。基于对网络带宽与延迟的不同需求，我们按 <code>[TP, CP, PP, DP]</code> 的顺序排布并行维度。DP（即 FSDP）位于最外层，因为它能够通过异步预取切分权重与归约梯度来容忍较长的网络延迟。如何在避免 GPU 显存溢出的同时找到通信开销最小的并行配置极具挑战性。我们开发了一套显存消耗估算器与性能预测工具，帮助团队高效探索不同并行组合、预测整体训练性能并定位显存缺口。</p>
+</blockquote>
+<h3 id="slide-67-llama-3-405b-旁注万卡规模下的高频硬件故障">Slide 67 · Llama 3 405B 旁注：万卡规模下的高频硬件故障</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-67.jpg" alt="Slide 67：Llama 3 405B 54 天预训练意外中断根因统计表" loading="lazy" /><figcaption>Slide 67：Llama 3 405B 54 天预训练意外中断根因统计表</figcaption></figure>
 <ul>
-<li><strong>网络感知维度排列规则（Network-aware parallelism configuration）</strong>：Llama 3 论文明确提出将并行维度严格按 <strong><code>[TP, CP, PP, DP]</code></strong> 由内向外排列：
-<ul>
-<li>最内层（<strong>TP</strong>）要求最高带宽与最低延迟，因此严格约束在同一台 8 卡服务器（NVLink 域）内部；</li>
-<li>次内层（<strong>CP</strong>）在 128K 长上下文阶段开启（$CP=16$），跨越少量高带宽互联节点；</li>
-<li>较外层（<strong>PP</strong>）跨越较多节点但仅做点对点通信；</li>
-<li>最外层（<strong>DP / FSDP</strong>）容忍多跳网络高延迟，因为可通过异步预取权重与梯度归约将通信掩盖在计算之后。</li>
+<li><strong>旁注</strong>：在 16,384 卡的超大规模下，GPU 与硬件故障成为常态！</li>
+<li><strong>Table 5 完整翻译</strong>（Llama 3 405B 预训练 54 天内意外中断的根因分类——<strong>约 78% 的意外中断归因于已确认或疑似的硬件问题</strong>）：</li>
 </ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">故障组件（Component）</th>
+<th style="text-align:left">类别（Category）</th>
+<th style="text-align:center">中断次数（Interruption Count）</th>
+<th style="text-align:center">中断占比（% of Interruptions）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">故障 GPU（Faulty GPU）</td>
+<td style="text-align:left">GPU</td>
+<td style="text-align:center">148</td>
+<td style="text-align:center">30.1%</td>
+</tr>
+<tr>
+<td style="text-align:left">GPU HBM3 显存（GPU HBM3 Memory）</td>
+<td style="text-align:left">GPU</td>
+<td style="text-align:center">72</td>
+<td style="text-align:center">17.2%</td>
+</tr>
+<tr>
+<td style="text-align:left">软件缺陷（Software Bug）</td>
+<td style="text-align:left">Dependency</td>
+<td style="text-align:center">54</td>
+<td style="text-align:center">12.9%</td>
+</tr>
+<tr>
+<td style="text-align:left">网络交换机/线缆（Network Switch/Cable）</td>
+<td style="text-align:left">Network</td>
+<td style="text-align:center">35</td>
+<td style="text-align:center">8.4%</td>
+</tr>
+<tr>
+<td style="text-align:left">主机非计划维护（Host Maintenance）</td>
+<td style="text-align:left">Unplanned Maintenance</td>
+<td style="text-align:center">32</td>
+<td style="text-align:center">7.6%</td>
+</tr>
+<tr>
+<td style="text-align:left">GPU SRAM 内存（GPU SRAM Memory）</td>
+<td style="text-align:left">GPU</td>
+<td style="text-align:center">19</td>
+<td style="text-align:center">4.5%</td>
+</tr>
+<tr>
+<td style="text-align:left">GPU 系统处理器（GPU System Processor）</td>
+<td style="text-align:left">GPU</td>
+<td style="text-align:center">17</td>
+<td style="text-align:center">4.1%</td>
+</tr>
+<tr>
+<td style="text-align:left">网卡（NIC）</td>
+<td style="text-align:left">Host</td>
+<td style="text-align:center">7</td>
+<td style="text-align:center">1.7%</td>
+</tr>
+<tr>
+<td style="text-align:left">NCCL 看门狗超时（NCCL Watchdog Timeouts）</td>
+<td style="text-align:left">Unknown</td>
+<td style="text-align:center">7</td>
+<td style="text-align:center">1.7%</td>
+</tr>
+<tr>
+<td style="text-align:left">静默数据损坏（Silent Data Corruption）</td>
+<td style="text-align:left">GPU</td>
+<td style="text-align:center">6</td>
+<td style="text-align:center">1.4%</td>
+</tr>
+<tr>
+<td style="text-align:left">GPU 导热界面与传感器（GPU Thermal Interface + Sensor）</td>
+<td style="text-align:left">GPU</td>
+<td style="text-align:center">6</td>
+<td style="text-align:center">1.4%</td>
+</tr>
+<tr>
+<td style="text-align:left">固态硬盘（SSD）</td>
+<td style="text-align:left">Host</td>
+<td style="text-align:center">3</td>
+<td style="text-align:center">0.7%</td>
+</tr>
+<tr>
+<td style="text-align:left">电源（Power Supply）</td>
+<td style="text-align:left">Host</td>
+<td style="text-align:center">3</td>
+<td style="text-align:center">0.7%</td>
+</tr>
+<tr>
+<td style="text-align:left">服务器机箱（Server Chassis）</td>
+<td style="text-align:left">Host</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">0.5%</td>
+</tr>
+<tr>
+<td style="text-align:left">IO 扩展板（IO Expansion Board）</td>
+<td style="text-align:left">Host</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">0.5%</td>
+</tr>
+<tr>
+<td style="text-align:left">软件依赖（Dependency）</td>
+<td style="text-align:left">Dependency</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">0.5%</td>
+</tr>
+<tr>
+<td style="text-align:left">CPU</td>
+<td style="text-align:left">Host</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">0.5%</td>
+</tr>
+<tr>
+<td style="text-align:left">系统内存（System Memory）</td>
+<td style="text-align:left">Host</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">0.5%</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="slide-68-前沿大模型实践gemma-2tpu-集群">Slide 68 · 前沿大模型实践：Gemma 2（TPU 集群）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-68.jpg" alt="Slide 68：Gemma 2 计算基础设施原文摘录" loading="lazy" /><figcaption>Slide 68：Gemma 2 计算基础设施原文摘录</figcaption></figure>
+<ul>
+<li><strong>幻灯片总结</strong>：针对 2B、9B、27B 模型，采用 <strong>ZeRO-3 + MP（= TP + SP）+ DP</strong>（完全不使用 PP）。</li>
+<li><strong>嵌入论文摘录完整翻译（3.3. Compute Infrastructure）</strong>：
+<blockquote>
+<p>我们使用 TPUv4、TPUv5e 和 TPUv5p 训练模型（如 Table 3 所列）。对于 <strong>2B 模型</strong>，我们在 $2\times 16\times 16$ 配置的 TPUv5e 上训练，共 $512$ 颗芯片，采用 $512$ 路数据复制和 $1$ 路模型切分。对于 <strong>9B 模型</strong>，我们在 $8\times 16\times 32$ 配置的 TPUv4 上训练，共 $4096$ 颗芯片，采用 $1024$ 路数据复制和 $4$ 路模型切分。对于 <strong>27B 模型</strong>，我们在 $8\times 24\times 32$ 配置的 TPUv5p 上训练，共 $6144$ 颗芯片，采用 $768$ 路数据复制和 $8$ 路模型切分。</p>
+<p>优化器状态进一步使用类似 ZeRO-3（Ren et al., 2021）的技术进行切分。对于超出单个 Pod 的规模，我们采用 Pathways 方法（Barham et al., 2022）在数据中心网络上执行数据副本间的梯度归约。我们还使用 JAX（Roberts et al., 2023）与 Pathways 的“单控制器”（single controller）编程范式。与 Gemma 1 一致，我们采用 GSPMD 分区器（Xu et al., 2021）编排训练步计算，并使用 MegaScale XLA 编译器（XLA, 2019）。</p>
+</blockquote>
 </li>
 </ul>
-<h3 id="slide-67llama-3-405b-万卡集群工程现实高频硬件故障">Slide 67：Llama 3 405B 万卡集群工程现实——高频硬件故障</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-67.jpg" alt="Slide 67" loading="lazy" /><figcaption>Slide 67</figcaption></figure>
+<h3 id="slide-69-前沿大模型实践mixtral-8x22bmegatron-参考配置">Slide 69 · 前沿大模型实践：Mixtral 8x22B（Megatron 参考配置）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-69.jpg" alt="Slide 69：Megatron 文档中 MoE 模型并行配置参考表" loading="lazy" /><figcaption>Slide 69：Megatron 文档中 MoE 模型并行配置参考表</figcaption></figure>
 <ul>
-<li><strong>重要工程旁注</strong>：在 16,384 卡规模下，硬件故障不再是偶发异常，而是日常常态！</li>
-<li>图中（Llama 3 论文 Table 5）统计了 54 天预训练期间导致训练意外中断的根因分布（约 <strong>78%</strong> 的中断归因于确认或疑似硬件问题）：
-<ul>
-<li>故障 GPU（Faulty GPU）：148 次（30.1%）</li>
-<li>GPU HBM3 显存故障：72 次（17.2%）</li>
-<li>软件 Bug：54 次（12.9%）</li>
-<li>网络交换机/线缆：35 次（8.4%）</li>
-<li>宿主机非计划维护：32 次（7.6%）</li>
-<li>其余还包括 GPU SRAM（19 次）、GPU 系统处理器（17 次）、网卡 NIC（7 次）、NCCL 看门狗超时（7 次）、静默数据损坏 Silent Data Corruption（6 次）等。万卡训练必须配套极快速的自动化故障隔离、健康检查与异步 Checkpoint 恢复系统。</li>
+<li><strong>幻灯片批注</strong>：来自 Megatron 文档——Mixtral 8x22B 配置为 <code>TP / PP / CP / EP = 4 / 4 / 1 / 8</code>，由此推算 DP 大概率为 <strong>2</strong>（因为 $4 \times 4 \times 1 \times 8 \times 2 = 256$ GPUs，若按未折叠组计）。</li>
 </ul>
+<p><strong>嵌入表格完整翻译（Mixture-of-Experts Models）</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型（Model）</th>
+<th style="text-align:center">规模（Size）</th>
+<th style="text-align:center">GPUs</th>
+<th style="text-align:center">TP</th>
+<th style="text-align:center">PP</th>
+<th style="text-align:center">CP</th>
+<th style="text-align:center">EP</th>
+<th style="text-align:left">配置说明（Configuration Notes）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Mixtral</strong></td>
+<td style="text-align:center">8x7B</td>
+<td style="text-align:center">64</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">4</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">8</td>
+<td style="text-align:left">8 个专家配 <code>EP=8</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Mixtral</strong></td>
+<td style="text-align:center">8x22B</td>
+<td style="text-align:center">256</td>
+<td style="text-align:center">4</td>
+<td style="text-align:center">4</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">8</td>
+<td style="text-align:left">大型 MoE 采用 <code>TP+PP+EP</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>DeepSeek-V3</strong></td>
+<td style="text-align:center">671B</td>
+<td style="text-align:center">1024</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">16</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">64</td>
+<td style="text-align:left">含 256 个专家的超大规模 MoE</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="slide-70-前沿大模型实践nemotron-3-super-120b-a12b长上下文阶段">Slide 70 · 前沿大模型实践：Nemotron 3 Super 120B-A12B（长上下文阶段）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-70.jpg" alt="Slide 70：Nemotron 3 Super 120B-A12B 长上下文扩展原文摘录" loading="lazy" /><figcaption>Slide 70：Nemotron 3 Super 120B-A12B 长上下文扩展原文摘录</figcaption></figure>
+<ul>
+<li><strong>幻灯片摘要</strong>：摘自长上下文扩展章节——并行配置为 <strong><code>TP / PP / CP / EP = 2 / 0 / 64 / 64</code></strong>（即无 PP，采用 2 路 TP、64 路 CP、64 路 EP）。</li>
+<li><strong>嵌入论文摘录完整翻译</strong>：
+<blockquote>
+<p>与 Nemotron 3 Nano 类似，我们在预训练末尾增加了一个长上下文阶段（LC-Phase）。在 LC-Phase 中，我们通过持续预训练（CPT）赋予基座模型长上下文能力。我们采用恒定学习率 $4.5 \times 10^{-6}$ 和大小为 $16$ 的全局批大小，在 <strong>GB200 GPU</strong> 上使用 <strong>64 路上下文并行、2 路张量并行和 64 路专家并行</strong>进行训练。我们复用了来自 Nemotron 2 与 3 Nano 的长上下文文档问答数据集，将其在 LC 阶段数据配比中设为 $20\%$，其余 $80\%$ 为按比例缩减的 Phase 2 数据。我们首先在 <strong>$1,048,576$（1M）</strong> 上下文长度上执行持续预训练，该阶段持续了 $34\text{B}$ tokens。随后我们增加了第二个阶段，交替在 1M 与 4K 序列上进行训练，以缓解我们观察到的对数学类基准测试的轻微负面影响；第二阶段持续了 $17\text{B}$ tokens。</p>
+</blockquote>
 </li>
 </ul>
-<h3 id="slide-68前沿模型实战案例-5gemma-22b-9b-27btpu-训练">Slide 68：前沿模型实战案例 5——Gemma 2（2B / 9B / 27B，TPU 训练）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-68.jpg" alt="Slide 68" loading="lazy" /><figcaption>Slide 68</figcaption></figure>
+<h3 id="slide-71-前沿大模型实践qwen-3235b-a22b-与-30b-a3b">Slide 71 · 前沿大模型实践：Qwen 3（235B-A22B 与 30B-A3B）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-71.jpg" alt="Slide 71：Qwen 3 并行配置表与跨硬件平台 MoE 性能参考表" loading="lazy" /><figcaption>Slide 71：Qwen 3 并行配置表与跨硬件平台 MoE 性能参考表</figcaption></figure>
 <ul>
-<li>Google <strong>Gemma 2</strong> 在 TPU Pod（TPUv4 / v5e / v5p）上训练，使用 <strong>ZeRO-3 + MP（TP+SP）+ DP</strong>：
-<ul>
-<li><strong>2B 模型</strong>：TPUv5e $2 \times 16 \times 16$（512 芯片），512 路数据复制，1 路模型切分。</li>
-<li><strong>9B 模型</strong>：TPUv4 $8 \times 16 \times 32$（4,096 芯片），1024 路数据复制，4 路模型切分。</li>
-<li><strong>27B 模型</strong>：TPUv5p $8 \times 24 \times 32$（6,144 芯片），768 路数据复制，8 路模型切分。</li>
+<li><strong>幻灯片摘要</strong>：针对 <strong>Qwen 3 235B-A22B</strong>（幻灯片副标题笔误作 225B-A22B）与 <strong>30B-A3B</strong>——小模型在 8 张 GPU 内主要依靠<strong>专家并行（EP=8）</strong>，大模型则采用 <strong>TP=2 / PP=8 / EP=32</strong> 并行组合。</li>
 </ul>
-</li>
-<li>同时结合类似 ZeRO-3 的优化器状态切分；超出单 Pod 规模时通过 <strong>Pathways</strong> 在数据中心网络上完成数据副本归约，并基于 <strong>JAX 单控制器（Single controller）+ GSPMD 自动分区器 + MegaScale XLA 编译器</strong> 完成全自动并行切分。</li>
-</ul>
-<h3 id="slide-69前沿模型实战案例-6mixtral-8x22bmegatron-文档配置">Slide 69：前沿模型实战案例 6——Mixtral 8x22B（Megatron 文档配置）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-69.jpg" alt="Slide 69" loading="lazy" /><figcaption>Slide 69</figcaption></figure>
-<p>来自 NVIDIA Megatron Core 文档的 MoE 典型配置表：</p>
-<ul>
-<li><strong>Mixtral 8x7B</strong>（64 GPUs）：<code>TP=1, PP=4, CP=1, EP=8</code>（$EP=8$ 正好对应 8 个专家），推测 $DP=2$。</li>
-<li><strong>Mixtral 8x22B</strong>（256 GPUs）：<code>TP=4, PP=4, CP=1, EP=8</code>，因此推测 $DP = 256 / (4 \times 4 \times 8) = 2$（注：幻灯片上计算组合共 256 GPU）。</li>
-<li><strong>DeepSeek-V3</strong>（671B，1024 GPUs 配置示例）：<code>TP=2, PP=16, CP=1, EP=64</code>（覆盖 256 个专家的大规模 MoE）。</li>
-</ul>
-<h3 id="slide-70前沿模型实战案例-7nemotron-3-super-120b-a12b长上下文扩展阶段">Slide 70：前沿模型实战案例 7——Nemotron 3 Super 120B-A12B（长上下文扩展阶段）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-70.jpg" alt="Slide 70" loading="lazy" /><figcaption>Slide 70</figcaption></figure>
-<ul>
-<li>节选自 <strong>Nemotron 3 Super 120B-A12B</strong> 技术报告的长上下文扩展（Long-Context Phase, LC-Phase）部分：
-<ul>
-<li>在 1M（$1,048,576$）上下文长度上进行连续预训练（CPT，先在 1M 训 34B tokens，再在 1M 与 4K 交替训 17B tokens），学习率恒定 $4.5 \times 10^{-6}$，全局 Batch Size 为 16。</li>
-<li>运行在 <strong>GB200</strong> 集群上，采用 <strong><code>TP=2, PP=0(1), CP=64, EP=64</code></strong>。由于 GB200 NVL72 拥有 72 卡高带宽 NVLink 域以及巨大的长文本激活显存压力，该阶段动用了高达 <strong>64 路上下文并行（CP=64）</strong> 与 <strong>64 路专家并行（EP=64）</strong>，而 TP 仅保持为 2。</li>
-</ul>
-</li>
-</ul>
-<h3 id="slide-71前沿模型实战案例-8qwen-3235b-a22b-与-30b-a3b">Slide 71：前沿模型实战案例 8——Qwen 3（235B-A22B 与 30B-A3B）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-71.jpg" alt="Slide 71" loading="lazy" /><figcaption>Slide 71</figcaption></figure>
-<ul>
-<li>左侧表格（Megatron 官方配置）与右侧硬件性能参考表展示了 <strong>Qwen 3</strong> 两大 MoE 模型的典型并行配比：
-<ul>
-<li><strong>Qwen3-30B-A3B</strong>（Pretrain / Full SFT / LoRA）：<code>TP=1, PP=1, EP=8</code>，总计 <strong>8 GPUs</strong>（单机节点内即可完成全流程，主要依靠 EP=8）。</li>
-<li><strong>Qwen3-235B-A22B</strong>（Pretrain / Full SFT / LoRA）：<code>TP=2, PP=8, EP=32</code>，总计 <strong>512 GPUs（64 节点）</strong>（注：按 <code>TP=2, PP=8, EP=32</code> 乘积正好 $2 \times 8 \times 32 = 512$，或视 DP/EDP 折叠而定）。</li>
-<li>右侧表格补充了 DeepSeek-V3 与 Qwen3 在 H100 / B200 / GB200 / GB300 上的典型配置与 MFU 表现（例如 GB200/GB300 上可压低 TP 至 1、依靠 HybridEP 做 EP32–64 与 PP2–4）。</li>
-</ul>
-</li>
-</ul>
-<h3 id="slide-72代表性大模型并行配置全景总表">Slide 72：代表性大模型并行配置全景总表</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-72.jpg" alt="Slide 72" loading="lazy" /><figcaption>Slide 72</figcaption></figure>
+<p><strong>左表：并行配置表（Parallelism Configuration）</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型（Model）</th>
+<th style="text-align:left">模式（Mode）</th>
+<th style="text-align:center">TP</th>
+<th style="text-align:center">PP</th>
+<th style="text-align:center">EP</th>
+<th style="text-align:center">总 GPU 数</th>
+<th style="text-align:left">使用场景（Use Case）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Qwen3-30B-A3B</strong></td>
+<td style="text-align:left">Pretrain</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">8</td>
+<td style="text-align:left">预训练（单节点）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Qwen3-30B-A3B</strong></td>
+<td style="text-align:left">Full SFT</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">8</td>
+<td style="text-align:left">全参数有监督微调</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Qwen3-30B-A3B</strong></td>
+<td style="text-align:left">LoRA/DoRA</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">8</td>
+<td style="text-align:left">参数高效微调（单节点）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Qwen3-235B-A22B</strong></td>
+<td style="text-align:left">Pretrain</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">32</td>
+<td style="text-align:center">512</td>
+<td style="text-align:left">预训练（64 节点）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Qwen3-235B-A22B</strong></td>
+<td style="text-align:left">Full SFT</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">32</td>
+<td style="text-align:center">512</td>
+<td style="text-align:left">全参数有监督微调（64 节点）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Qwen3-235B-A22B</strong></td>
+<td style="text-align:left">LoRA/DoRA</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">32</td>
+<td style="text-align:center">512</td>
+<td style="text-align:left">参数高效微调（64 节点）</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>右表：主流大规模 MoE 跨硬件实测吞吐与典型并行形态</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">工作负载族（Workload family）</th>
+<th style="text-align:left">硬件（Hardware）</th>
+<th style="text-align:left">典型吞吐与 MFU 区间（Typical band）</th>
+<th style="text-align:left">代表性并行形态（Representative shape）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">DSV3, large-scale</td>
+<td style="text-align:left">H100</td>
+<td style="text-align:left">100–500 TFLOPS/GPU 中低段，15%–20% MFU</td>
+<td style="text-align:left"><code>TP2, EP64, PP8, DeepEP</code></td>
+</tr>
+<tr>
+<td style="text-align:left">DSV3, large-scale</td>
+<td style="text-align:left">B200</td>
+<td style="text-align:left">高数百 TFLOPS/GPU，约 15% MFU</td>
+<td style="text-align:left"><code>TP1, EP32, PP8, DeepEP</code></td>
+</tr>
+<tr>
+<td style="text-align:left">DSV3, large-scale</td>
+<td style="text-align:left">GB200</td>
+<td style="text-align:left">约 1K TFLOPS/GPU，20% 出头 MFU</td>
+<td style="text-align:left"><code>TP1, EP64, PP4, HybridEP</code></td>
+</tr>
+<tr>
+<td style="text-align:left">DSV3, large-scale</td>
+<td style="text-align:left">GB300</td>
+<td style="text-align:left">高于 GB200 区间，常见 25% 左右 MFU</td>
+<td style="text-align:left"><code>TP1, EP64, PP4, HybridEP</code></td>
+</tr>
+<tr>
+<td style="text-align:left">Qwen3 235B</td>
+<td style="text-align:left">H100</td>
+<td style="text-align:left">300+ TFLOPS/GPU，约 30% MFU</td>
+<td style="text-align:left"><code>TP2, EP32, PP8, DeepEP</code></td>
+</tr>
+<tr>
+<td style="text-align:left">Qwen3 235B</td>
+<td style="text-align:left">GB200</td>
+<td style="text-align:left">调优后达高数百 TFLOPS/GPU</td>
+<td style="text-align:left"><code>TP1 or TP2, EP32-64, PP4, HybridEP</code></td>
+</tr>
+<tr>
+<td style="text-align:left">Qwen3 30B</td>
+<td style="text-align:left">H100</td>
+<td style="text-align:left">200+ TFLOPS/GPU</td>
+<td style="text-align:left"><code>TP1, EP8, PP1, DeepEP</code></td>
+</tr>
+<tr>
+<td style="text-align:left">Qwen3-Next 80B</td>
+<td style="text-align:left">GB200</td>
+<td style="text-align:left">BF16 级别任务达 300+ TFLOPS/GPU</td>
+<td style="text-align:left"><code>TP1, EP32, PP2, HybridEP</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="slide-72-前沿模型并行配置总览表">Slide 72 · 前沿模型并行配置总览表</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-72.jpg" alt="Slide 72：八大前沿模型 5D 并行配置横向总览表" loading="lazy" /><figcaption>Slide 72：八大前沿模型 5D 并行配置横向总览表</figcaption></figure>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -1241,7 +1935,7 @@
 <tbody>
 <tr>
 <td style="text-align:left"><strong>DeepSeek</strong></td>
-<td style="text-align:center">?? (ZeRO-1)</td>
+<td style="text-align:center">??（ZeRO-1）</td>
 <td style="text-align:center">1</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">16</td>
@@ -1249,7 +1943,7 @@
 </tr>
 <tr>
 <td style="text-align:left"><strong>DeepSeek-V3</strong></td>
-<td style="text-align:center">?? (ZeRO-1)</td>
+<td style="text-align:center">??（ZeRO-1）</td>
 <td style="text-align:center">1</td>
 <td style="text-align:center">64</td>
 <td style="text-align:center">16</td>
@@ -1257,10 +1951,10 @@
 </tr>
 <tr>
 <td style="text-align:left"><strong>Yi</strong></td>
-<td style="text-align:center">?? (ZeRO-1)</td>
-<td style="text-align:center">$>0$</td>
+<td style="text-align:center">??（ZeRO-1）</td>
+<td style="text-align:center">&gt;0</td>
 <td style="text-align:center">1</td>
-<td style="text-align:center">$>0$</td>
+<td style="text-align:center">&gt;0</td>
 <td style="text-align:center">??</td>
 </tr>
 <tr>
@@ -1269,7 +1963,7 @@
 <td style="text-align:center">8</td>
 <td style="text-align:center">0</td>
 <td style="text-align:center">16</td>
-<td style="text-align:center">1 (长文本阶段为 16)</td>
+<td style="text-align:center">1</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>Gemma 2</strong></td>
@@ -1280,7 +1974,7 @@
 <td style="text-align:center">0</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Mixtral 8x22B (Megatron)</strong></td>
+<td style="text-align:left"><strong>Mixtral 8x22B（Megatron）</strong></td>
 <td style="text-align:center">2</td>
 <td style="text-align:center">4</td>
 <td style="text-align:center">8</td>
@@ -1288,7 +1982,7 @@
 <td style="text-align:center">1</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Nemotron 3 120B (长上下文)</strong></td>
+<td style="text-align:left"><strong>Nemotron 3 120B（长上下文）</strong></td>
 <td style="text-align:center">??</td>
 <td style="text-align:center">2</td>
 <td style="text-align:center">64</td>
@@ -1296,7 +1990,7 @@
 <td style="text-align:center">64</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Qwen 3 (Megatron)</strong></td>
+<td style="text-align:left"><strong>Qwen 3（Megatron）</strong></td>
 <td style="text-align:center">??</td>
 <td style="text-align:center">2</td>
 <td style="text-align:center">32</td>
@@ -1306,20 +2000,14 @@
 </tbody>
 </table></div>
 <ul>
-<li><strong>三大通用规律（Patterns）</strong>：
-<ol>
-<li><strong>TP 几乎总是 $\le 8$</strong>（严格锁死在节点内高速 NVLink 域，MoE 模型甚至压缩至 TP=1 或 2）。</li>
-<li><strong>EP 可以扩展到很大（如 32–64）</strong>，但工程调度与通信重叠（如 1F1B A2A Overlap）实现难度高。</li>
-<li><strong>长上下文阶段依赖大 CP</strong>（如 Llama 3 的 CP=16、Nemotron 3 的 CP=64）。</li>
-</ol>
-</li>
+<li><strong>共同规律（Patterns）</strong>：<strong>TP 通常 $\le 8$</strong>（受限于单机高速互联域）；<strong>EP 可以做到很大</strong>（如 32 或 64，但通信重叠与负载均衡极具挑战）；<strong>长上下文训练阶段则使用大规模 CP</strong>（如 16 至 64）。</li>
 </ul>
-<h3 id="slide-73全讲总结">Slide 73：全讲总结</h3>
-<figure class="book-figure"><img src="../assets/slides/lec08/slide-73.jpg" alt="Slide 73" loading="lazy" /><figcaption>Slide 73</figcaption></figure>
+<h3 id="slide-73-全讲总结">Slide 73 · 全讲总结</h3>
+<figure class="book-figure"><img src="../assets/slides/lec08/slide-73.jpg" alt="Slide 73：Lecture 8 全讲核心要点回顾" loading="lazy" /><figcaption>Slide 73：Lecture 8 全讲核心要点回顾</figcaption></figure>
 <ul>
-<li>超越单机单卡算力与显存极限，必须依靠<strong>多 GPU、多节点（Multi-GPU, Multi-node）</strong>分布式并行。</li>
-<li>没有任何单一策略能够独立解决所有瓶颈，前沿大模型训练往往<strong>需要同时组合数据并行、流水线并行、张量/序列并行（以及 MoE 专家并行 / 长上下文并行）</strong>。</li>
-<li>只要紧扣硬件互联拓扑与计算/通信比，就能总结出<strong>简洁、可解释的经验法则</strong>来精准设计 3D/4D/5D 并行配比。</li>
+<li>超越单卡极限后，模型扩展必然需要<strong>多 GPU、多节点并行</strong>（multi-gpu, multi-node parallelism）。</li>
+<li>并行问题没有“一招鲜”的单一解法——现实大规模训练通常需要<strong>同时组合三大类方法</strong>（数据并行、模型并行、激活/序列并行）。</li>
+<li>尽管底层系统复杂，但将不同并行维度映射到集群硬件拓扑上，遵循的仍是<strong>简洁、可解释的经验法则</strong>（simple, interpretable rules of thumb）。</li>
 </ul>
 </article>
       
@@ -1328,7 +2016,7 @@
         <a class="pager-card next" href="../lec09-scaling-laws-isoflop/"><span class="pager-dir">下一章 (L09) →</span><span class="pager-title">L09 Scaling Laws 与 IsoFLOP</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#课程导入与大纲slide-0103">课程导入与大纲（Slide 01–03）</a></li><li class="toc-h3"><a href="#slide-01lecture-8-课程标题页">Slide 01：Lecture 8 课程标题页</a></li><li class="toc-h3"><a href="#slide-02课程大纲与学习目标">Slide 02：课程大纲与学习目标</a></li><li class="toc-h3"><a href="#slide-03今日课程组织结构">Slide 03：今日课程组织结构</a></li><li class="toc-h2"><a href="#part-1大模型训练的网络与硬件互联基础slide-0413">Part 1：大模型训练的网络与硬件互联基础（Slide 04–13）</a></li><li class="toc-h3"><a href="#slide-04单-gpu-缩放的算力极限">Slide 04：单 GPU 缩放的算力极限</a></li><li class="toc-h3"><a href="#slide-05单-gpu-缩放的显存极限">Slide 05：单 GPU 缩放的显存极限</a></li><li class="toc-h3"><a href="#slide-06应对之道多-gpu多机并行与节点内节点间互联拓扑">Slide 06：应对之道——多 GPU、多机并行与节点内/节点间互联拓扑</a></li><li class="toc-h3"><a href="#slide-07集合通信原语基础collective-communication">Slide 07：集合通信原语基础（Collective Communication）</a></li><li class="toc-h3"><a href="#slide-08关键细节all-reduce-与-reduce-scatter-all-gather-的等价性">Slide 08：关键细节——All-Reduce 与 Reduce-Scatter + All-Gather 的等价性</a></li><li class="toc-h3"><a href="#slide-09tpu-与-gpu-的通信网络设计差异">Slide 09：TPU 与 GPU 的通信网络设计差异</a></li><li class="toc-h3"><a href="#slide-10mesh-vs-tree全互联交换网络的权衡">Slide 10：Mesh vs Tree（全互联交换网络）的权衡</a></li><li class="toc-h3"><a href="#slide-11拓扑演进趋势tpu8i-tpu8t-的改变">Slide 11：拓扑演进趋势——TPU8i / TPU8t 的改变</a></li><li class="toc-h3"><a href="#slide-12为什么不把所有-gpu-都直接全互联起来">Slide 12：为什么不把所有 GPU 都直接全互联起来？</a></li><li class="toc-h3"><a href="#slide-13part-1-小结">Slide 13：Part 1 小结</a></li><li class="toc-h2"><a href="#part-2标准-llm-并行原语数据并行与-zeroslide-1430">Part 2：标准 LLM 并行原语——数据并行与 ZeRO（Slide 14–30）</a></li><li class="toc-h3"><a href="#slide-14如何并行化-llm三大核心思想">Slide 14：如何并行化 LLM？三大核心思想</a></li><li class="toc-h3"><a href="#slide-15朴素数据并行naïve-data-parallelism">Slide 15：朴素数据并行（Naïve Data Parallelism）</a></li><li class="toc-h3"><a href="#slide-16朴素数据并行的缺陷直观示意">Slide 16：朴素数据并行的缺陷直观示意</a></li><li class="toc-h3"><a href="#slide-17朴素数据并行的显存账本16-字节参数危机">Slide 17：朴素数据并行的显存账本——“16 字节/参数”危机</a></li><li class="toc-h3"><a href="#slide-18zero消除数据并行的冗余显存开销">Slide 18：ZeRO——消除数据并行的冗余显存开销</a></li><li class="toc-h3"><a href="#slide-19zero-stage-1优化器状态切分optimizer-state-sharding">Slide 19：ZeRO Stage 1——优化器状态切分（Optimizer State Sharding）</a></li><li class="toc-h3"><a href="#slide-20zero-stage-1-的四步执行流程">Slide 20：ZeRO Stage 1 的四步执行流程</a></li><li class="toc-h3"><a href="#slide-21zero-stage-1-与朴素-ddp-的对比">Slide 21：ZeRO Stage 1 与朴素 DDP 的对比</a></li><li class="toc-h3"><a href="#slide-22zero-stage-2向梯度切分的自然延伸">Slide 22：ZeRO Stage 2——向梯度切分的自然延伸</a></li><li class="toc-h3"><a href="#slide-23zero-stage-2-的增量归约与即时释放机制">Slide 23：ZeRO Stage 2 的增量归约与即时释放机制</a></li><li class="toc-h3"><a href="#slide-24zero-stage-3即-fsdp切分一切shard-everything">Slide 24：ZeRO Stage 3（即 FSDP）——切分一切（Shard Everything）</a></li><li class="toc-h3"><a href="#slide-25zero-stage-3-fsdp-工作流程简化版">Slide 25：ZeRO Stage 3 / FSDP 工作流程（简化版）</a></li><li class="toc-h3"><a href="#slide-26fsdp-zero-stage-3-的真实执行时间线计算与通信重叠">Slide 26：FSDP / ZeRO Stage 3 的真实执行时间线——计算与通信重叠</a></li><li class="toc-h3"><a href="#slide-27zero-系列总结通信开销与工程简洁性">Slide 27：ZeRO 系列总结——通信开销与工程简洁性</a></li><li class="toc-h3"><a href="#slide-28zero-实战测算8a100-80gb-究竟能塞下多大参数模型">Slide 28：ZeRO 实战测算——8×A100 80GB 究竟能塞下多大参数模型？</a></li><li class="toc-h3"><a href="#slide-29数据并行的遗留难题一算力缩放上限与临界-batch-size">Slide 29：数据并行的遗留难题一——算力缩放上限与临界 Batch Size</a></li><li class="toc-h3"><a href="#slide-30数据并行的遗留难题二模型与激活值依然塞不下">Slide 30：数据并行的遗留难题二——模型与激活值依然塞不下</a></li><li class="toc-h2"><a href="#part-2续模型并行流水线张量与序列并行slide-3149">Part 2（续）：模型并行——流水线、张量与序列并行（Slide 31–49）</a></li><li class="toc-h3"><a href="#slide-31超越数据并行模型并行model-parallelism">Slide 31：超越数据并行——模型并行（Model Parallelism）</a></li><li class="toc-h3"><a href="#slide-32朴素逐层并行layer-wise-parallel">Slide 32：朴素逐层并行（Layer-wise Parallel）</a></li><li class="toc-h3"><a href="#slide-33逐层并行的致命缺陷严重的气泡闲置">Slide 33：逐层并行的致命缺陷——严重的气泡闲置</a></li><li class="toc-h3"><a href="#slide-34解决方案流水线并行pipeline-parallelism-gpipe">Slide 34：解决方案——流水线并行（Pipeline Parallelism / GPipe）</a></li><li class="toc-h3"><a href="#slide-35为什么还要用流水线并行">Slide 35：为什么还要用流水线并行？</a></li><li class="toc-h3"><a href="#slide-36流水线性能对-batch-size-的高度敏感性">Slide 36：流水线性能对 Batch Size 的高度敏感性</a></li><li class="toc-h3"><a href="#slide-37用通信带宽换取利用率交错流水线调度interleaved-1f1b">Slide 37：用通信带宽换取利用率——交错流水线调度（Interleaved 1F1B）</a></li><li class="toc-h3"><a href="#slide-38零气泡流水线并行zero-bubble-pipelining-zb-h1-zb-h2">Slide 38：“零气泡”流水线并行（Zero-Bubble Pipelining, ZB-H1 / ZB-H2）</a></li><li class="toc-h3"><a href="#slide-39沿着宽度轴的模型并行">Slide 39：沿着“宽度”轴的模型并行</a></li><li class="toc-h3"><a href="#slide-40张量并行tensor-parallelismmegatron-lm-子矩阵切分">Slide 40：张量并行（Tensor Parallelism）——Megatron-LM 子矩阵切分</a></li><li class="toc-h3"><a href="#slide-41transformer-块中的行并行与列并行划分">Slide 41：Transformer 块中的行并行与列并行划分</a></li><li class="toc-h3"><a href="#slide-42什么时候使用张量并行节点内极限tp-le-8">Slide 42：什么时候使用张量并行？——节点内极限（$TP \le 8$）</a></li><li class="toc-h3"><a href="#slide-43张量并行-vs-流水线并行优缺点量化对比">Slide 43：张量并行 vs 流水线并行——优缺点量化对比</a></li><li class="toc-h3"><a href="#slide-44最后的复杂性显存是动态的activation-memory">Slide 44：最后的复杂性——显存是动态的（Activation Memory）</a></li><li class="toc-h3"><a href="#slide-45激活显存的真实体量korthikanti-et-al-2022">Slide 45：激活显存的真实体量（Korthikanti et al. 2022）</a></li><li class="toc-h3"><a href="#slide-46每层-transformer-的激活显存精确核算">Slide 46：每层 Transformer 的激活显存精确核算</a></li><li class="toc-h3"><a href="#slide-47常规张量并行下的激活显存瓶颈残留的-10-sbh">Slide 47：常规张量并行下的激活显存瓶颈——残留的 $10 sbh$</a></li><li class="toc-h3"><a href="#slide-48实现真正的线性显存缩放序列并行sequence-parallelism-sp">Slide 48：实现真正的线性显存缩放——序列并行（Sequence Parallelism, SP）</a></li><li class="toc-h3"><a href="#slide-49激活显存完全随机器数线性缩放的最终公式表">Slide 49：激活显存完全随机器数线性缩放的最终公式表</a></li><li class="toc-h2"><a href="#part-2续专家并行上下文并行与并行原语总表slide-5055">Part 2（续）：专家并行、上下文并行与并行原语总表（Slide 50–55）</a></li><li class="toc-h3"><a href="#slide-50专家并行expert-parallelism-ep">Slide 50：专家并行（Expert Parallelism, EP）</a></li><li class="toc-h3"><a href="#slide-51为什么-moe-优先选专家并行ep而非张量并行tp">Slide 51：为什么 MoE 优先选专家并行（EP）而非张量并行（TP）？</a></li><li class="toc-h3"><a href="#slide-52ep-与其他并行策略组合时的复杂性">Slide 52：EP 与其他并行策略组合时的复杂性</a></li><li class="toc-h3"><a href="#slide-53进阶方案解耦注意力层与专家层的并行度moe-parallel-folding">Slide 53：进阶方案——解耦注意力层与专家层的并行度（MoE Parallel Folding）</a></li><li class="toc-h3"><a href="#slide-54上下文并行-环形注意力context-parallelism-ring-attention">Slide 54：上下文并行 / 环形注意力（Context Parallelism / Ring Attention）</a></li><li class="toc-h3"><a href="#slide-55六大-llm-并行范式全维对比总表">Slide 55：六大 LLM 并行范式全维对比总表</a></li><li class="toc-h2"><a href="#part-3大规模集群上的-3d4d5d-并行扩展与前沿模型实战slide-5673">Part 3：大规模集群上的 3D/4D/5D 并行扩展与前沿模型实战（Slide 56–73）</a></li><li class="toc-h3"><a href="#slide-56模型并行-vs-数据并行的临界点分析来自-tpu-scaling-book">Slide 56：模型并行 vs 数据并行的临界点分析（来自 TPU Scaling Book）</a></li><li class="toc-h3"><a href="#slide-573d4d并行将所有范式组合起来的黄金法则">Slide 57：“3D（4D）并行”——将所有范式组合起来的黄金法则</a></li><li class="toc-h3"><a href="#slide-58nvidia-megatron-core-当前官方推荐准则">Slide 58：NVIDIA Megatron Core 当前官方推荐准则</a></li><li class="toc-h3"><a href="#slide-59megatron-lm-经典扩缩配置表narayanan-et-al-2021">Slide 59：Megatron-LM 经典扩缩配置表（Narayanan et al., 2021）</a></li><li class="toc-h3"><a href="#slide-60精心调校的-3d-并行实现接近线性的算力扩展">Slide 60：精心调校的 3D 并行实现接近线性的算力扩展</a></li><li class="toc-h3"><a href="#slide-6164-卡规模下-tp-8-往往是最优甜点">Slide 61：64 卡规模下 $TP = 8$ 往往是最优甜点</a></li><li class="toc-h3"><a href="#slide-62激活重计算能通过释放显存赚回本">Slide 62：激活重计算能通过释放显存“赚回本”</a></li><li class="toc-h3"><a href="#slide-63前沿模型实战案例-1dolma-olmo7b-与-65b">Slide 63：前沿模型实战案例 1——Dolma / OLMo（7B 与 65B）</a></li><li class="toc-h3"><a href="#slide-64前沿模型实战案例-2deepseek-与-deepseek-v3">Slide 64：前沿模型实战案例 2——DeepSeek 与 DeepSeek-V3</a></li><li class="toc-h3"><a href="#slide-65前沿模型实战案例-3yi-与-yi-lightning">Slide 65：前沿模型实战案例 3——Yi 与 Yi-Lightning</a></li><li class="toc-h3"><a href="#slide-66前沿模型实战案例-4llama-3-405b最高-16384-张-h100">Slide 66：前沿模型实战案例 4——Llama 3 405B（最高 16,384 张 H100）</a></li><li class="toc-h3"><a href="#slide-67llama-3-405b-万卡集群工程现实高频硬件故障">Slide 67：Llama 3 405B 万卡集群工程现实——高频硬件故障</a></li><li class="toc-h3"><a href="#slide-68前沿模型实战案例-5gemma-22b-9b-27btpu-训练">Slide 68：前沿模型实战案例 5——Gemma 2（2B / 9B / 27B，TPU 训练）</a></li><li class="toc-h3"><a href="#slide-69前沿模型实战案例-6mixtral-8x22bmegatron-文档配置">Slide 69：前沿模型实战案例 6——Mixtral 8x22B（Megatron 文档配置）</a></li><li class="toc-h3"><a href="#slide-70前沿模型实战案例-7nemotron-3-super-120b-a12b长上下文扩展阶段">Slide 70：前沿模型实战案例 7——Nemotron 3 Super 120B-A12B（长上下文扩展阶段）</a></li><li class="toc-h3"><a href="#slide-71前沿模型实战案例-8qwen-3235b-a22b-与-30b-a3b">Slide 71：前沿模型实战案例 8——Qwen 3（235B-A22B 与 30B-A3B）</a></li><li class="toc-h3"><a href="#slide-72代表性大模型并行配置全景总表">Slide 72：代表性大模型并行配置全景总表</a></li><li class="toc-h3"><a href="#slide-73全讲总结">Slide 73：全讲总结</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#课程导入与大纲">课程导入与大纲</a></li><li class="toc-h3"><a href="#slide-01-lecture-8并行计算基础">Slide 01 · Lecture 8：并行计算基础</a></li><li class="toc-h3"><a href="#slide-02-大纲与学习目标">Slide 02 · 大纲与学习目标</a></li><li class="toc-h3"><a href="#slide-03-今日课程结构">Slide 03 · 今日课程结构</a></li><li class="toc-h2"><a href="#part-1大模型训练的网络与集合通信基础">Part 1：大模型训练的网络与集合通信基础</a></li><li class="toc-h3"><a href="#slide-04-单-gpu-缩放的极限算力">Slide 04 · 单 GPU 缩放的极限——算力</a></li><li class="toc-h3"><a href="#slide-05-单-gpu-缩放的极限显存">Slide 05 · 单 GPU 缩放的极限——显存</a></li><li class="toc-h3"><a href="#slide-06-应对之道多-gpu多机并行">Slide 06 · 应对之道：多 GPU、多机并行</a></li><li class="toc-h3"><a href="#slide-07-集合通信原语基础">Slide 07 · 集合通信原语基础</a></li><li class="toc-h3"><a href="#slide-08-关键细节all-reduce-与-reduce-scatter-all-gather-的等价性">Slide 08 · 关键细节：All-Reduce 与 Reduce-Scatter + All-Gather 的等价性</a></li><li class="toc-h3"><a href="#slide-09-tpu-与-gpu-在通信层面的设计差异">Slide 09 · TPU 与 GPU 在通信层面的设计差异</a></li><li class="toc-h3"><a href="#slide-10-网格mesh与树形tree拓扑的权衡">Slide 10 · 网格（Mesh）与树形（Tree）拓扑的权衡</a></li><li class="toc-h3"><a href="#slide-11-趋势演变tpu8i-与-tpu8t-的网络转向">Slide 11 · 趋势演变：TPU8i 与 TPU8t 的网络转向</a></li><li class="toc-h3"><a href="#slide-12-为什么不把所有芯片都全互联起来">Slide 12 · 为什么不把所有芯片都全互联起来？</a></li><li class="toc-h3"><a href="#slide-13-part-1-小结">Slide 13 · Part 1 小结</a></li><li class="toc-h2"><a href="#part-2a数据并行与-zero-fsdp-显存切分">Part 2A：数据并行与 ZeRO / FSDP 显存切分</a></li><li class="toc-h3"><a href="#slide-14-part-2标准大语言模型并行化原语">Slide 14 · Part 2：标准大语言模型并行化原语</a></li><li class="toc-h3"><a href="#slide-15-朴素数据并行naïve-data-parallelism">Slide 15 · 朴素数据并行（Naïve Data Parallelism）</a></li><li class="toc-h3"><a href="#slide-16-朴素数据并行的问题出在哪里">Slide 16 · 朴素数据并行的问题出在哪里？</a></li><li class="toc-h3"><a href="#slide-17-朴素数据并行的显存灾难">Slide 17 · 朴素数据并行的显存灾难</a></li><li class="toc-h3"><a href="#slide-18-zero解决数据并行的显存冗余问题">Slide 18 · ZeRO：解决数据并行的显存冗余问题</a></li><li class="toc-h3"><a href="#slide-19-zero-stage-1优化器状态切分">Slide 19 · ZeRO Stage 1：优化器状态切分</a></li><li class="toc-h3"><a href="#slide-20-zero-stage-1-的工作流程">Slide 20 · ZeRO Stage 1 的工作流程</a></li><li class="toc-h3"><a href="#slide-21-对比-zero-stage-1-与朴素数据并行">Slide 21 · 对比 ZeRO Stage 1 与朴素数据并行</a></li><li class="toc-h3"><a href="#slide-22-zero-stage-2向梯度切分的自然延伸">Slide 22 · ZeRO Stage 2：向梯度切分的自然延伸</a></li><li class="toc-h3"><a href="#slide-23-zero-stage-2-的工作流程">Slide 23 · ZeRO Stage 2 的工作流程</a></li><li class="toc-h3"><a href="#slide-24-zero-stage-3又称-fsdp切分一切">Slide 24 · ZeRO Stage 3（又称 FSDP）：切分一切</a></li><li class="toc-h3"><a href="#slide-25-zero-stage-3fsdp的工作原理简化版">Slide 25 · ZeRO Stage 3（FSDP）的工作原理（简化版）</a></li><li class="toc-h3"><a href="#slide-26-fsdp-zero-stage-3-的真实运行图景">Slide 26 · FSDP / ZeRO Stage 3 的真实运行图景</a></li><li class="toc-h3"><a href="#slide-27-zero-各阶段小结核心价值何在">Slide 27 · ZeRO 各阶段小结：核心价值何在？</a></li><li class="toc-h3"><a href="#slide-28-zero-实战测算模型能装下吗">Slide 28 · ZeRO 实战测算：模型能装下吗？</a></li><li class="toc-h3"><a href="#slide-29-数据并行的遗留问题一算力扩展与批大小瓶颈">Slide 29 · 数据并行的遗留问题（一）：算力扩展与批大小瓶颈</a></li><li class="toc-h3"><a href="#slide-30-数据并行的遗留问题二超大模型依然装不下且扩展退化">Slide 30 · 数据并行的遗留问题（二）：超大模型依然装不下且扩展退化</a></li><li class="toc-h2"><a href="#part-2b模型并行流水线并行与张量并行">Part 2B：模型并行——流水线并行与张量并行</a></li><li class="toc-h3"><a href="#slide-31-超越数据并行模型并行概览">Slide 31 · 超越数据并行：模型并行概览</a></li><li class="toc-h3"><a href="#slide-32-按层切分并行layer-wise-parallel">Slide 32 · 按层切分并行（Layer-wise Parallel）</a></li><li class="toc-h3"><a href="#slide-33-按层切分并行的致命缺陷">Slide 33 · 按层切分并行的致命缺陷</a></li><li class="toc-h3"><a href="#slide-34-解决方案流水线并行pipeline-parallel">Slide 34 · 解决方案：流水线并行（Pipeline Parallel）</a></li><li class="toc-h3"><a href="#slide-35-为什么要用流水线并行">Slide 35 · 为什么要用流水线并行？</a></li><li class="toc-h3"><a href="#slide-36-流水线性能高度依赖批大小">Slide 36 · 流水线性能高度依赖批大小</a></li><li class="toc-h3"><a href="#slide-37-以通信带宽换取设备利用率1f1b-与交错调度">Slide 37 · 以通信带宽换取设备利用率：1F1B 与交错调度</a></li><li class="toc-h3"><a href="#slide-38-零气泡zero-bubble流水线调度">Slide 38 · “零气泡”（Zero Bubble）流水线调度</a></li><li class="toc-h3"><a href="#slide-39-沿宽度维度的模型并行">Slide 39 · 沿宽度维度的模型并行</a></li><li class="toc-h3"><a href="#slide-40-张量并行tensor-parallel各-gpu-持有子矩阵">Slide 40 · 张量并行（Tensor Parallel）：各 GPU 持有子矩阵</a></li><li class="toc-h3"><a href="#slide-41-行切分与列切分在-transformer-块中的应用">Slide 41 · 行切分与列切分在 Transformer 块中的应用</a></li><li class="toc-h3"><a href="#slide-42-何时使用张量并行">Slide 42 · 何时使用张量并行？</a></li><li class="toc-h3"><a href="#slide-43-张量并行与流水线并行的优缺点对比">Slide 43 · 张量并行与流水线并行的优缺点对比</a></li><li class="toc-h2"><a href="#part-2c激活显存序列并行专家并行与上下文并行">Part 2C：激活显存、序列并行、专家并行与上下文并行</a></li><li class="toc-h3"><a href="#slide-44-最后一层复杂性显存是动态的">Slide 44 · 最后一层复杂性：显存是动态的！</a></li><li class="toc-h3"><a href="#slide-45-激活显存的规模瓶颈">Slide 45 · 激活显存的规模瓶颈</a></li><li class="toc-h3"><a href="#slide-46-单层-transformer-的激活显存公式">Slide 46 · 单层 Transformer 的激活显存公式</a></li><li class="toc-h3"><a href="#slide-47-张量并行下的激活显存">Slide 47 · 张量并行下的激活显存</a></li><li class="toc-h3"><a href="#slide-48-让显存真正线性扩展序列并行sequence-parallel">Slide 48 · 让显存真正线性扩展：序列并行（Sequence Parallel）</a></li><li class="toc-h3"><a href="#slide-49-组合拳实现激活显存随设备数完全线性缩减">Slide 49 · 组合拳实现激活显存随设备数完全线性缩减</a></li><li class="toc-h3"><a href="#slide-50-专家并行expert-parallelism">Slide 50 · 专家并行（Expert Parallelism）</a></li><li class="toc-h3"><a href="#slide-51-为什么选择专家并行ep">Slide 51 · 为什么选择专家并行（EP）？</a></li><li class="toc-h3"><a href="#slide-52-组合复杂性ep-与其他并行策略的协同">Slide 52 · 组合复杂性：EP 与其他并行策略的协同</a></li><li class="toc-h3"><a href="#slide-53-复杂性进阶解耦注意力层与专家层的并行策略">Slide 53 · 复杂性进阶：解耦注意力层与专家层的并行策略</a></li><li class="toc-h3"><a href="#slide-54-其他并行策略上下文并行-ring-attention">Slide 54 · 其他并行策略：上下文并行 / Ring Attention</a></li><li class="toc-h3"><a href="#slide-55-part-2-总结大语言模型并行方法全景对比表">Slide 55 · Part 2 总结：大语言模型并行方法全景对比表</a></li><li class="toc-h2"><a href="#part-33d4d-并行组合准则与前沿大模型实践">Part 3：3D/4D 并行组合准则与前沿大模型实践</a></li><li class="toc-h3"><a href="#slide-56-fsdp-与张量模型并行的理论对比tpu-scaling-book">Slide 56 · FSDP 与张量（模型）并行的理论对比（TPU Scaling Book）</a></li><li class="toc-h3"><a href="#slide-57-3d4d并行将全部原语融会贯通">Slide 57 · “3D（4D）并行”：将全部原语融会贯通</a></li><li class="toc-h3"><a href="#slide-58-nvidia-megatron-core-官方配置建议范例">Slide 58 · NVIDIA Megatron Core 官方配置建议范例</a></li><li class="toc-h3"><a href="#slide-59-narayanan-et-al-2021-的规模扩展策略实证表">Slide 59 · Narayanan et al. (2021) 的规模扩展策略实证表</a></li><li class="toc-h3"><a href="#slide-60-精心设计的3d并行带来近线性扩展收益">Slide 60 · 精心设计的“3D”并行带来近线性扩展收益</a></li><li class="toc-h3"><a href="#slide-61-张量并行度等于-8-往往是最优解">Slide 61 · 张量并行度等于 8 往往是最优解</a></li><li class="toc-h3"><a href="#slide-62-激活重计算能通过释放显存赚回本钱">Slide 62 · 激活重计算能通过释放显存“赚回本钱”</a></li><li class="toc-h3"><a href="#slide-63-前沿大模型实践dolma-olmo">Slide 63 · 前沿大模型实践：Dolma / OLMo</a></li><li class="toc-h3"><a href="#slide-64-前沿大模型实践deepseek-与-deepseek-v3">Slide 64 · 前沿大模型实践：DeepSeek 与 DeepSeek-V3</a></li><li class="toc-h3"><a href="#slide-65-前沿大模型实践yi-与-yi-lightning">Slide 65 · 前沿大模型实践：Yi 与 Yi-Lightning</a></li><li class="toc-h3"><a href="#slide-66-前沿大模型实践llama-3-405b-并行配置">Slide 66 · 前沿大模型实践：Llama 3 405B 并行配置</a></li><li class="toc-h3"><a href="#slide-67-llama-3-405b-旁注万卡规模下的高频硬件故障">Slide 67 · Llama 3 405B 旁注：万卡规模下的高频硬件故障</a></li><li class="toc-h3"><a href="#slide-68-前沿大模型实践gemma-2tpu-集群">Slide 68 · 前沿大模型实践：Gemma 2（TPU 集群）</a></li><li class="toc-h3"><a href="#slide-69-前沿大模型实践mixtral-8x22bmegatron-参考配置">Slide 69 · 前沿大模型实践：Mixtral 8x22B（Megatron 参考配置）</a></li><li class="toc-h3"><a href="#slide-70-前沿大模型实践nemotron-3-super-120b-a12b长上下文阶段">Slide 70 · 前沿大模型实践：Nemotron 3 Super 120B-A12B（长上下文阶段）</a></li><li class="toc-h3"><a href="#slide-71-前沿大模型实践qwen-3235b-a22b-与-30b-a3b">Slide 71 · 前沿大模型实践：Qwen 3（235B-A22B 与 30B-A3B）</a></li><li class="toc-h3"><a href="#slide-72-前沿模型并行配置总览表">Slide 72 · 前沿模型并行配置总览表</a></li><li class="toc-h3"><a href="#slide-73-全讲总结">Slide 73 · 全讲总结</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

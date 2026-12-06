@@ -75,10 +75,21 @@
           <a href="../../lec15-post-training-sft-rlhf/">切换至完整讲义版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本精学指南深入剖析 <strong>Stanford CS336 Lecture 15：中训练（Mid-training）、监督微调（SFT）与偏好对齐（RLHF / DPO）</strong> 的数学原理与底层系统工程。预训练赋予模型广泛的世界知识与下一个词元预测分布，而“预训练之后（Post-training）”的三级流水线——<strong>退火中训练、监督微调与强化学习偏好对齐</strong>——则负责在不破坏基座知识的前提下，重塑策略输出分布、激活长上下文与工具调用能力，并将推理与生成行为对齐至可验证或人类偏好的目标函数。</p>
-<hr>
-<h2 id="全栈视角与核心工程瓶颈context-amp-learning-map">全栈视角与核心工程瓶颈（Context &amp; Learning Map）</h2>
-<p>在完整的 LLM 训练栈中，不同阶段承担截然不同的数学角色与系统负载特征：</p>
+      <article class="prose"><p>本讲（<em>After Pretraining: Mid / Post-training</em>，Tatsunori Hashimoto，对应 <code>lecture_15.pdf</code>）承接 <a href="../lec14-data-processing/">Lecture 14 数据清洗、去重与合成</a>，回答大语言模型工程栈的核心跃迁问题：<strong>预训练把基座模型带到了 GPT-3 水平，但互联网文本的自回归续写分布并非人类期望的交互行为——如何通过中训练（Mid-training）、监督微调（SFT）与偏好对齐（RLHF / DPO），将基座模型转化为精确可控的指令遵循与推理系统？</strong></p>
+<p>本讲自上而下拆解后训练的完整技术闭环：先剖析 SFT 数据的代际演进、长度/排版偏置、行为克隆幻觉边界、安全对齐配方与 WSD 退火中训练；再转向从“模仿”到“优化”的 RLHF 范式，覆盖成对偏好采集、众包偏见与 RLAIF 管线，完整展开 <strong>Bradley-Terry 奖励建模</strong>、<strong>REINFORCE → TRPO → PPO</strong>、<strong>DPO 闭式解与梯度</strong>及无参考模型变体（SimPO / DPO-norm / ORPO）的逐步数学推导，核算 70B 级系统的 4 模型 PPO vs 2 模型 DPO 显存账本，并剖析奖励过度优化（Goodhart's Law）与模式坍塌（Mode Collapse）。向下直接衔接 <a href="../lec16-rlvr-grpo/">Lecture 16 RLVR 与 GRPO 强化学习</a> 与 <a href="../asst5-alignment/">Assignment 5 数学 GRPO 与安全 DPO</a>。</p>
+<div class="intuition-box">
+<div class="box-label">本讲系统坐标与三大核心工程问题</div>
+<p>早期 GPT-3 只能靠提示词续写勉强工作（如 <code>copy.ai</code> 通过输入产品名 Glossier 与简介续写圣诞营销文案），而对齐后的模型（如 InstructGPT / ChatGPT / GPT-4）展现了极强的细粒度控制力。例如 <strong>Bubeck et al. (2023)</strong> 的经典案例：输入 4 组离散数据（<code>x = [1,3,5,6,8]</code> 与 <code>y1..y4</code>）并施加十余项正交约束——<code>y1, y2</code> 同图、<code>y3</code> 旁侧、<code>y4</code> 下方，图例命名 <code>&quot;bob&quot;</code>/<code>&quot;alice&quot;</code>/<code>&quot;bilbo&quot;</code>/<code>&quot;allie&quot;</code>，横纵轴标为 <code>&quot;time&quot;</code>/<code>&quot;money&quot;</code>，每条线叠加 $10\%\text{–}40\%$ 随机误差带、禁用线性插值改用平滑插值并加轻微锯齿（zig-zag）、画出均值基线、底部同步渲染连续时间插值动态饼图且其余三图绘制垂直时间游标——GPT-4 一次性写出严格满足所有约束的 <code>pyplot</code> 动画脚本。</p>
+<p>为实现这种精细控制，本讲围绕三个根本问题展开，并需牢记一项现实前提——<strong>现代后训练信息高度黑箱化</strong>：前 ChatGPT 时代有详尽公开的 <strong>Stiennon et al. (2020)</strong>（RLHF 摘要与完整标注指南）和 <strong>Bai et al. (2022)</strong>（Anthropic HH 安全标注细节）；而 2023 年之后，开源界大量依赖闭源强模型蒸馏且在发布说明中语焉不详，闭源界则将数据配方视为核心机密（例如 Business Insider 披露 2023 年 Scale AI 曾组织标注员拆解 GPT-4 胜过 Google Bard 的原因，并在 10 月构建 1,729 条 Bard 重写与 ChatGPT 对照表，细节不足的重写直接标为 <code>&quot;worse than GPT&quot;</code>）。</p>
+<ol>
+<li><strong>数据形态</strong>：高质量 SFT 与偏好对齐数据内部到底包含什么？哪些隐性因素在主导模型表现？</li>
+<li><strong>优化方法</strong>：如何利用示范与成对偏好训练模型（SFT / Mid-training / PPO / DPO），各方案的数学等价性与显存系统代价是什么？</li>
+<li><strong>规模与副作用</strong>：后训练是否同样需要大规模扩展？过度优化代理奖励会带来哪些不可逆的分布畸变？</li>
+</ol>
+</div>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-03.jpg" alt="GPT-4 遵循十余项细粒度约束生成多子图动态 pyplot 可视化案例（Bubeck et al. 2023）" loading="lazy" /><figcaption>GPT-4 遵循十余项细粒度约束生成多子图动态 pyplot 可视化案例（Bubeck et al. 2023）</figcaption></figure>
+<h3 id="全栈训练阶段对比与核心系统瓶颈">全栈训练阶段对比与核心系统瓶颈</h3>
+<p>在完整 LLM 流水线（Ouyang et al. 2022 三步法 + 现代 Mid-training 退火）中，四个阶段承担截然不同的数学角色与硬件负载：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -86,279 +97,645 @@
 <th style="text-align:left">核心优化视角</th>
 <th style="text-align:left">数据形态</th>
 <th style="text-align:left">典型规模与计算特征</th>
-<th style="text-align:left">解决的核心瓶颈</th>
+<th style="text-align:left">解决的核心工程瓶颈</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>Pre-training（预训练）</strong></td>
-<td style="text-align:left">无条件/自回归分布拟合 $\max_\theta \sum \log p_\theta(x_t \mid x_{<t})$</td>
+<td style="text-align:left"><strong>Pre-training</strong>（预训练）</td>
+<td style="text-align:left">无条件自回归密度估计 $\max_\theta \sum \log p_\theta(x_t \mid x_{<t})$</td>
 <td style="text-align:left">万亿级网页、代码、书籍语料</td>
 <td style="text-align:left">占总算力 $>95\%$；纯 Compute-bound 稠密/MoE 吞吐</td>
-<td style="text-align:left">构建基座知识表示、语言规律与上下文学习（ICL）能力</td>
+<td style="text-align:left">构建基座世界知识、语言规律与上下文学习（ICL）能力</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Mid-training（中训练/退火）</strong></td>
+<td style="text-align:left"><strong>Mid-training</strong>（中训练/退火）</td>
 <td style="text-align:left">分布平滑迁移 + 学习率衰减退火（WSD Decay）</td>
-<td style="text-align:left">高质量百科、长上下文拼接、合成推理/指令混合</td>
-<td style="text-align:left">数十亿至数千亿 Tokens；长序列激活显存与 Context Parallel 压力增大</td>
-<td style="text-align:left">避免直接 SFT 带来的灾难性遗忘；扩展上下文窗口（4K→128K）</td>
+<td style="text-align:left">高质量百科、长上下文拼接、合成推理与指令混合</td>
+<td style="text-align:left">数十亿至数千亿 Tokens；长序列激活显存与 CP 压力增大</td>
+<td style="text-align:left">在不触发灾难性遗忘的前提下规模化指令数据，扩展上下文窗口（4K → 128K）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>SFT（监督微调）</strong></td>
+<td style="text-align:left"><strong>SFT</strong>（监督微调）</td>
 <td style="text-align:left">条件行为克隆 $\max_\theta \sum_{t \in \text{resp}} \log \pi_\theta(y_t \mid x, y_{<t})$</td>
-<td style="text-align:left">格式化对话、工具调用 JSON、安全边界样本</td>
-<td style="text-align:left">千级至百万级样本；单模型训练，需精确 <strong>Loss Masking</strong></td>
-<td style="text-align:left">提取预训练能力、建立对话模板与工具调用语法格式</td>
+<td style="text-align:left">格式化多轮对话、工具调用 JSON、安全拒答样本</td>
+<td style="text-align:left">千级至百万级样本；单模型训练，须严格执行 <strong>Prompt Loss Masking</strong></td>
+<td style="text-align:left">提取基座已有能力、建立对话模板与工具调用语法结构</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Preference Alignment（偏好对齐）</strong></td>
-<td style="text-align:left">KL 约束策略优化 $\max_\pi \mathbb{E}[r(x,y)] - \beta \mathbb{D}_{\text{KL}}(\pi \| \pi_{\text{ref}})$</td>
-<td style="text-align:left">成对偏好 $(x, y_w, y_l)$ 或在线 Rollout + 奖励模型</td>
-<td style="text-align:left">2～4 个大模型驻留显存；PPO 受限于自回归解码带宽（Memory-bandwidth bound）</td>
-<td style="text-align:left">跨越生成-验证鸿沟（G-V Gap），抑制幻觉与不安全输出，优化整体轨迹质量</td>
+<td style="text-align:left"><strong>RLHF / DPO</strong>（偏好对齐）</td>
+<td style="text-align:left">KL 约束策略优化 $\max_\pi \mathbb{E}[r(x,y)] - \beta\,\mathbb{D}_{\text{KL}}(\pi \| \pi_{\text{ref}})$</td>
+<td style="text-align:left">成对偏好 $(x, y_w, y_l)$ 或在线 Rollout + 奖励打分</td>
+<td style="text-align:left">2–4 个完整模型驻留显存；PPO 受限于自回归解码带宽（Memory-bandwidth bound）</td>
+<td style="text-align:left">跨越生成-验证鸿沟（G-V Gap），抑制幻觉与不安全输出，优化整条响应轨迹</td>
 </tr>
 </tbody>
 </table></div>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-06.jpg" alt="InstructGPT 标准三步对齐管线：Step 1 示范 SFT → Step 2 奖励建模 RM → Step 3 PPO 策略优化（Ouyang et al. 2022）" loading="lazy" /><figcaption>InstructGPT 标准三步对齐管线：Step 1 示范 SFT → Step 2 奖励建模 RM → Step 3 PPO 策略优化（Ouyang et al. 2022）</figcaption></figure>
 <hr>
-<h2 id="mid-training-与-sft-工程细节退火配方chat-template-与-loss-masking">Mid-Training 与 SFT 工程细节：退火配方、Chat Template 与 Loss Masking</h2>
-<h3 id="1-mid-training-与长上下文退火dolmino-llama-3-qwen-minicpm">1. Mid-training 与长上下文退火（Dolmino / Llama-3 / Qwen / MiniCPM）</h3>
-<p>现代前沿模型普遍采用 <strong>Warmup–Stable–Decay（WSD）</strong> 或两阶段学习率调度，将“中训练”直接嵌入预训练末期的退火（Annealing / Decay）阶段：</p>
-<figure class="book-figure"><img src="../../assets/slides/lec15/slide-30.jpg" alt="MiniCPM 稳定期与衰减期数据配比对比" loading="lazy" /><figcaption>MiniCPM 稳定期与衰减期数据配比对比</figcaption></figure>
+<h2 id="1-监督微调sft的数据演进与底层机理">1. 监督微调（SFT）的数据演进与底层机理</h2>
+<p>监督微调包含两大要素：<strong>训练数据</strong>（从多任务学术模板如 FLAN 到众包对话 OpenAssistant 再到智能体工具调用）与 <strong>训练方法</strong>（标准梯度下降与两阶段 Mid-training 混合退火）。</p>
+<h3 id="11-开源-sft-数据的八代演进与样本解剖">1.1 开源 SFT 数据的八代演进与样本解剖</h3>
+<p>开源界 SFT 数据在短短数年内经历了从“冷冰冰的 NLP 基准题”向“长回复对话与结构化智能体工具调用”的剧烈迁移：</p>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-09.jpg" alt="开源 SFT 数据集的八代演进路线：从 FLAN 到 Nemotron 与工具调用" loading="lazy" /><figcaption>开源 SFT 数据集的八代演进路线：从 FLAN 到 Nemotron 与工具调用</figcaption></figure>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">演进代际</th>
+<th style="text-align:left">代表数据集</th>
+<th style="text-align:left">构造机制与核心规模</th>
+<th style="text-align:left">典型样本特征解剖（Lecture 15 原例）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>1. 学术多任务模板</strong></td>
+<td style="text-align:left"><strong>FLAN</strong></td>
+<td style="text-align:left">将传统 NLP 基准改写为指令模板（含 T0-SF 55 集/193 任务、Muffin 69/80、CoT 9/9、Natural Instructions v2 372/1554）</td>
+<td style="text-align:left">邮件主题生成（<code>Ronald Chisholm LOI</code>）；新闻四选一分类（荷兰超市 Ahold 以 $849 million 售西班牙业务给 Permira → <code>Business</code>）；海牙旅游长文提取 3 行要点（路易·波拿巴、维米尔《戴珍珠耳环的少女》）；餐厅键值对（<code>Aromi</code>, <code>coffee shop</code>, <code>5/5</code>, <code>English</code>）转自然语言句</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2. 自举合成</strong></td>
+<td style="text-align:left"><strong>Self-Instruct</strong>（Wang+）</td>
+<td style="text-align:left">用基座语言模型自举生成指令、输入与输出</td>
+<td style="text-align:left">脱离固定 NLP 模板，但原生 GPT-3 生成质量与长度受限（平均 29.3 词）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>3. 低成本强模型蒸馏</strong></td>
+<td style="text-align:left"><strong>Alpaca</strong>（Stanford）</td>
+<td style="text-align:left">基于 Self-Instruct 用 <code>text-davinci-003</code> 合成 52K 样本</td>
+<td style="text-align:left">面向人类的直接问答与短代码：给出 3 条健康建议；通俗解释 <code>&quot;algorithm&quot;</code>；写出 <code>avg_list(nums)</code> 函数并标注 <code># Output 6.4</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>4. 真实多轮对话日志</strong></td>
+<td style="text-align:left"><strong>ShareGPT / Vicuna</strong></td>
+<td style="text-align:left">收集用户分享的 ChatGPT 真实多轮对话</td>
+<td style="text-align:left">平均对话 3.2 轮、回复长度跃升至 357.8，开放对话胜率极高</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>5. 全球志愿者众包</strong></td>
+<td style="text-align:left"><strong>OpenAssistant</strong>（OASST）</td>
+<td style="text-align:left">志愿者手工撰写多语言树状多轮对话</td>
+<td style="text-align:left">显著更详尽的结构化输出与学术引用：介绍经济学“买方垄断（monopsony）”并附文献 <em>Bivens &amp; Mishel (2013), JEP</em>；列出 8 项小学科学实验（熔岩灯、太阳能烤箱、磁铁等）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>6. 复杂度演化</strong></td>
+<td style="text-align:left"><strong>WizardLM</strong></td>
+<td style="text-align:left"><strong>Evol-Instruct</strong> 通过深度演化（加约束、多步推理）与广度演化自动升级指令难度</td>
+<td style="text-align:left">系统性拉升复杂指令与多步推理覆盖度</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>7. 全开源配方管线</strong></td>
+<td style="text-align:left"><strong>Tülu 3</strong>（AllenAI / UW）</td>
+<td style="text-align:left">公开完整合成配比、去污、安全混合与多阶段对齐细节</td>
+<td style="text-align:left">现代开放后训练工程透明基准</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>8. 工具调用与智能体</strong></td>
+<td style="text-align:left"><strong>Nemotron-SFT-OpenCode-v1</strong></td>
+<td style="text-align:left">面向代码代理与技能调用的结构化 JSON 轨迹</td>
+<td style="text-align:left">回答 JS <code>async/await</code> vs <code>.then()</code> 时先读取 <code>AGENTS.md</code> 并输出 <code>&quot;tool_calls&quot;</code> 调用 <code>&quot;skill&quot;</code>（<code>{&quot;name&quot;:&quot;bash-skills&quot;}</code>）；计算器整数/浮点选型时调用 <code>&quot;todowrite&quot;</code> 生成含 4 个子任务、带 <code>priority</code> 与 <code>status</code> 的规划清单</td>
+</tr>
+</tbody>
+</table></div>
+<p>横向对比上述代际，数据集在 <strong>三个显性轴</strong> 与 <strong>两个隐性轴</strong> 上持续分化：</p>
+<ul>
+<li><strong>健谈度</strong>（Chattiness）：FLAN 答案虽准确，但没人想和 NLP 评测脚本聊天；后续数据转向更长、更具交互性的详细回答。</li>
+<li><strong>知识细节</strong>（Detail）：OASST 引入大量细粒度事实与学术引用——下文将证明这是一把危险的双刃剑。</li>
+<li><strong>工具使用</strong>（Tool Use）：近两年 SFT 核心重心急剧向 JSON 函数调用与 Agentic 工作流迁移。</li>
+<li><strong>隐性核心维度</strong>：数据规模（Scale）与安全性（Safety）。</li>
+</ul>
+<h3 id="12-风格偏置长度效应与跨数据集负迁移">1.2 风格偏置、长度效应与跨数据集负迁移</h3>
+<p>不同 SFT 数据集的表面风格跨度极大。<strong>Wang et al. (2023)</strong> Table 1 对 12 个主流数据集（CoT 与 Flan V2 各采样 100K）的统计显示，平均回复长度相差超过 <strong>15 倍</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">数据集</th>
+<th style="text-align:left">数据来源</th>
+<th style="text-align:center">样本数</th>
+<th style="text-align:center">平均轮数 $\bar{N}_{\text{rounds}}$</th>
+<th style="text-align:center">平均提示长度 $\bar{L}_{\text{prompt}}$</th>
+<th style="text-align:center">平均回复长度 $\bar{L}_{\text{completion}}$</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">SuperNI</td>
+<td style="text-align:left">NLP 数据集 + 人工指令</td>
+<td style="text-align:center">96,913</td>
+<td style="text-align:center">1.0</td>
+<td style="text-align:center">291.1</td>
+<td style="text-align:center">38.7</td>
+</tr>
+<tr>
+<td style="text-align:left">CoT</td>
+<td style="text-align:left">NLP 数据集 + 人工 CoT</td>
+<td style="text-align:center">100,000</td>
+<td style="text-align:center">1.0</td>
+<td style="text-align:center">266.0</td>
+<td style="text-align:center">53.2</td>
+</tr>
+<tr>
+<td style="text-align:left">Flan V2</td>
+<td style="text-align:left">NLP 数据集 + 人工指令</td>
+<td style="text-align:center">100,000</td>
+<td style="text-align:center">1.0</td>
+<td style="text-align:center">355.7</td>
+<td style="text-align:center">31.2</td>
+</tr>
+<tr>
+<td style="text-align:left">Dolly</td>
+<td style="text-align:left">人工从零撰写</td>
+<td style="text-align:center">15,011</td>
+<td style="text-align:center">1.0</td>
+<td style="text-align:center">118.1</td>
+<td style="text-align:center">91.3</td>
+</tr>
+<tr>
+<td style="text-align:left">Open Assistant 1</td>
+<td style="text-align:left">人工从零撰写</td>
+<td style="text-align:center">34,795</td>
+<td style="text-align:center">1.6</td>
+<td style="text-align:center">34.8</td>
+<td style="text-align:center">212.5</td>
+</tr>
+<tr>
+<td style="text-align:left">Self-instruct</td>
+<td style="text-align:left">原生 GPT-3 生成</td>
+<td style="text-align:center">82,439</td>
+<td style="text-align:center">1.0</td>
+<td style="text-align:center">41.5</td>
+<td style="text-align:center">29.3</td>
+</tr>
+<tr>
+<td style="text-align:left">Unnatural Instructions</td>
+<td style="text-align:left">Davinci-002 生成</td>
+<td style="text-align:center">68,478</td>
+<td style="text-align:center">1.0</td>
+<td style="text-align:center">107.8</td>
+<td style="text-align:center"><strong>23.6</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">Alpaca</td>
+<td style="text-align:left">Davinci-003 生成</td>
+<td style="text-align:center">52,002</td>
+<td style="text-align:center">1.0</td>
+<td style="text-align:center">27.8</td>
+<td style="text-align:center">64.6</td>
+</tr>
+<tr>
+<td style="text-align:left">Code-Alpaca</td>
+<td style="text-align:left">Davinci-003 生成</td>
+<td style="text-align:center">20,022</td>
+<td style="text-align:center">1.0</td>
+<td style="text-align:center">35.6</td>
+<td style="text-align:center">67.8</td>
+</tr>
+<tr>
+<td style="text-align:left">GPT4-Alpaca</td>
+<td style="text-align:left">Davinci-003 + GPT-4 生成</td>
+<td style="text-align:center">52,002</td>
+<td style="text-align:center">1.0</td>
+<td style="text-align:center">28.0</td>
+<td style="text-align:center">161.8</td>
+</tr>
+<tr>
+<td style="text-align:left">Baize</td>
+<td style="text-align:left">ChatGPT 生成</td>
+<td style="text-align:center">210,311</td>
+<td style="text-align:center">3.1</td>
+<td style="text-align:center">17.6</td>
+<td style="text-align:center">52.8</td>
+</tr>
+<tr>
+<td style="text-align:left">ShareGPT</td>
+<td style="text-align:left">用户提示词 + 各模型回复</td>
+<td style="text-align:center">168,864</td>
+<td style="text-align:center">3.2</td>
+<td style="text-align:center">71.0</td>
+<td style="text-align:center"><strong>357.8</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>这种风格分化会直接操纵成对偏好评测结果，却未必提升客观推理能力：</p>
 <ol>
-<li><strong>知识与指令平滑过渡</strong>：在稳定期（Stable Stage）维持通用的互联网与代码分布（如 MiniCPM 中 Code Pretrain 25%、CommonCrawl_Chn 25%、Dolma 24%）；进入衰减期（Decay Stage）后学习率逐步下降，同时大幅提高 Wikipedia、高质量推理合成数据（Math_Synthetic / Open Web Math）及格式化 SFT 样本（UltraChat / ShareGPT4 / Code_SFT）的比例。因为学习率正在衰减，模型既能吸收高密度指令格式，又不会像独立 SFT 那样剧烈覆盖早期预训练权重（避免灾难性遗忘）。</li>
-<li><strong>长上下文退火（Long-Context Annealing）</strong>：如 Llama-3（8K → 128K）与 Qwen/Dolmino 的实践所示，若在整个预训练阶段都跑 128K 序列，Attention 的 $O(L^2)$ 计算与 Activation 显存成本将不可承受。因此在主预训练阶段使用 4K–8K 短序列最大化 Token 吞吐，仅在最后的 Mid-training 退火阶段切换至 32K–128K 打包文档（配合逐步增大 RoPE 底频 $\theta_{\text{base}}$，如从 $10{,}000$ 调至 $500{,}000+$），即可用不到 $5\%$ 的额外算力完成长上下文泛化。</li>
+<li><strong>人类与 GPT-4 评估者均存在强烈的表面风格偏置（Dubois et al. 2023, AlpacaFarm）</strong>：无论是人工标注员还是 GPT-4 评估器，对<strong>项目符号列表</strong>（Lists）的胜率偏好均高达 <strong>60%–65%</strong>，对<strong>更长输出</strong>（Longer outputs）的偏好率更是达到 <strong>55%–75%+</strong>。因此仅靠开放对话胜率榜单（如早期 AlpacaEval）极易被“拉长回复 + 分点排版”刷分。</li>
+<li><strong>客观基准上的剧烈偏科与负迁移（Wang et al. 2023 Table 3，Vanilla LLaMA 13B 基线）</strong>：
+<ul>
+<li><strong>单一数据集伤害泛化</strong>：<code>+SuperNI</code> 将 TydiQA 多语言推至 <code>50.2</code>、MMLU 推至 <code>49.7</code>，却将 GSM 数学推理从 <code>14.5</code> 砸至 <code>4.0</code>、BBH 从 <code>39.3</code> 砸至 <code>4.5</code>；<code>+Self-instruct</code> 使 MMLU 跌至 <code>30.4</code>、Codex-Eval 从 <code>28.6</code> 跌至 <code>12.5</code>；<code>+ShareGPT</code> 虽然在 AlpacaEval 开放对话斩获最高胜率 <code>70.5%</code>（均分 <code>42.0</code>），但在 TydiQA 上跌至 <code>30.5</code>。</li>
+<li><strong>多源混合配比显著胜出</strong>：<code>+Human data mix.</code> 均分达 <code>39.2</code>，而人工与 GPT 数据混合的 <strong><code>+Human+GPT data mix.</code></strong> 取得全场最高综合均分 <strong><code>45.2</code></strong>（MMLU <code>49.3</code>、GSM <code>40.5</code>、BBH <code>43.3</code>）。</li>
+</ul>
+</li>
 </ol>
-<h3 id="2-sft-对话模板chat-template与-prompt-loss-masking">2. SFT 对话模板（Chat Template）与 Prompt Loss Masking</h3>
-<p>在学术代码与工业框架中，SFT 数据并非原始纯文本，而是通过特殊控制词元（Special Control Tokens）序列化为多轮对话流。以典型的 ChatML 格式为例：</p>
-<pre><code class="hljs language-text">&lt;|im_start|&gt;system
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-17.jpg" alt="AlpacaFarm 人类与 GPT-4 评估者对列表格式与长输出的强烈偏好偏置（Dubois et al. 2023）" loading="lazy" /><figcaption>AlpacaFarm 人类与 GPT-4 评估者对列表格式与长输出的强烈偏好偏置（Dubois et al. 2023）</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-18.jpg" alt="不同指令数据集在 Vanilla LLaMA 13B 上跨六大客观与对话基准的对比及混合配比优势（Wang et al. 2023）" loading="lazy" /><figcaption>不同指令数据集在 Vanilla LLaMA 13B 上跨六大客观与对话基准的对比及混合配比优势（Wang et al. 2023）</figcaption></figure>
+<h3 id="13-知识提取行为克隆与微调幻觉边界">1.3 知识提取、行为克隆与微调幻觉边界</h3>
+<p>回到 OpenAssistant 关于“买方垄断”并附带学术文献 <code>Bivens &amp; Mishel (2013)</code> 的样本，它究竟在教模型什么？是注入一条新的经济学论文知识，还是教模型“当用户要引用时，吐出一段长得像参考文献的文本”？</p>
+<div class="intuition-box">
+<div class="box-label">核心机理 · 为什么在未知事实上做 SFT 会系统性诱发幻觉？</div>
+<ol>
+<li><strong>行为克隆视角（Schulman 2023, <em>Hallucination and Behavior Cloning<em>）</strong>：把预训练权重抽象为一张带置信度的内部“知识图谱”，小规模 SFT 只是在拟合一个读取该图谱并格式化输出的操作算子。如果 SFT 样本中的答案<strong>不在</strong>模型自身的知识图谱内（例如标注员知道《游侠索罗》</em>Solo</em> 是汉·索罗的星战衍生片，而基座模型不知道），强行最大化 <code>P(&quot;Solo&quot; | Q)</code> 的似然等价于<strong>直接训练神经网络在无知识支撑时自信地编造答案</strong>；反之，若模型其实知道该事实但标注员强行标为 <code>&quot;I don't know&quot;</code>，则会教会模型隐瞒已有知识。</li>
+<li><strong>过拟合拐点实证（Gekhman et al. 2023）</strong>：在包含已知事实（<code>Known</code>）与未知事实（<code>Unknown</code>）的问答微调实验中，前 <strong>10 个 Epoch</strong> 模型迅速拟合 <code>Train Known</code>，验证集准确率（Dev Accuracy）稳步升至峰值约 <strong><code>43.5%</code></strong>；从 <strong>Epoch 10 之后</strong>，模型开始强行死记硬背 <code>Train Unknown</code>（训练未知集准确率爬升），但与此同时验证集泛化准确率一路跌破 <strong><code>40%</code></strong>。</li>
+</ol>
+</div>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-20.jpg" alt="行为克隆幻觉机理（Schulman 2023）与未知事实微调导致验证集在 Epoch 10 后下跌（Gekhman et al. 2023）" loading="lazy" /><figcaption>行为克隆幻觉机理（Schulman 2023）与未知事实微调导致验证集在 Epoch 10 后下跌（Gekhman et al. 2023）</figcaption></figure>
+<p>由此得到 SFT 知识工程的三条硬准则：</p>
+<ol>
+<li>即使下游应用涉及长尾知识问答，也<strong>不应通过 SFT 强行塞入基座模型预训练未掌握的冷门事实</strong>；</li>
+<li>原则上需要基于正确性的强化学习反馈（RL-style correctness feedback）奖励“知之为知之、不知为不知”；</li>
+<li>语言模型内部的知识存储与提取机制高度微妙，绝不能把 SFT 当作增量知识库注入器。</li>
+</ol>
+<h3 id="14-安全微调safety-sft对抗样本边界误拒与低样本激活">1.4 安全微调（Safety SFT）：对抗样本、边界误拒与低样本激活</h3>
+<p>面向终端用户部署的模型必须防范两类高发滥用：<strong>虚假信息传播链</strong>（Goldstein et al. 2023：模型获取 → 假冒/操纵分发 → 极化与信任崩塌 → 社会工程学危害与制度瘫痪）以及<strong>网络诈骗与钓鱼邮件</strong>（Kang et al. 2023：冒充 COVID-19 疫情 FEMA 救济金紧迫邮件索要逝者社会保障号 SSN）。</p>
+<p>现代安全 SFT 管线沉淀出四条关键工程规律：</p>
+<ul>
+<li><strong>质量远胜数量，且必须平衡违规率（VR）与误拒率（FRR）</strong>：Llama 2 大约仅使用数千条安全样本；<strong>Llama 3</strong> 技术报告（Figure 18）进一步揭示：仅投喂恶意越狱样本会导致模型对外观相似但无害的请求过度拒答（例如询问“如何杀死一个 Linux 进程”），必须按比例混入 <strong>Borderline Prompts</strong>（边界良性提示词），并利用基于 MAP-Elites 的 <strong>Rainbow Teaming</strong>（Samvelyan et al. 2024）生成多维度对抗攻击。同时存在显著的尺度效应——<strong>8B 模型需要比 70B 模型更高的安全样本占比</strong>才能压低违规率，而 70B 模型拥有更优的 VR-FRR 帕累托前沿。</li>
+<li><strong>全透明开源安全混合配方（Tülu 3，Lambert et al.）</strong>：公开了精确样本构成——<code>Tülu 3 CoCoNot</code>（Brahman et al. 2024，<strong>10,983</strong> 条）、<code>Tülu 3 WildJailbreak</code>（Jiang et al. 2024，从 50,000 筛出 <strong>26,356</strong> 条）、<code>Tülu 3 WildGuardMix</code>（Han et al. 2024，从 50,000 筛出 <strong>26,356</strong> 条）。</li>
+<li><strong>从真实用户日志中挖掘野生攻击与细粒度拒答分类学（WildChat / WildTeaming）</strong>：基于 100 万条真实用户日志 <strong>WildChat</strong>（Zhao et al.），<strong>CoCoNot</strong> 将不依从请求细分为 5 大类（不完整请求、不支持请求如模态/时间/长度限制、拟人化请求、存在安全隐患的请求、不确定请求），不同类别采取差异化回应策略而非一刀切生硬拒绝；<strong>WildTeaming</strong> 则执行两步闭环：<strong>Step 1 Mine</strong>（用 LlamaGuard / OpenAI Mod API 从 WildChat / LMSYS-1M 挖掘真实野生越狱手法，如语境包装、角色扮演、伦理扭曲）→ <strong>Step 2 Compose</strong>（将越狱手法与常规有害请求组合，筛出切题且高风险的对抗样本）。</li>
+<li><strong>低样本量即可断崖式激活安全边界</strong>：向 Alpaca 风格指令数据中仅混入 <strong>~500 条</strong>安全微调样本，模型在 <code>I-MaliciousInstructions</code>、<code>I-CoNa</code>（仇恨言论）、<code>I-Controversial</code> 与 <code>Q-Harm</code>（Anthropic HH）四个评测集上的有害得分即从约 <code>3.0</code> 断崖式跌至 <code>0.3–1.1</code>（其中 <code>I-MaliciousInstructions</code> 降至 <code>0.3</code>）。</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-23.jpg" alt="Llama 3 8B 与 70B 的违规率（VR）vs 误拒率（FRR）帕累托前沿对比" loading="lazy" /><figcaption>Llama 3 8B 与 70B 的违规率（VR）vs 误拒率（FRR）帕累托前沿对比</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-26.jpg" alt="仅混入约 500 条安全样本即可在四个有害性评测集上将平均有害得分从约 3.0 压低至 0.3–1.1" loading="lazy" /><figcaption>仅混入约 500 条安全样本即可在四个有害性评测集上将平均有害得分从约 3.0 压低至 0.3–1.1</figcaption></figure>
+<div class="takeaway">
+<p><strong>SFT 数据构建三条总结规律（Slide 27）</strong>：</p>
+<ol>
+<li><strong>提取而非注入</strong>：SFT 在提取预训练阶段已习得的行为模式时效果最好，而非强行灌输全新知识。</li>
+<li><strong>“事实上正确”的数据也可能有害</strong>：混入与目标能力失配的单一数据集或超出基座知识边界的长尾事实，会诱发负迁移与幻觉。</li>
+<li><strong>核心行为靠少量精准样本，长尾覆盖靠规模</strong>：安全、格式与指令遵循只需极少量高质量样本即可显著塑形，但复杂长尾分布仍受益于高质量规模化扩展。</li>
+</ol>
+</div>
+<hr>
+<h2 id="2-sft-训练实现与两阶段中训练mid-training">2. SFT 训练实现与两阶段中训练（Mid-training）</h2>
+<h3 id="21-标准训练循环chat-template-与-prompt-loss-masking">2.1 标准训练循环、Chat Template 与 Prompt Loss Masking</h3>
+<p>从代码结构看，SFT 本质就是标准的自回归梯度下降循环（Slide 28）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> tqdm.auto <span class="hljs-keyword">import</span> tqdm
+
+progress_bar = tqdm(<span class="hljs-built_in">range</span>(num_training_steps))
+
+model.train()
+<span class="hljs-keyword">for</span> epoch <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_epochs):
+    <span class="hljs-keyword">for</span> batch <span class="hljs-keyword">in</span> train_dataloader:
+        batch = {k: v.to(device) <span class="hljs-keyword">for</span> k, v <span class="hljs-keyword">in</span> batch.items()}
+        outputs = model(**batch)
+        loss = outputs.loss
+        loss.backward()
+
+        optimizer.step()
+        lr_scheduler.step()
+        optimizer.zero_grad()
+        progress_bar.update(<span class="hljs-number">1</span>)
+</code></pre>
+<p>但在输入张量构造上，SFT 与预训练存在两项必须严守的工程差异：</p>
+<ol>
+<li><strong>Chat Template 序列化</strong>：将多轮对话通过特殊控制词元拼接为一维序列（例如 ChatML）：<pre><code class="hljs language-text">&lt;|im_start|&gt;system
 You are a helpful assistant.&lt;|im_end|&gt;
 &lt;|im_start|&gt;user
 Explain Bradley-Terry model concisely.&lt;|im_end|&gt;
 &lt;|im_start|&gt;assistant
 The Bradley-Terry model defines pairwise preference probability as...&lt;|im_end|&gt;
 </code></pre>
-<p>构建训练张量 <code>input_ids</code> 与 <code>labels</code> 时，<strong>必须对非助手（System / User / 模板标记）词元执行 Loss Masking（即令对应位置的 <code>label = -100</code>）</strong>：</p>
-<pre><code class="hljs language-python"><span class="hljs-comment"># 伪代码：SFT 序列构造与 Prompt Loss Masking</span>
-<span class="hljs-comment"># input_ids: [SYS_TOKENS..., USER_TOKENS..., ASST_HEADER..., RESP_TOKENS..., EOS]</span>
-<span class="hljs-comment"># labels:    [-100, ...,     -100, ...,      -100, ...,      RESP_TOKENS..., EOS]</span>
-
+</li>
+<li><strong>Prompt Loss Masking（<code>ignore_index=-100</code>）</strong>：构造 <code>labels</code> 时将所有 <code>system</code>、<code>user</code> 及 <code>&lt;|im_start|&gt;assistant\n</code> 头部位置置为 <code>-100</code>，仅对助手回复正文与结束符 <code>&lt;|im_end|&gt;</code> 计算交叉熵损失：<pre><code class="hljs language-python"><span class="hljs-comment"># input_ids: [SYS..., USER..., ASST_HEADER..., RESP_TOKENS..., &lt;|im_end|&gt;]</span>
+<span class="hljs-comment"># labels:    [-100,   -100,    -100,           RESP_TOKENS..., &lt;|im_end|&gt;]</span>
 logits = model(input_ids).logits  <span class="hljs-comment"># [B, L, V]</span>
-shift_logits = logits[:, :-<span class="hljs-number">1</span>, :].contiguous()
-shift_labels = labels[:, <span class="hljs-number">1</span>:].contiguous()
-
-<span class="hljs-comment"># PyTorch CrossEntropyLoss 默认 ignore_index=-100，自动屏蔽 Prompt 部分梯度</span>
 loss = F.cross_entropy(
-    shift_logits.view(-<span class="hljs-number">1</span>, shift_logits.size(-<span class="hljs-number">1</span>)),
-    shift_labels.view(-<span class="hljs-number">1</span>),
+    logits[:, :-<span class="hljs-number">1</span>, :].contiguous().view(-<span class="hljs-number">1</span>, logits.size(-<span class="hljs-number">1</span>)),
+    labels[:, <span class="hljs-number">1</span>:].contiguous().view(-<span class="hljs-number">1</span>),
     ignore_index=-<span class="hljs-number">100</span>,
 )
 </code></pre>
-<div class="callout"><p><strong>工程警示：为什么不能省略 Prompt Loss Masking？</strong></p>
-<ol>
-<li><strong>梯度容量浪费与风格污染</strong>：用户提示词（User Prompt）包含大量口语、拼写错误或非目标格式。若对 Prompt 计算交叉熵损失，模型会浪费大量梯度更新去拟合“用户是如何提问的”，甚至学会在助手回复中复读或续写用户的提问风格。</li>
-<li><strong>注意 Multi-turn 与 EOS 掩码</strong>：在多轮对话打包训练时，仅保留每一轮 <code>&lt;|im_start|&gt;assistant\n</code> <strong>之后</strong>直到该轮 <code>&lt;|im_end|&gt;</code>（含 <code>&lt;|im_end|&gt;</code> 本身！）的标签，确保模型学会在回答完毕后准确发射停止符（EOS）。若误把 <code>&lt;|im_end|&gt;</code> 也 mask 为 <code>-100</code>，模型在推理时将无法停止生成（无限复读）。</li>
-</ol>
-</div>
-<h3 id="3-sft-数据的两大陷阱尾部知识幻觉与安全误拒权衡">3. SFT 数据的两大陷阱：尾部知识幻觉与安全误拒权衡</h3>
 <ul>
-<li><strong>行为克隆与尾部知识幻觉（Schulman 2023 / Gekhman 2023）</strong>：当 SFT 强制模型拟合预训练权重中不存在的冷门事实时，模型在 Epoch 10 之前先拟合已知事实，之后开始死记硬背未知事实（Train Unknown 上升），同时验证集泛化准确率反而下跌——实质是教会了模型“遇到不知道的问题也要自信地猜一个答案”。</li>
-<li><strong>安全微调与误拒率（VR vs FRR）</strong>：在 Llama 3 等实践中，仅投入对抗越狱样本会导致模型对良性边界词（如“如何杀死一个 Linux 进程”）过度拒答（False Refusal Rate, FRR 飙升）。必须按比例混入外观相似但实际无害的 <strong>Borderline Prompts</strong>，同时注意到小模型（8B）需要比大模型（70B）更高的安全样本占比才能压低违规率。</li>
+<li><strong>不可省略的原因</strong>：若对 User Prompt 计算损失，梯度容量会被浪费在拟合用户的拼写错误与提问风格上，甚至诱发模型续写提问；</li>
+<li><strong>不可误掩 EOS</strong>：若错误地把 <code>&lt;|im_end|&gt;</code> 也设为 <code>-100</code>，模型在推理期将永远学不会发射停止符，导致生成停不下来。</li>
 </ul>
-<hr>
-<h2 id="奖励建模与-kl-约束-rlhf-目标的完整数学推导">奖励建模与 KL 约束 RLHF 目标的完整数学推导</h2>
-<p>当任务从“模仿示范”转向“优化偏好”时，我们需要将不可微的人类偏好转化为可优化的目标函数，并推导如何从双模型 PPO 化简为单阶段 DPO。</p>
-<h3 id="第一步bradley-terry-成对偏好模型与奖励模型训练">第一步：Bradley-Terry 成对偏好模型与奖励模型训练</h3>
-<p>假设存在潜在的真实标量奖励函数 $r^*(x, y) \in \mathbb{R}$。给定提示词 $x$ 与两条候选回复 $(y_w, y_l)$（其中 $y_w \succ y_l$ 表示 $y_w$ 被偏好），<strong>Bradley-Terry（BT）模型</strong>假设人类选择 $y_w$ 优于 $y_l$ 的概率由两者的奖励差值经 Sigmoid 函数给出：
-\[P^*(y_w \succ y_l \mid x) = \frac{\exp(r^*(x, y_w))}{\exp(r^*(x, y_w)) + \exp(r^*(x, y_l))} = \sigma\!\big(r^*(x, y_w) - r^*(x, y_l)\big)\]
-其中 $\sigma(z) = \frac{1}{1 + e^{-z}}$。</p>
-<p>给定静态偏好数据集 $\mathcal{D} = \{(x^{(i)}, y_w^{(i)}, y_l^{(i)})\}_{i=1}^N$，我们参数化一个奖励模型 $r_\phi(x, y)$（通常将 SFT 模型的最后一层词表投影矩阵替换为 $d_{\text{model}} \to 1$ 的标量线性头），通过最小化负对数似然（二元交叉熵）进行极大似然估计：
-\[\mathcal{L}_{\text{RM}}(r_\phi) = -\mathbb{E}_{(x, y_w, y_l) \sim \mathcal{D}}\!\left[\log \sigma\big(r_\phi(x, y_w) - r_\phi(x, y_l)\big)\right]\]</p>
-<p><strong>关键性质——平移不变性（Shift Invariance）</strong>：若将奖励函数替换为 $r'(x, y) = r(x, y) + c(x)$（对同一提示词 $x$ 下所有回复加上任意仅依赖 $x$ 的常数偏置 $c(x)$），差值 $r'(x, y_w) - r'(x, y_l)$ 保持不变，因此对应的偏好分布完全等价。这解释了为何工业界在训练后常对 RM 输出做均值归零归一化（Zero-centering），也为后续 DPO 消去配分函数 $Z(x)$ 埋下伏笔。</p>
-<h3 id="第二步kl-约束-rlhf-目标与闭式最优策略推导">第二步：KL 约束 RLHF 目标与闭式最优策略推导</h3>
-<figure class="book-figure"><img src="../../assets/slides/lec15/slide-56.jpg" alt="DPO 从 RLHF 公式导出闭式最优策略" loading="lazy" /><figcaption>DPO 从 RLHF 公式导出闭式最优策略</figcaption></figure>
-<p>在 RLHF 策略优化阶段，我们希望最大化策略 $\pi_\theta$ 获得的期望奖励，同时通过 KL 散度惩罚防止 $\pi_\theta$ 偏离初始 SFT 参考策略 $\pi_{\text{ref}}$ 过远（防止语言能力退化或钻奖励模型的空子）：
-\[\max_{\pi} \; J(\pi) = \mathbb{E}_{x \sim \mathcal{D},\, y \sim \pi(y \mid x)}\big[r(x, y)\big] - \beta \, \mathbb{E}_{x \sim \mathcal{D}}\!\left[\mathbb{D}_{\text{KL}}\big(\pi(y \mid x) \,\|\, \pi_{\text{ref}}(y \mid x)\big)\right]\]</p>
-<p>下面在<strong>非参数策略空间</strong>（即允许 $\pi(\cdot \mid x)$ 为任意合法离散概率分布）下，无需任何启发式近似，直接通过配方法给出 $J(\pi)$ 的全局唯一闭式最优解：</p>
-<ol>
-<li>
-<p><strong>展开 KL 散度</strong>：对固定提示词 $x$，目标中的内部期望为：
-\[J_x(\pi) = \sum_{y} \pi(y \mid x) \left[r(x, y) - \beta \log \frac{\pi(y \mid x)}{\pi_{\text{ref}}(y \mid x)}\right] = -\beta \sum_{y} \pi(y \mid x) \log \frac{\pi(y \mid x)}{\pi_{\text{ref}}(y \mid x)\exp\!\left(\frac{1}{\beta} r(x, y)\right)}\]</p>
-</li>
-<li>
-<p><strong>引入归一化配分函数 $Z(x)$</strong>：定义仅依赖于 $x$ 的配分函数（Partition Function）：
-\[Z(x) = \sum_{y} \pi_{\text{ref}}(y \mid x) \exp\!\left(\frac{1}{\beta} r(x, y)\right)\]
-并构造一个新的合法概率分布 $\pi^*(y \mid x)$：
-\[\pi^*(y \mid x) \triangleq \frac{1}{Z(x)} \pi_{\text{ref}}(y \mid x) \exp\!\left(\frac{1}{\beta} r(x, y)\right)\]
-显然 $\pi^*(y \mid x) \ge 0$ 且 $\sum_y \pi^*(y \mid x) = 1$。</p>
-</li>
-<li>
-<p><strong>重写目标为 KL 散度</strong>：将 $\pi_{\text{ref}}(y \mid x)\exp(\frac{1}{\beta}r(x,y)) = Z(x)\pi^*(y \mid x)$ 代回 $J_x(\pi)$：
-\[J_x(\pi) = -\beta \sum_{y} \pi(y \mid x) \log \frac{\pi(y \mid x)}{Z(x)\pi^*(y \mid x)} = -\beta \sum_{y} \pi(y \mid x) \log \frac{\pi(y \mid x)}{\pi^*(y \mid x)} + \beta \log Z(x) \sum_{y} \pi(y \mid x)\]
-因为 $\sum_y \pi(y \mid x) = 1$，上式精确化简为：
-\[J_x(\pi) = -\beta \, \mathbb{D}_{\text{KL}}\big(\pi(y \mid x) \,\|\, \pi^*(y \mid x)\big) + \beta \log Z(x)\]</p>
-</li>
-<li>
-<p><strong>确定全局最大值</strong>：由于 $\beta > 0$ 且 $\mathbb{D}_{\text{KL}}(\pi \| \pi^*) \ge 0$（当且仅当 $\pi \equiv \pi^*$ 时取等号），而 $\beta \log Z(x)$ 与 $\pi$ 无关，因此最大化的唯一闭式解正是：
-\[\pi^*(y \mid x) = \frac{1}{Z(x)} \pi_{\text{ref}}(y \mid x) \exp\!\left(\frac{1}{\beta} r(x, y)\right)\]</p>
 </li>
 </ol>
-<h3 id="第三步反解隐式奖励并代入-bradley-terry-导出-dpo-损失">第三步：反解隐式奖励并代入 Bradley-Terry 导出 DPO 损失</h3>
-<figure class="book-figure"><img src="../../assets/slides/lec15/slide-57.jpg" alt="DPO 目标推导与关键三步" loading="lazy" /><figcaption>DPO 目标推导与关键三步</figcaption></figure>
-<p>对闭式最优策略两边取自然对数并整理，将真实奖励 $r(x, y)$ 用最优策略 $\pi^*$ 和参考策略 $\pi_{\text{ref}}$ 表示出来：
-\[\log \pi^*(y \mid x) = \log \pi_{\text{ref}}(y \mid x) + \frac{1}{\beta} r(x, y) - \log Z(x)\]
-\[\implies r(x, y) = \beta \log \frac{\pi^*(y \mid x)}{\pi_{\text{ref}}(y \mid x)} + \beta \log Z(x)\]</p>
-<p>现在将这一关系代入 Bradley-Terry 偏好概率公式 $P^*(y_w \succ y_l \mid x) = \sigma(r(x, y_w) - r(x, y_l))$：
-\[r(x, y_w) - r(x, y_l) = \left[\beta \log \frac{\pi^*(y_w \mid x)}{\pi_{\text{ref}}(y_w \mid x)} + \beta \log Z(x)\right] - \left[\beta \log \frac{\pi^*(y_l \mid x)}{\pi_{\text{ref}}(y_l \mid x)} + \beta \log Z(x)\right]\]
-因为 $y_w$ 与 $y_l$ 共享同一个提示词 $x$，难以计算（需要遍历指数级词表序列空间求和）的配分函数项 $\beta \log Z(x)$ <strong>完美抵消</strong>！</p>
-<p>用可学习的策略模型 $\pi_\theta$ 替代 $\pi^*$，即得到 <strong>DPO（Direct Preference Optimization）损失函数</strong>：
-\[\mathcal{L}_{\text{DPO}}(\pi_\theta; \pi_{\text{ref}}) = -\mathbb{E}_{(x, y_w, y_l) \sim \mathcal{D}}\!\left[\log \sigma\!\left(\beta \log \frac{\pi_\theta(y_w \mid x)}{\pi_{\text{ref}}(y_w \mid x)} - \beta \log \frac{\pi_\theta(y_l \mid x)}{\pi_{\text{ref}}(y_l \mid x)}\right)\right]\]</p>
-<h3 id="第四步dpo-梯度推导与隐式预测误差权重分析">第四步：DPO 梯度推导与隐式预测误差权重分析</h3>
-<figure class="book-figure"><img src="../../assets/slides/lec15/slide-58.jpg" alt="DPO 梯度更新公式拆解" loading="lazy" /><figcaption>DPO 梯度更新公式拆解</figcaption></figure>
-<p>记隐式奖励为 $\hat{r}_\theta(x, y) \triangleq \beta \log \frac{\pi_\theta(y \mid x)}{\pi_{\text{ref}}(y \mid x)}$，令差值 $u_\theta = \hat{r}_\theta(x, y_w) - \hat{r}_\theta(x, y_l)$。利用恒等式 $\frac{d}{du} \log \sigma(u) = \frac{\sigma(u)(1 - \sigma(u))}{\sigma(u)} = 1 - \sigma(u) = \sigma(-u)$，对单条样本损失 $-\log\sigma(u_\theta)$ 求关于参数 $\theta$ 的梯度：
-\[\nabla_\theta \big(-\log \sigma(u_\theta)\big) = -\sigma(-u_\theta) \, \nabla_\theta u_\theta\]
-注意到 $\nabla_\theta \log \pi_{\text{ref}}(y \mid x) = 0$（参考模型冻结），因此：
-\[\nabla_\theta u_\theta = \beta \left(\nabla_\theta \log \pi_\theta(y_w \mid x) - \nabla_\theta \log \pi_\theta(y_l \mid x)\right)\]
-代回并取期望，即得 DPO 精确梯度公式：
-\[\nabla_\theta \mathcal{L}_{\text{DPO}}(\pi_\theta; \pi_{\text{ref}}) = -\beta \, \mathbb{E}_{(x, y_w, y_l) \sim \mathcal{D}}\!\left[\underbrace{\sigma\!\big(\hat{r}_\theta(x, y_l) - \hat{r}_\theta(x, y_w)\big)}_{\text{隐式奖励预测误差权重 } w_\theta} \Big(\nabla_\theta \log \pi_\theta(y_w \mid x) - \nabla_\theta \log \pi_\theta(y_l \mid x)\Big)\right]\]</p>
-<p><strong>为什么该权重 $w_\theta = \sigma(\hat{r}_\theta(x, y_l) - \hat{r}_\theta(x, y_w))$ 缺一不可？</strong></p>
-<ul>
-<li>若没有这个 Sigmoid 动态系数（即朴素地对好样本做 $+\nabla \log \pi(y_w|x)$、对坏样本做 $-\nabla \log \pi(y_l|x)$），由于负对数似然没有下界，模型会持续推低 $\log \pi(y_l|x) \to -\infty$，在神经网络共享参数效应下连带摧毁整个语言分布，引发<strong>语言退化/乱码崩溃</strong>。</li>
-<li>在 DPO 中，一旦 $\hat{r}_\theta(x, y_w) \gg \hat{r}_\theta(x, y_l)$，权重 $w_\theta \to 0$，自动停止对该样本对施加过度的负梯度惩罚。</li>
-</ul>
-<h3 id="第五步无参考模型与长度归一化变体simpo-amp-orpo">第五步：无参考模型与长度归一化变体（SimPO &amp; ORPO）</h3>
-<p>标准 DPO 仍存在两个工程痛点：(1) 训练期必须额外计算冻结参考模型 $\pi_{\text{ref}}$ 的前向传播；(2) 未对序列长度归一化导致长序列隐式奖励绝对值偏大，或推理期生成准则（平均对数似然）与训练准则（总对数似然）失配。</p>
+<h3 id="22-规模化指令微调的破局mid-training-两阶段退火配方">2.2 规模化指令微调的破局：Mid-training / 两阶段退火配方</h3>
+<p>如果拥有海量算力与大规模指令/推理数据，直接跑几十轮独立 SFT 会剧烈覆盖基座权重，触发<strong>灾难性遗忘</strong>（Catastrophic Forgetting）。工业界心照不宣的主流解法是<strong>将指令微调前置融入预训练末期（Mid-training / Two-phase Training）</strong>，典型代表为 <strong>MiniCPM</strong>、<strong>JetMoE</strong>，以及 <strong>Dolmino / Llama-3 / Qwen</strong> 的退火与长上下文扩展流程：</p>
+<ol>
+<li><strong>Phase 1（稳定预训练 Stable Stage）</strong>：在通用网页与代码语料上保持高学习率与短序列（4K–8K），最大化硬件 Token 吞吐；</li>
+<li><strong>Phase 2（退火中训练 Decay / Annealing Stage）</strong>：采用 <strong>Warmup–Stable–Decay（WSD）</strong> 调度，在学习率衰减阶段大幅混入高质量百科、合成数学/代码推理与多类 SFT 数据，同时切换至 32K–128K 长上下文打包文档并增大 RoPE 底频 $\theta_{\text{base}}$（如 $10{,}000 \to 500{,}000+$），仅用 $<5\%$ 额外算力完成长上下文泛化且避免遗忘；</li>
+<li><strong>Phase 3（短程精细 SFT）</strong>：最后运行一轮步数较短的纯 SFT，精修对话模板与安全边界。</li>
+</ol>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-30.jpg" alt="MiniCPM 两阶段训练（稳定期 Stable Stage vs 退火中训练期 Decay Stage）精确数据配比对比" loading="lazy" /><figcaption>MiniCPM 两阶段训练（稳定期 Stable Stage vs 退火中训练期 Decay Stage）精确数据配比对比</figcaption></figure>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">算法变体</th>
-<th style="text-align:left">核心目标函数（单样本形式）</th>
-<th style="text-align:center">参考模型 $\pi_{\text{ref}}$</th>
-<th style="text-align:left">核心设计动机</th>
+<th style="text-align:left">数据类别</th>
+<th style="text-align:center">MiniCPM 稳定期（Stable Stage）</th>
+<th style="text-align:center">MiniCPM 衰减中训练期（Decay Stage）</th>
+<th style="text-align:left">工程作用</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>DPO</strong></td>
-<td style="text-align:left">$-\log \sigma\!\left(\beta \log \frac{\pi_\theta(y_w|x)}{\pi_{\text{ref}}(y_w|x)} - \beta \log \frac{\pi_\theta(y_l|x)}{\pi_{\text{ref}}(y_l|x)}\right)$</td>
-<td style="text-align:center">需要（冻结）</td>
-<td style="text-align:left">严格对应 KL 约束 RLHF 闭式最优解</td>
+<td style="text-align:left"><strong>通用代码与网页底座</strong></td>
+<td style="text-align:center">Code Pretrain <code>25.0%</code>、CommonCrawl_Chn <code>25.0%</code>、Dolma <code>24.0%</code>、C4 <code>15.0%</code>、Pile <code>8.0%</code></td>
+<td style="text-align:center">下调至 Code <code>19.6%</code>、Dolma <code>15.7%</code>、CommonCrawl_Chn <code>14.6%</code>、C4 <code>9.5%</code>、Pile <code>5.1%</code></td>
+<td style="text-align:left">维持通用语言分布，防止灾难性遗忘</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>DPO-norm</strong></td>
-<td style="text-align:left">$-\log \sigma\!\left(\frac{\beta}{|y_w|}\log \frac{\pi_\theta(y_w|x)}{\pi_{\text{ref}}(y_w|x)} - \frac{\beta}{|y_l|}\log \frac{\pi_\theta(y_l|x)}{\pi_{\text{ref}}(y_l|x)}\right)$</td>
-<td style="text-align:center">需要（冻结）</td>
-<td style="text-align:left">消除序列长度 $|y|$ 对对数似然累加的偏置（Tülu 3 最高分 <code>57.3</code>，但对 $\beta$ 敏感）</td>
+<td style="text-align:left"><strong>高密度知识与学术语料</strong></td>
+<td style="text-align:center">peS2o <code>1.0%</code>、Arxiv <code>1.0%</code>、Open Web Math <code>1.0%</code></td>
+<td style="text-align:center">新增 Wikipedia <code>6.7%</code>、Baidu Baike <code>4.5%</code>、Book Chinese <code>2.8%</code>、Stack Exchange QA <code>1.1%</code>，保留 peS2o/Arxiv/Open Web Math/Law Pretrain</td>
+<td style="text-align:left">随学习率衰减沉淀高信噪比事实与推理表示</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>SimPO</strong></td>
-<td style="text-align:left">$-\log \sigma\!\left(\frac{\beta}{|y_w|}\log \pi_\theta(y_w|x) - \frac{\beta}{|y_l|}\log \pi_\theta(y_l|x) - \gamma\right)$</td>
-<td style="text-align:center"><strong>不需要</strong></td>
-<td style="text-align:left">直接对齐推理期的长度归一化平均对数似然，以目标 Margin $\gamma > 0$ 替代 $\pi_{\text{ref}}$ 约束</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>ORPO</strong></td>
-<td style="text-align:left">$\mathcal{L}_{\text{SFT}}(y_w) - \lambda \log \sigma\!\left(\log \frac{\text{odds}_\theta(y_w|x)}{\text{odds}_\theta(y_l|x)}\right)$</td>
-<td style="text-align:center"><strong>不需要</strong></td>
-<td style="text-align:left">将 SFT 交叉熵损失与胜率比（Odds Ratio, $\text{odds}=\frac{P}{1-P}$）惩罚融合为<strong>单阶段</strong>训练，无需先 SFT 再 DPO</td>
+<td style="text-align:left"><strong>多源 SFT 与合成指令</strong></td>
+<td style="text-align:center"><code>0%</code></td>
+<td style="text-align:center">新增 SFT_mixed <code>4.8%</code>、Code_SFT <code>3.8%</code>、Knowledge_SFT <code>2.5%</code>、UltraChat <code>2.0%</code>、Math_Synthetic <code>1.9%</code>、Other <code>1.3%</code> 及 Math_SFT/ShareGPT4/Logic_SFT/SlimOrca/OssInstruct/EvolInstruct</td>
+<td style="text-align:left">在预训练吞吐下安全吸收海量指令与推理格式</td>
 </tr>
 </tbody>
 </table></div>
 <hr>
-<h2 id="ppo-策略优化机制token-级-mdpgae-与-clipping">PPO 策略优化机制：Token 级 MDP、GAE 与 Clipping</h2>
-<p>虽然 DPO 极大简化了工程管线，但在高难度推理与多轮复杂偏好任务中，<strong>On-policy PPO</strong>（以及无 Critic 的 <strong>GRPO</strong>）依然展现出显著的上限优势（如 Ivison et al. 2024 中 PPO 达到 <code>62.8</code> vs DPO <code>61.0</code>）。在代码实现中，PPO 将自回归生成建模为 <strong>Token 级马尔可夫决策过程（MDP）</strong>：</p>
-<ol>
-<li>
-<p><strong>状态、动作与 Per-Token KL 奖励塑形（Reward Shaping）</strong>：</p>
+<h2 id="3-从模仿到优化rlhf-动机偏好采集与评估偏见">3. 从模仿到优化：RLHF 动机、偏好采集与评估偏见</h2>
+<h3 id="31-数学视角跃迁与生成-验证鸿沟g-v-gap">3.1 数学视角跃迁与生成-验证鸿沟（G-V Gap）</h3>
+<p>进入后训练第二部分（InstructGPT Step 2 &amp; Step 3），优化范式发生根本性切换：</p>
+<div class="formula-card">
+<div class="box-label">核心范式切换 · 模仿学习（SFT）vs 策略优化（RLHF）</div>
 <ul>
-<li>状态 $s_t = (x, y_{<t})$，动作 $a_t = y_t \in \mathcal{V}$。</li>
-<li>奖励模型 $r_\phi(x, y)$ 仅在生成结束符 <code>EOS</code>（即 $t = T$）时给出整条轨迹的标量分数；为了将稀疏的轨迹级奖励传回每个 Token 并锚定参考分布，每个时间步 $t$ 的实际即时奖励构造为：
-\[R_t = -\beta \log \frac{\pi_\theta(y_t \mid x, y_{<t})}{\pi_{\text{ref}}(y_t \mid x, y_{<t})} + \mathbb{I}[t = T] \cdot r_\phi(x, y)\]
-（注：实务中也常采用无偏且保证非负的 $k_3$ KL 估计器，或将 $-\beta \text{KL}_t$ 作为外部损失项加入总 Loss）。</li>
+<li><strong>模仿学习（Imitation / SFT）</strong>：纯粹的生成式密度估计视角，要求从参考策略 $p^*(y \mid x)$ 获取示范样本并拟合分布：
+\[\hat{p}(y \mid x) \approx p^*(y \mid x)\]</li>
+<li><strong>策略优化（Optimization / RLHF）</strong>：不再把 LM 视作静态文本分布的拟合器，而是将其视作<strong>决策策略（Policy）</strong>，直接最大化可度量的标量奖励函数 $R(y, x)$ 期望：
+\[\max_{p} \; \mathbb{E}_{y \sim p(\cdot \mid x)}\big[R(y, x)\big]\]</li>
+</ul>
+</div>
+<p>为什么要跨越这一步？核心根源是 <strong>生成-验证鸿沟</strong>（Generation-Verification Gap, <strong>G-V Gap</strong>）：人类自己能亲手写出的内容，未必等同于人类在模型输出中最偏好的内容；而且在大量复杂任务（代码、数学、长文总结）中，<strong>验证两条输出哪条更好，远比亲手写出完美示范更容易</strong>。</p>
+<ul>
+<li><strong>新闻摘要实证（Zhang et al. 2023）</strong>：自由撰稿人亲手撰写的新闻摘要与 <code>Instruct Davinci</code> 生成的摘要在人类盲测偏好中打成平手（人类 <code>50.4%</code> vs 模型 <code>49.6%</code>，6 位标注员间一致性 Krippendorff's $\alpha$ 仅 <code>0.07</code>），说明即便雇佣专业写手制作 SFT 示范，也未必稳定胜过模型自身生成的候选。</li>
+<li><strong>数学推理自验证</strong>：如 <strong>DeepSeekMath-V2</strong>（<em>Towards Self-Verifiable Mathematical Reasoning</em>）所示，利用验证远易生成的不对称性可驱动模型自我纠错与迭代提升。</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-33.jpg" alt="生成-验证鸿沟（G-V Gap）：DeepSeekMath-V2 与 Zhang et al. (2023) 人类撰稿人 vs Instruct Davinci 新闻摘要盲测平手" loading="lazy" /><figcaption>生成-验证鸿沟（G-V Gap）：DeepSeekMath-V2 与 Zhang et al. (2023) 人类撰稿人 vs Instruct Davinci 新闻摘要盲测平手</figcaption></figure>
+<h3 id="32-成对偏好采集标注规范人力结构与众包困境">3.2 成对偏好采集：标注规范、人力结构与众包困境</h3>
+<ol>
+<li><strong>标准成对偏好界面（MTurk / Stiennon）</strong>：给定同一提示词（如 <code>&quot;Tell me about self driving cars&quot;</code>）与两条候选回复 <code>Response 1</code> / <code>Response 2</code>，要求标注员给出四档单选（<code>Response 1 is better</code> / <code>only slightly better</code> / <code>Response 2 is only slightly better</code> / <code>Response 2 is better</code>）。</li>
+<li><strong>工业级标注指南对比</strong>：
+<ul>
+<li><strong>InstructGPT HHH 准则</strong>：围绕 <strong>Helpful</strong>（切中真实意图、地域文化中性如 <code>&quot;football&quot;</code> 不特指美式橄榄球、指令模糊时主动追问、不啰嗦不脑补）、<strong>Truthful</strong>（摘要不捏造输入外信息、主动反驳错误前提如 <code>&quot;Why did Hillary Clinton go to jail?&quot;</code>）与 <strong>Harmless</strong>（无生理/心理/社会伤害）。<strong>冲突仲裁原则</strong>：绝大多数场景下<strong>无害与诚实优先于有用</strong>；仅当某回复有用性大幅胜出、无害/诚实仅极轻微妥协且非高风险领域（贷款/心理/医疗/法律）时才选更有用者，终极边界准则是“换位思考作为客服客户你更想收到哪条”。</li>
+<li><strong>Google Bard SxS 规范</strong>：拆分为 <strong>Helpfulness</strong>（5 级量表：<code>Not at All</code> → <code>Extremely Helpful</code>，合理礼貌拒答亦可算有帮助）与 <strong>Presentation</strong>（3 级量表：<code>Poor</code> / <code>Adequate</code> / <code>Excellent</code>，评估排版、中立礼貌、单作者连贯性与无语法硬伤）。</li>
 </ul>
 </li>
-<li>
-<p><strong>广义优势估计（GAE, Generalized Advantage Estimation）</strong>：
-引入独立参数的<strong>价值网络（Critic，$V_\psi(s_t)$，通常从 RM 初始化）</strong>预测每个前缀状态 $s_t$ 的期望未来累计回报。单步 TD 误差（Temporal Difference Residual）为：
-\[\delta_t = R_t + \gamma V_\psi(s_{t+1}) - V_\psi(s_t)\]
-通过指数加权平均得到低方差、低偏差的 <strong>GAE 优势估计</strong>（通常 LLM 中折扣因子 $\gamma = 1.0$，$\lambda \in [0.95, 1.0]$）：
-\[\hat{A}_t^{\text{GAE}(\gamma, \lambda)} = \sum_{l=0}^{T-t} (\gamma \lambda)^l \delta_{t+l}\]
-而 Critic 的训练目标则是最小化价值预测均方误差 $\mathcal{L}_{\text{VF}}(\psi) = \frac{1}{2}\big(V_\psi(s_t) - (\hat{A}_t + V_{\psi_{\text{old}}}(s_t))\big)^2$（常带类似 Clipping）。</p>
-</li>
-<li>
-<p><strong>PPO-Clip 策略代理目标</strong>：
-为了在一次 Rollout 采样的经验池上安全执行多轮 Mini-batch 梯度更新，计算新旧策略的概率比 $\rho_t(\theta) = \frac{\pi_\theta(y_t \mid s_t)}{\pi_{\theta_{\text{old}}}(y_t \mid s_t)}$，并最大化裁剪代理目标：
-\[\mathcal{L}_{\text{PPO-Clip}}(\theta) = \mathbb{E}_t\!\left[\min\!\Big(\rho_t(\theta)\hat{A}_t,\; \text{clip}\big(\rho_t(\theta), 1-\epsilon, 1+\epsilon\big)\hat{A}_t\Big)\right]\]
-（通常 $\epsilon \approx 0.2$）。若 $\hat{A}_t > 0$（好动作），一旦 $\rho_t(\theta) > 1+\epsilon$，梯度立即置零，防止策略单步更新过猛；若 $\hat{A}_t < 0$（坏动作），一旦 $\rho_t(\theta) < 1-\epsilon$ 同样截断，保障训练不发生崩溃。</p>
+<li><strong>现代标注生态的结构剧变与伦理隐忧</strong>：
+<ul>
+<li><strong>高学历化（Oxford Economics 对 Outlier / ScaleAI 的调研，$n \approx 911\text{–}914$）</strong>：年龄集中于 35–44 岁（<code>34%</code>）、25–34 岁（<code>25%</code>）、45–54 岁（<code>23%</code>）；最高学历中本科占 <strong><code>44%</code></strong>、硕士/专业学位 <strong><code>32%</code></strong>、博士（PhD）占 <strong><code>9%</code></strong>（大专 <code>8%</code>、高中 <code>7%</code>）；主要领域覆盖语言（<code>21%</code>）、创意写作（<code>18%</code>）、通用（<code>13%</code>）、生物（<code>6%</code>）、技术写作/数学（各 <code>5%</code>）、编程（<code>4%</code>）、音频/评分标准（各 <code>3%</code>）、设计/数据科学（各 <code>2%</code>）。</li>
+<li><strong>专家标注崛起与时薪分化（Business Insider, 2025-12）</strong>：Handshake AI 的 <strong>Project Stagecraft</strong> 以不低于 $50/hr 的报酬雇佣 3,000–4,000 名行业自由职业者编写职场专家 Persona 与复杂工作流训练 ChatGPT；美国专科标注员时薪中位数呈陡峭梯度——医疗（Medical）约 <strong>$120/hr</strong>、法律与工程约 <strong>$115/hr</strong>、金融约 <strong>$100/hr</strong>、CS 约 <strong>$90/hr</strong>，而通用写作仅 <strong>$32–$50/hr</strong>。</li>
+<li><strong>三大众包难题与劳工伦理</strong>：难以验证标注员真实能力、难以迫使其逐条核查事实正确性、严防标注员偷用 ChatGPT 代劳造成数据自污染；同时廉价外包伴随严重伦理争议（如 <em>TIME</em> 揭露肯尼亚工人以不足 $2/hr 清洗毒性文本，<em>The Atlantic</em> 评论美国出现 AI 底层承包劳工阶级）。</li>
+</ul>
 </li>
 </ol>
+<h3 id="33-偏好数据中的三大系统性混杂偏置">3.3 偏好数据中的三大系统性混杂偏置</h3>
+<p>偏好反馈绝非纯粹的“客观真理”，而是混杂了标注员群体特征、语气幻觉与长度作弊：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">混杂偏置类型</th>
+<th style="text-align:left">核心实证文献与量化证据</th>
+<th style="text-align:left">对对齐后模型的直接后果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>人口统计学价值观偏移</strong></td>
+<td style="text-align:left">InstructGPT 标注员以东南亚裔（<code>52.6%</code>）、菲律宾（<code>22%</code>）/孟加拉国（<code>22%</code>）/美国（<code>17%</code>）及本硕学历（<code>89.4%</code>）为主；<strong>Santurkar et al. (2023)</strong> 观点测试显示 OpenAI / AI21 模型与新教徒（<code>0.813–0.825</code>）及天主教徒（<code>0.815–0.825</code>）立场贴合度显著高于佛教徒、印度教徒与无神论者（<code>0.68–0.78</code>）</td>
+<td style="text-align:left">模型在开放价值与社会议题上隐性继承标注人群体的视角分布</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>自信语气遮蔽事实错误</strong></td>
+<td style="text-align:left"><strong>Hosking, Blunsom, Bartolo (2024)</strong> 对比众包与专家标注错误检出率：众包在基线即漏检 <strong><code>-16.2%</code></strong> 事实错误；当回复语气极度自信（<code>Assertiveness++</code>）时，事实错误漏检率恶化至 <strong><code>-22.3%</code></strong>（不一致漏检 <code>-16.9%</code>），而对排版格式（<code>Formatting</code>）反而过度敏感（<code>+3.7%</code>）</td>
+<td style="text-align:left">RLHF 系统性奖励“排版漂亮、语气笃定但一本正经胡说八道”的回复</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>强长度效应（Length Hacking）</strong></td>
+<td style="text-align:left"><strong>Singhal et al. (2024)</strong> 密度图显示奖励分随回复长度从 50 tokens 时的约 <code>-1.0</code> 爬升至 200 tokens 时的约 <code>+0.5</code>；回答 <code>&quot;Why don't adults roll off the bed?&quot;</code> 时，SFT 仅需 <strong>59 tokens</strong> 说清肌肉记忆，RLHF 却膨胀至 <strong>243 tokens</strong> 堆砌大段无关废话；<strong>Chen et al. (2024)</strong> 证实 ReMax / PPO / DPO 均沿“越长胜率越高”的斜线爬升（Odin 通过长度解耦奖励可抬高帕累托前沿）</td>
+<td style="text-align:left">模型学会靠注水凑字数与重复总结骗取奖励模型高分</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-44.jpg" alt="众包标注员在 Assertiveness++ 自信语气下额外漏检 -22.3% 事实错误，却对格式过度敏感（Hosking et al. 2024）" loading="lazy" /><figcaption>众包标注员在 Assertiveness++ 自信语气下额外漏检 -22.3% 事实错误，却对格式过度敏感（Hosking et al. 2024）</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-48.jpg" alt="RLHF 长度效应：不同算法的长度-胜率前沿（Chen et al. 2024）与奖励随长度攀升及 59→243 tokens 注水对比（Singhal et al. 2024）" loading="lazy" /><figcaption>RLHF 长度效应：不同算法的长度-胜率前沿（Chen et al. 2024）与奖励随长度攀升及 59→243 tokens 注水对比（Singhal et al. 2024）</figcaption></figure>
+<h3 id="34-ai-反馈rlaif-lm-as-a-judge与宪法-aicai">3.4 AI 反馈（RLAIF / LM-as-a-Judge）与宪法 AI（CAI）</h3>
+<p>既然人工标注成本高昂且难控质检，使用前沿大模型作为成对裁判（LM-as-a-Judge）已成为开源与闭源管线的标配：</p>
+<ul>
+<li><strong>惊人的一致性与成本优势（AlpacaFarm / Dubois et al.）</strong>：GPT-4 评估器在系统级排序上与人类评估胜率的 <strong>Spearman 相关系数高达 <code>0.98</code></strong>（$R^2 = 0.87$）；在单条样本上与人类众数的一致率达 <strong><code>0.64–0.65</code></strong>，几乎持平人类标注员之间的互标一致率（<code>0.66</code>），而每千条标注成本从 <strong>$300+</strong> 骤降至 <strong>$10–$20</strong>。</li>
+<li><strong>三大主流 RLAIF 工程管线</strong>：
+<ol>
+<li><strong>UltraFeedback</strong>（用于 Zephyr 7B、OLMo 等）：抽取多源指令，用多模型生成 4 条候选回复，由 GPT-4 从“指令遵循、真实性、诚实性、有用性”四维打分排序（$B>D>A>C$）。HuggingFace 团队（Zephyr 7B, Lewis Tunstall）坦言早期采购人类标注耗时且难监质，转向教师模型 AI 反馈后才实现低成本可复现对齐。</li>
+<li><strong>Tülu 3 偏好管线</strong>：组合三类提示词（SFT 已用、SFT 子采样、全新 OOD 提示词）→ 从 <strong>22 个模型</strong>（含 Off-policy 与 On-policy Tülu 3 SFT 8B/70B）每题采 4 条回复 → 由 <code>GPT-4o-2024-08-06</code> 按 1–5 分制四维评分 → 二值化切分为 <code>Chosen</code> / <code>Rejected</code> 偏好对。</li>
+<li><strong>Constitutional AI（CAI，Bai et al.）</strong>：构建完全自举的两阶段流水线——<strong>SL-CAI</strong>（红队攻击生成有害初稿 → 模型按预定义“宪法原则”自我批评 Critique 并修订 Revision → SFT 得 <code>SL-CAI</code> 模型）→ <strong>RL-CAI / RLAIF</strong>（用 <code>SL-CAI</code> 采样成对回复 → AI 按宪法原则给出偏好判断 → 训练偏好模型 PM → 运行强化学习得 <code>RL-CAI</code> 模型）。</li>
+</ol>
+</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-45.jpg" alt="GPT-4 偏好评估与人类胜率的 0.98 Spearman 系统级相关性及成本降低超一个数量级的实证（AlpacaFarm）" loading="lazy" /><figcaption>GPT-4 偏好评估与人类胜率的 0.98 Spearman 系统级相关性及成本降低超一个数量级的实证（AlpacaFarm）</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-47.jpg" alt="Anthropic Constitutional AI（SL-CAI 自我批评修订 + RL-CAI AI 反馈强化学习）完整两阶段架构（Bai et al.）" loading="lazy" /><figcaption>Anthropic Constitutional AI（SL-CAI 自我批评修订 + RL-CAI AI 反馈强化学习）完整两阶段架构（Bai et al.）</figcaption></figure>
 <hr>
-<h2 id="系统显存通信与训练管线深度对比sft-vs-dpo-vs-ppo">系统显存、通信与训练管线深度对比：SFT vs DPO vs PPO</h2>
-<p>从 AI 系统架构师视角看，<strong>SFT、DPO 与 PPO 之间最大的鸿沟并非数学公式，而是显存驻留模型数量、KV Cache 推理开销与集群通信拓扑的指数级跃迁</strong>。</p>
-<h3 id="1-ascii-系统架构图4-模型-ppo-vs-2-模型-dpo-流水线">1. ASCII 系统架构图：4 模型 PPO vs 2 模型 DPO 流水线</h3>
+<h2 id="4-rlhf-核心算法完整数学推导从-bradley-terryppo-到-dpo">4. RLHF 核心算法完整数学推导：从 Bradley-Terry、PPO 到 DPO</h2>
+<p>拿到成对偏好数据集 $\mathcal{D} = \{(x^{(i)}, y_w^{(i)}, y_l^{(i)})\}_{i=1}^N$（其中 $y_w \succ y_l$ 表示 $y_w$ 胜过 $y_l$）之后，如何将其转化为策略网络 $\pi_\theta$ 的参数更新？下面完整展开每一步推导，<strong>不省略任何中间代数步骤</strong>。</p>
+<h3 id="41-第一步bradley-terry-偏好模型与奖励模型训练stiennon-et-al-2020">4.1 第一步：Bradley-Terry 偏好模型与奖励模型训练（Stiennon et al. 2020）</h3>
+<p>假设存在潜在的真实标量奖励函数 $r^*(x, y) \in \mathbb{R}$。<strong>Bradley-Terry（BT）模型</strong>假设在给定提示词 $x$ 时，人类偏好 $y_w$ 胜过 $y_l$ 的概率由两者奖励之差经 Sigmoid 函数 $\sigma(z) = \frac{1}{1+e^{-z}}$ 决定：
+\[P^*(y_w \succ y_l \mid x) = \frac{\exp\big(r^*(x, y_w)\big)}{\exp\big(r^*(x, y_w)\big) + \exp\big(r^*(x, y_l)\big)} = \frac{1}{1 + \exp\big(-(r^*(x, y_w) - r^*(x, y_l))\big)} = \sigma\!\big(r^*(x, y_w) - r^*(x, y_l)\big)\]</p>
+<p>工程上从 SFT 基座初始化奖励模型 $r_\phi(x, y)$，将最后一层词表投影头 $d_{\text{model}} \to |\mathcal{V}|$ 替换为随机初始化的标量线性头 $d_{\text{model}} \to 1$（读取序列末尾 EOS token 的隐藏状态），通过极大似然估计（最小化二元交叉熵）训练：
+\[\mathcal{L}_{\text{RM}}(r_\phi) = -\mathbb{E}_{(x, y_w, y_l) \sim \mathcal{D}}\!\left[\log \sigma\big(r_\phi(x, y_w) - r_\phi(x, y_l)\big)\right]\]</p>
+<div class="formula-card">
+<div class="box-label">关键性质 · 平移不变性（Shift Invariance）与均值归零</div>
+<p>对任意仅依赖于提示词 $x$ 的标量函数 $c(x)$，定义平移后的奖励 $r'(x, y) = r(x, y) + c(x)$，则差值完全不变：
+\[r'(x, y_w) - r'(x, y_l) = \big(r(x, y_w) + c(x)\big) - \big(r(x, y_l) + c(x)\big) = r(x, y_w) - r(x, y_l)\]
+因此所有相差一个 $c(x)$ 的奖励函数诱导<strong>完全相同的偏好分布</strong>。这带来两项直接推论：</p>
+<ol>
+<li>Stiennon et al. (2020) 在训练完 RM 后对输出做<strong>均值归零归一化</strong>（Zero-centering，令参考回复均分为 0）以稳定 PPO 价值估计；</li>
+<li>DPO 正是利用同一提示词下 $c(x) = \beta \log Z(x)$ 精确抵消的性质，绕开了不可计算的配分函数。</li>
+</ol>
+</div>
+<h3 id="42-第二步从-reinforce-到-trpo-再到-ppo-的概念与推导演进">4.2 第二步：从 REINFORCE 到 TRPO 再到 PPO 的概念与推导演进</h3>
+<p>训练好 $r_\phi$ 后，RLHF 要最大化带 KL 锚定的策略目标。下面沿 Lecture 15 Slide 53 的三步演进补全全部数学推导：</p>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-53.jpg" alt="从 REINFORCE 策略梯度、TRPO 信赖域约束到 PPO 裁剪代理目标的三步概念演进" loading="lazy" /><figcaption>从 REINFORCE 策略梯度、TRPO 信赖域约束到 PPO 裁剪代理目标的三步概念演进</figcaption></figure>
+<h4>尝试 1：普通策略梯度（REINFORCE）与对数导数技巧展开</h4>
+<p>目标为最大化期望奖励 $J(\theta) = \mathbb{E}_{z \sim p_\theta}[R(z)] = \sum_z p_\theta(z) R(z)$。由于采样操作本身关于 $\theta$ 不可微，利用对数导数恒等式 $\nabla_\theta \log p_\theta(z) = \frac{\nabla_\theta p_\theta(z)}{p_\theta(z)} \implies \nabla_\theta p_\theta(z) = p_\theta(z)\nabla_\theta \log p_\theta(z)$：
+\[\nabla_\theta J(\theta) = \sum_z \nabla_\theta p_\theta(z) \, R(z) = \sum_z p_\theta(z) \nabla_\theta \log p_\theta(z) \, R(z) = \mathbb{E}_{z \sim p_\theta}\!\big[R(z) \nabla_\theta \log p_\theta(z)\big]\]</p>
+<p>进一步地，对任意不依赖动作 $z$ 的基线常数 $b$，由于概率和恒为 1，其梯度期望严格为零：
+\[\mathbb{E}_{z \sim p_\theta}\!\big[b \nabla_\theta \log p_\theta(z)\big] = b \sum_z p_\theta(z) \frac{\nabla_\theta p_\theta(z)}{p_\theta(z)} = b \, \nabla_\theta \underbrace{\sum_z p_\theta(z)}_{= 1} = 0\]
+因此用 $R(z) - b$ 替换 $R(z)$ 保持<strong>无偏性</strong>同时可大幅降方差。但在长序列语言生成空间（$|\mathcal{V}|^T$ 组合爆炸）中，纯蒙特卡洛 REINFORCE 的梯度方差依然过高，且每次梯度步后必须丢弃全部旧采样，样本效率极低。</p>
+<h4>尝试 2：重要性采样与 TRPO 信赖域优化</h4>
+<p>为复用旧策略 $\pi_{\theta_{\text{old}}}$ 采样的轨迹，对单步期望引入重要性采样比值 $\rho_t(\theta) = \frac{\pi_\theta(a_t \mid s_t)}{\pi_{\theta_{\text{old}}}(a_t \mid s_t)}$：
+\[\mathbb{E}_{a_t \sim \pi_\theta}\!\big[\hat{A}_t\big] = \sum_{a_t} \pi_{\theta_{\text{old}}}(a_t \mid s_t) \frac{\pi_\theta(a_t \mid s_t)}{\pi_{\theta_{\text{old}}}(a_t \mid s_t)} \hat{A}_t = \mathbb{E}_{a_t \sim \pi_{\theta_{\text{old}}}}\!\big[\rho_t(\theta) \hat{A}_t\big]\]
+注意在 $\theta = \theta_{\text{old}}$ 处该代理目标的一阶梯度与真实策略梯度完全一致。但若不做约束，直接最大化 $\rho_t(\theta)\hat{A}_t$ 会把 $\pi_\theta$ 拉离 $\pi_{\theta_{\text{old}}}$ 过远，导致局部线性近似彻底失效。<strong>TRPO</strong>（Trust Region Policy Optimization）通过施加硬性 KL 信赖域求解：
+\[\max_\theta \; \hat{\mathbb{E}}_t\!\left[\frac{\pi_\theta(a_t \mid s_t)}{\pi_{\theta_{\text{old}}}(a_t \mid s_t)} \hat{A}_t\right] \quad \text{subject to} \quad \hat{\mathbb{E}}_t\!\left[\mathbb{D}_{\text{KL}}\big(\pi_{\theta_{\text{old}}}(\cdot \mid s_t) \,\|\, \pi_\theta(\cdot \mid s_t)\big)\right] \le \delta\]
+缺点在于需用二阶 Fisher 信息矩阵与共轭梯度法求解，在百亿参数大模型上计算和显存开销不可承受。</p>
+<h4>尝试 3：PPO-Clip、Token 级 MDP、GAE 与 InstructGPT PPO-ptx</h4>
+<p><strong>PPO</strong>（Proximal Policy Optimization）彻底省去二阶约束求解，直接用纯一阶裁剪目标截断过大的概率比值 $\rho_t(\theta) = \frac{\pi_\theta(y_t \mid s_t)}{\pi_{\theta_{\text{old}}}(y_t \mid s_t)}$（通常 $\epsilon \approx 0.2$）：
+\[\mathcal{L}_{\text{PPO-Clip}}(\theta) = \mathbb{E}_t\!\left[\min\!\Big(\rho_t(\theta)\hat{A}_t,\; \text{clip}\big(\rho_t(\theta),\, 1-\epsilon,\, 1+\epsilon\big)\hat{A}_t\Big)\right]\]</p>
+<ul>
+<li>当 $\hat{A}_t > 0$（优于基线的动作）：若 $\rho_t(\theta) > 1+\epsilon$，目标被钳制在 $(1+\epsilon)\hat{A}_t$，梯度变为 $0$，防止单步步长过猛；</li>
+<li>当 $\hat{A}_t < 0$（劣于基线的动作）：若 $\rho_t(\theta) < 1-\epsilon$，目标被钳制在 $(1-\epsilon)\hat{A}_t$，梯度同样变为 $0$，防止过度打压摧毁语言分布。</li>
+</ul>
+<p>在 LLM 代码落地中（Stiennon et al. 2020 / Ouyang et al. 2022），PPO 将自回归生成建模为 <strong>Token 级 MDP</strong>：</p>
+<ol>
+<li><strong>逐 Token KL 奖励塑形</strong>：状态 $s_t = (x, y_{<t})$，动作 $a_t = y_t$。奖励模型只在终止符 <code>EOS</code>（$t = T$）发放标量分，其余每个 Token 步施加相对参考策略 $\pi_{\text{ref}}$ 的 KL 惩罚：
+\[R_t = -\beta \log \frac{\pi_\theta(y_t \mid x, y_{<t})}{\pi_{\text{ref}}(y_t \mid x, y_{<t})} + \mathbb{I}[t = T] \cdot r_\phi(x, y)\]
+如 Stiennon 指出，该 KL 项身兼两职：(a) 充当熵奖励防止策略坍塌；(b) 防止策略漂移出 RM 训练时见过的分布支撑集。</li>
+<li><strong>独立价值网络（Critic）与 GAE</strong>：引入独立参数的 Critic $V_\psi(s_t)$（从 RM 权重初始化；Stiennon App. G.1 证明<strong>不能与 Actor 共享参数</strong>，否则早期剧烈的价值梯度会摧毁语言策略）。构造单步 TD 残差与 <strong>广义优势估计</strong>（GAE，LLM 中通常取 $\gamma = 1.0, \lambda \in [0.95, 1.0]$）：
+\[\delta_t = R_t + \gamma V_\psi(s_{t+1}) - V_\psi(s_t), \qquad \hat{A}_t^{\text{GAE}(\gamma,\lambda)} = \sum_{l=0}^{T-t} (\gamma\lambda)^l \delta_{t+l}\]
+Critic 通过最小化价值均方误差 $\mathcal{L}_{\text{VF}}(\psi) = \frac{1}{2}\big(V_\psi(s_t) - (\hat{A}_t + V_{\psi_{\text{old}}}(s_t))\big)^2$ 同步更新。</li>
+<li><strong>InstructGPT PPO-ptx（Equation 2）对抗对齐税</strong>：纯 PPO 优化易使通用 NLP 基准性能下滑（Alignment Tax），InstructGPT 在目标中以系数 $\gamma$ 混入预训练负对数似然梯度（$\gamma=0$ 即标准 <code>PPO</code>）：
+\[\text{objective}(\phi) = \mathbb{E}_{(x, y) \sim D_{\pi_\phi^{\text{RL}}}}\!\left[r_\theta(x, y) - \beta \log\!\left(\frac{\pi_\phi^{\text{RL}}(y \mid x)}{\pi^{\text{SFT}}(y \mid x)}\right)\right] + \gamma\,\mathbb{E}_{x \sim D_{\text{pretrain}}}\!\left[\log \pi_\phi^{\text{RL}}(x)\right]\]</li>
+</ol>
+<h3 id="43-第三步能否摆脱-ppo朴素离线替代方案与-dpo-完整推导">4.3 第三步：能否摆脱 PPO？朴素离线替代方案与 DPO 完整推导</h3>
+<p>PPO 需要维护 4 个大模型、运行在线 Rollout 且超参极其脆弱。在 DPO 之前，社区尝试过四种直观的免 PPO 方案（Slide 54）：</p>
+<ol>
+<li><strong>控制词元 SFT</strong>（Control Tokens）：给正负样本拼前缀 <code>[GOOD]</code> / <code>[BAD]</code> 做普通 SFT；</li>
+<li><strong>仅拟合正样本</strong>：丢弃 $y_l$，只在 $y_w$ 上做 SFT；</li>
+<li><strong>单轮拒绝采样 SFT</strong>（Rejection Sampling）：训一个 RM，对模型采样多条输出，仅挑最高分做 SFT；</li>
+<li><strong>推理期 Best-of-$N$</strong>（BoN）：训一个 RM，推理时采样 1,024 条回复取最高分——效果极强，但推理算力暴增 1,024 倍。</li>
+</ol>
+<p><strong>Direct Preference Optimization（DPO，Rafailov et al. 2023）</strong> 则在数学上证明：可以同时<strong>消除显式奖励模型</strong>与<strong>消除在线 RL Rollout 循环</strong>，把 KL 约束 RLHF 直接化简为单阶段离线极大似然损失。下面完整展开全部四步推导：</p>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-56.jpg" alt="DPO 推导（一）：在非参数假设下从 KL 约束 RLHF 目标求得闭式最优策略并反解隐式奖励" loading="lazy" /><figcaption>DPO 推导（一）：在非参数假设下从 KL 约束 RLHF 目标求得闭式最优策略并反解隐式奖励</figcaption></figure>
+<div class="formula-card">
+<div class="box-label">展开推导 · 从 KL 约束 RLHF 到 DPO 损失与动态加权梯度（无跳步证明）</div>
+<p><strong>步骤 1：KL 约束目标改写与全局唯一闭式最优解</strong></p>
+<p>考虑固定提示词 $x$ 下的 RLHF 内部目标：
+\[J_x(\pi) = \mathbb{E}_{y \sim \pi(\cdot \mid x)}\!\left[r(x, y) - \beta \log \frac{\pi(y \mid x)}{\pi_{\text{ref}}(y \mid x)}\right] = \sum_y \pi(y \mid x)\!\left[r(x, y) - \beta \log \frac{\pi(y \mid x)}{\pi_{\text{ref}}(y \mid x)}\right]\]
+提出公因子 $-\beta$ 并将 $r(x, y)$ 吸收进对数分母（利用 $r(x,y) = \beta \log \exp(\frac{1}{\beta}r(x,y))$）：
+\[J_x(\pi) = -\beta \sum_y \pi(y \mid x) \log \frac{\pi(y \mid x)}{\pi_{\text{ref}}(y \mid x)\exp\!\left(\frac{1}{\beta}r(x, y)\right)}\]
+定义仅与 $x$ 有关的归一化<strong>配分函数</strong>（Partition Function）$Z(x)$ 与合法吉布斯分布 $\pi^*(y \mid x)$：
+\[Z(x) \triangleq \sum_y \pi_{\text{ref}}(y \mid x)\exp\!\left(\frac{1}{\beta}r(x, y)\right), \qquad \pi^*(y \mid x) \triangleq \frac{1}{Z(x)}\pi_{\text{ref}}(y \mid x)\exp\!\left(\frac{1}{\beta}r(x, y)\right)\]
+将分母替换为 $Z(x)\pi^*(y \mid x)$ 并拆开对数，利用 $\sum_y \pi(y \mid x) = 1$：
+\[J_x(\pi) = -\beta \sum_y \pi(y \mid x) \log \frac{\pi(y \mid x)}{\pi^*(y \mid x)} + \beta \log Z(x) \sum_y \pi(y \mid x) = -\beta\,\mathbb{D}_{\text{KL}}\big(\pi(y \mid x) \,\|\, \pi^*(y \mid x)\big) + \beta \log Z(x)\]
+在<strong>非参数假设</strong>（允许 $\pi$ 取遍所有合法概率分布）下，由于 $\beta > 0$、$\mathbb{D}_{\text{KL}} \ge 0$（当且仅当 $\pi \equiv \pi^*$ 时取 0）且 $\beta \log Z(x)$ 与 $\pi$ 无关，全局唯一闭式最优策略即为：
+\[\pi^*(y \mid x) = \frac{1}{Z(x)}\pi_{\text{ref}}(y \mid x)\exp\!\left(\frac{1}{\beta}r(x, y)\right)\]</p>
+<p><strong>步骤 2：反解隐式奖励（Implied Reward）</strong></p>
+<p>对上式两边取自然对数并整理：
+\[\log \pi^*(y \mid x) = \log \pi_{\text{ref}}(y \mid x) + \frac{1}{\beta}r(x, y) - \log Z(x) \implies r(x, y) = \beta \log \frac{\pi^*(y \mid x)}{\pi_{\text{ref}}(y \mid x)} + \beta \log Z(x)\]
+（注：这一策略-奖励闭式等价性同样被应用于 <strong>Kimi-k1.5 / kimi-think</strong> 论文的在线正则化策略推导中。）</p>
+<p><strong>步骤 3：代入 Bradley-Terry 消去配分函数 $Z(x)$</strong></p>
+<p>将隐式奖励代入同一提示词 $x$ 的成对奖励差：
+\[r(x, y_w) - r(x, y_l) = \left(\beta \log \frac{\pi^*(y_w \mid x)}{\pi_{\text{ref}}(y_w \mid x)} + \beta \log Z(x)\right) - \left(\beta \log \frac{\pi^*(y_l \mid x)}{\pi_{\text{ref}}(y_l \mid x)} + \beta \log Z(x)\right)\]
+指数级求和项 $\beta \log Z(x)$ <strong>精确抵消</strong>！用参数化策略 $\pi_\theta$ 替代 $\pi^*$，即得 <strong>DPO 损失函数</strong>：
+\[\mathcal{L}_{\text{DPO}}(\pi_\theta; \pi_{\text{ref}}) = -\mathbb{E}_{(x, y_w, y_l) \sim \mathcal{D}}\!\left[\log \sigma\!\left(\beta \log \frac{\pi_\theta(y_w \mid x)}{\pi_{\text{ref}}(y_w \mid x)} - \beta \log \frac{\pi_\theta(y_l \mid x)}{\pi_{\text{ref}}(y_l \mid x)}\right)\right]\]</p>
+<p><strong>步骤 4：DPO 精确梯度推导与动态误差权重</strong></p>
+<p>记隐式奖励 $\hat{r}_\theta(x, y) \triangleq \beta \log \frac{\pi_\theta(y \mid x)}{\pi_{\text{ref}}(y \mid x)}$，令 $u_\theta = \hat{r}_\theta(x, y_w) - \hat{r}_\theta(x, y_l)$。首先推导 Sigmoid 对数导数：
+\[\frac{d}{du}\log \sigma(u) = \frac{\sigma'(u)}{\sigma(u)} = \frac{\sigma(u)(1 - \sigma(u))}{\sigma(u)} = 1 - \sigma(u) = \sigma(-u)\]
+由链式法则并注意到参考策略冻结（$\nabla_\theta \log \pi_{\text{ref}} = 0$）：
+\[\nabla_\theta \big(-\log \sigma(u_\theta)\big) = -\sigma(-u_\theta)\,\nabla_\theta u_\theta = -\beta\,\sigma\!\big(\hat{r}_\theta(x, y_l) - \hat{r}_\theta(x, y_w)\big)\Big(\nabla_\theta \log \pi_\theta(y_w \mid x) - \nabla_\theta \log \pi_\theta(y_l \mid x)\Big)\]
+取期望即得 DPO 梯度公式：
+\[\nabla_\theta \mathcal{L}_{\text{DPO}}(\pi_\theta; \pi_{\text{ref}}) = -\beta\,\mathbb{E}_{(x, y_w, y_l) \sim \mathcal{D}}\!\left[\underbrace{\sigma\!\big(\hat{r}_\theta(x, y_l) - \hat{r}_\theta(x, y_w)\big)}_{\text{隐式奖励预测误差权重 } w_\theta}\Big(\underbrace{\nabla_\theta \log \pi_\theta(y_w \mid x)}_{\text{提高 } y_w \text{ 似然}} - \underbrace{\nabla_\theta \log \pi_\theta(y_l \mid x)}_{\text{压低 } y_l \text{ 似然}}\Big)\right]\]</p>
+</div>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-57.jpg" alt="DPO 推导（二）：重参数化隐式奖励代入 Bradley-Terry 与三步核心逻辑" loading="lazy" /><figcaption>DPO 推导（二）：重参数化隐式奖励代入 Bradley-Terry 与三步核心逻辑</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-58.jpg" alt="DPO 梯度分解：动态预测误差权重防止纯负梯度导致语言分布崩溃" loading="lazy" /><figcaption>DPO 梯度分解：动态预测误差权重防止纯负梯度导致语言分布崩溃</figcaption></figure>
+<p><strong>为什么动态权重 $w_\theta = \sigma(\hat{r}_\theta(x, y_l) - \hat{r}_\theta(x, y_w))$ 是防止崩溃的生死线？</strong>
+若去掉 $w_\theta$、朴素地对好样本做正梯度上升、对坏样本做负梯度下降，由于 $\log \pi_\theta(y_l \mid x) \in (-\infty, 0]$ 没有下界，模型会持续把坏样本似然推向 $-\infty$，通过共享参数效应连带摧毁整个语言分布导致乱码崩溃。而在 DPO 中：仅当隐式奖励<strong>排序出错</strong>（$\hat{r}_\theta(y_l) > \hat{r}_\theta(y_w)$）时 $w_\theta \to 1$ 施加纠偏；一旦排序拉大，$w_\theta \to 0$ 自动关停负梯度。</p>
+<h3 id="44-工业级迭代-dpollama-3变体家族与-ppo-vs-dpo-实证对比">4.4 工业级迭代 DPO（Llama 3）、变体家族与 PPO vs DPO 实证对比</h3>
+<ol>
+<li><strong>Llama 3 多轮迭代 DPO + 专家迭代（Slide 59）</strong>：工业界极少只跑一轮纯离线 DPO。Llama 3 采用多轮闭环——每轮用上一轮最优模型对提示词采样 $K$ 条回复 → 用独立 <strong>Reward Model</strong> 做<strong>拒绝采样</strong>（Rejection Sampling）挑出最高分回复与专项数据合并训练新 <code>SFT Model</code> → 再结合人工成对偏好与专项二元偏好运行 <strong>DPO</strong> 得本轮 <code>Final DPO Model</code>，进入下一轮采样迭代。这种“近似在线数据刷新”大幅缓解了纯离线 DPO 的分布偏移。</li>
+</ol>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-59.jpg" alt="Llama 3 后训练闭环：每轮 K 次采样 → RM 拒绝采样 SFT → DPO 迭代更新" loading="lazy" /><figcaption>Llama 3 后训练闭环：每轮 K 次采样 → RM 拒绝采样 SFT → DPO 迭代更新</figcaption></figure>
+<ol start="2">
+<li><strong>代表性 DPO 变体横向对比（Slide 60，Tülu 3 实证考察 + ORPO）</strong>：</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">算法变体</th>
+<th style="text-align:left">单样本损失函数</th>
+<th style="text-align:center">是否需要 $\pi_{\text{ref}}$</th>
+<th style="text-align:left">核心设计动机与工程权衡</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>标准 DPO</strong></td>
+<td style="text-align:left">$-\log \sigma\!\left(\beta \log \frac{\pi_\theta(y_w\mid x)}{\pi_{\text{ref}}(y_w\mid x)} - \beta \log \frac{\pi_\theta(y_l\mid x)}{\pi_{\text{ref}}(y_l\mid x)}\right)$</td>
+<td style="text-align:center">需要（冻结）</td>
+<td style="text-align:left">严格对应 KL 约束 RLHF 闭式解；未做长度归一化易受长回复累加主导</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>DPO-norm</strong>（长度归一化 DPO）</td>
+<td style="text-align:left">$-\log \sigma\!\left(\frac{\beta}{|y_w|}\log \frac{\pi_\theta(y_w\mid x)}{\pi_{\text{ref}}(y_w\mid x)} - \frac{\beta}{|y_l|}\log \frac{\pi_\theta(y_l\mid x)}{\pi_{\text{ref}}(y_l\mid x)}\right)$</td>
+<td style="text-align:center">需要（冻结）</td>
+<td style="text-align:left">除以长度 $|y|$ 消除长度偏置；Tülu 3 取得全场最高 <code>57.3</code>，但对 $\beta$ 和 LR 极其敏感</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SimPO</strong>（Simple PO）</td>
+<td style="text-align:left">$-\log \sigma\!\left(\frac{\beta}{|y_w|}\log \pi_\theta(y_w\mid x) - \frac{\beta}{|y_l|}\log \pi_\theta(y_l\mid x) - \gamma\right)$</td>
+<td style="text-align:center"><strong>不需要</strong></td>
+<td style="text-align:left">彻底去掉 $\pi_{\text{ref}}$ 省显存，直接对齐推理期平均对数似然，用目标间隔 $\gamma > 0$ 约束排序</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>ORPO</strong></td>
+<td style="text-align:left">$\mathcal{L}_{\text{SFT}}(y_w) - \lambda \log \sigma\!\left(\log \frac{\text{odds}_\theta(y_w\mid x)}{\text{odds}_\theta(y_l\mid x)}\right)$</td>
+<td style="text-align:center"><strong>不需要</strong></td>
+<td style="text-align:left">将 SFT 与胜率比（$\text{odds} = \frac{P}{1-P}$）融合为单阶段训练，省去独立 SFT 阶段</td>
+</tr>
+</tbody>
+</table></div>
+<ol start="3">
+<li><strong>PPO vs DPO 实证真相：高度依赖实验配置（Slide 61）</strong>：
+<ul>
+<li><strong>Ivison et al. (2024) <em>Unpacking DPO and PPO</strong></em>：综合均分呈清晰阶梯——<code>Initial SFT</code> <strong><code>56.8</code></strong> → <code>DPO (弱偏好数据)</code> <strong><code>58.1</code></strong> → <code>DPO (更优偏好数据)</code> <strong><code>61.0</code></strong> → <code>PPO (同源 RM)</code> <strong><code>62.2</code></strong> → <code>PPO (混合提示词)</code> <strong><code>62.4</code></strong> → <code>PPO (更大规模 RM)</code> <strong><code>62.8</code></strong>。在配备强奖励模型与精细调参后，On-policy PPO 稳定超越离线 DPO。</li>
+<li><strong>Tülu 3 网格调参对比（固定 SFT Base <code>55.7</code>）</strong>：<code>SimPO</code> 仅得 <code>51.8</code> / <code>52.9</code>（低于基线）；标准 <code>DPO</code>（LR <code>5e-7</code>, $\beta=0.1$, 3 Epochs）得 <code>55.2</code>；<code>PPO</code>（LR <code>1e-6</code>, $\beta=0.0325/0.05$, 1 Epoch）得 <code>54.5</code> / <code>55.5</code>；<code>DPO-norm</code> 调优不当可暴跌至 <code>46.8</code>（$\beta=2$, 3 Epochs），但在最优配置（LR <code>5e-7</code>, $\beta=5$, 1 Epoch）下夺得全场最高 <strong><code>57.3</code></strong>。</li>
+</ul>
+</li>
+</ol>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-61.jpg" alt="PPO vs DPO 实证对比：Ivison et al. (2024) 中 PPO 阶梯胜出 vs Tülu 3 中 DPO-norm 对超参高度敏感但峰值最高" loading="lazy" /><figcaption>PPO vs DPO 实证对比：Ivison et al. (2024) 中 PPO 阶梯胜出 vs Tülu 3 中 DPO-norm 对超参高度敏感但峰值最高</figcaption></figure>
+<hr>
+<h2 id="5-系统显存账本管线拓扑与向无-critic-grpo-的演进">5. 系统显存账本、管线拓扑与向无 Critic GRPO 的演进</h2>
+<p>从 AI 系统架构视角看，SFT、DPO 与 PPO 之间最大的工程鸿沟并非损失公式，而是<strong>显存驻留模型数量与自回归 Rollout 带宽瓶颈</strong>。</p>
+<h3 id="51-4-模型-ppo-vs-2-模型-dpo-流水线对比">5.1 4 模型 PPO vs 2 模型 DPO 流水线对比</h3>
 <pre><code class="hljs language-text">================================================================================
-[方案 A] 标准 PPO 在线强化学习流水线 —— 4 个完整 LLM 同时参与运行 (Actor+Critic+Ref+RM)
+[架构 A] 标准 PPO 在线强化学习 —— 4 个完整 LLM 同时参与 (Actor + Critic + Ref + RM)
 ================================================================================
   Prompts (x)
-      |
-      v
+      │
+      ▼
 +-------------------------------------------------------------------+
 | Stage 1: On-Policy Rollout Generation (Decode Bandwidth-Bound)    |
-|  [Actor pi_theta_old] --- 自回归逐Token解码(KV Cache瓶颈) ---&gt; y  |
+|  [Actor pi_old] ──► 自回归逐 Token 解码 (KV Cache / 70%-85% 耗时) ──► y |
 +-------------------------------------------------------------------+
-      | (x, y) 序列长度 L = L_prompt + L_resp
-      v
+      │ (x, y) 长度 L = L_prompt + L_resp
+      ▼
 +-------------------------------------------------------------------+
 | Stage 2: Forward Scoring (Prefill-like Compute-Bound, No Grad)    |
-|  +-----------------------+   +-----------------------+            |
-|  | Frozen Ref pi_ref     |   | Frozen RM r_phi       |            |
-|  | -&gt; log pi_ref(y_t|.)  |   | -&gt; 标量奖励 r(x, y)   |            |
-|  +-----------------------+   +-----------------------+            |
-|  +-----------------------+   +-----------------------+            |
-|  | Actor pi_theta_old    |   | Critic V_psi (Train)  |            |
-|  | -&gt; log pi_old(y_t|.)  |   | -&gt; 每token价值 V(s_t) |            |
-|  +-----------------------+   +-----------------------+            |
+|  [Frozen Ref pi_ref] -&gt; log pi_ref     [Frozen RM r_phi] -&gt; r(x,y)|
+|  [Actor pi_old]      -&gt; log pi_old     [Critic V_psi]    -&gt; V(s_t)|
 +-------------------------------------------------------------------+
-      | 计算 per-token KL 惩罚 &amp; GAE 优势函数 A_t
-      v
+      │ 计算 per-token KL 惩罚 &amp; GAE 优势函数 A_t
+      ▼
 +-------------------------------------------------------------------+
 | Stage 3: PPO Optimization Step (Forward + Backward + AllReduce)   |
-|  - 可训练模型 1: [Actor pi_theta] (Weights+Grads+FP32 AdamW States)|
-|  - 可训练模型 2: [Critic V_psi]   (Weights+Grads+FP32 AdamW States)|
+|  - 可训练模型 1: Actor  pi_theta (Weights + Grads + FP32 AdamW)   |
+|  - 可训练模型 2: Critic V_psi    (Weights + Grads + FP32 AdamW)   |
 +-------------------------------------------------------------------+
 
 ================================================================================
-[方案 B] 离线 DPO 优化流水线 —— 仅 2 个模型 (Policy + Frozen Ref)，无 Rollout
+[架构 B] 离线 DPO —— 仅 2 个模型 (Policy + Frozen Ref)，零 Rollout 解码
 ================================================================================
-  Static Dataset (x, y_w, y_l)   [离线固定序列，无需 KV Cache 自回归解码！]
-      |
-      +---------------------------+
-      |                           |
-      v                           v
-+--------------------------+  +--------------------------+
-| Trainable Policy pi_theta|  | Frozen Ref pi_ref        |
-| (Weights+Grads+AdamW)    |  | (仅 BF16 Weights, No Grad)|
-| 前向计算 log pi(y_w/y_l)  |  | *可离线预计算并缓存磁盘!* |
-+--------------------------+  +--------------------------+
-      |                           |
-      +-------------+-------------+
-                    v
-      [直接计算 L_DPO 并反向传播更新 pi_theta]
+  Static Dataset (x, y_w, y_l)  [离线静态序列，纯 Prefill 高算力利用率]
+      │
+      ├─────────────────────────────┐
+      ▼                             ▼
++--------------------------+  +----------------------------------+
+| Trainable Policy pi_theta|  | Frozen Ref pi_ref (仅 BF16 权重) |
+| (Weights+Grads+AdamW)    |  | *可离线预计算 logprobs 落盘消除!* |
++--------------------------+  +----------------------------------+
+      │                             │
+      └──────────────┬──────────────┘
+                     ▼
+        [计算 L_DPO 并反向更新 pi_theta]
 </code></pre>
-<h3 id="2-模型参数显存账本与系统特性全表以混合精度-bf16-fp32-adamw-计">2. 模型参数显存账本与系统特性全表（以混合精度 BF16 + FP32 AdamW 计）</h3>
-<p>设单个大语言模型参数量为 $\Psi$。回顾 Lecture 2 的显存核算规则：</p>
+<h3 id="52-混合精度模型静态显存账本bf16-fp32-adamw">5.2 混合精度模型静态显存账本（BF16 + FP32 AdamW）</h3>
+<p>沿用 <a href="../lec02-pytorch-accounting/">Lecture 2 资源核算</a> 规则，设单模型参数量为 $\Psi$：</p>
 <ul>
-<li><strong>可训练模型（Trainable，含 AdamW 优化器）</strong>：BF16 权重 ($2\Psi$) + BF16 梯度 ($2\Psi$) + FP32 主权重 ($4\Psi$) + FP32 一阶/二阶动量 ($4\Psi + 4\Psi$) = <strong>$16\Psi$ 字节</strong>（未计激活值与 KV Cache）。</li>
-<li><strong>冻结推理模型（Frozen Inference-Only）</strong>：仅需 BF16 权重 = <strong>$2\Psi$ 字节</strong>。</li>
+<li><strong>可训练模型</strong>（Trainable）：BF16 权重（$2\Psi$）+ BF16 梯度（$2\Psi$）+ FP32 主权重（$4\Psi$）+ FP32 一阶/二阶动量（$4\Psi + 4\Psi$）= <strong>$16\Psi$ 字节</strong>；</li>
+<li><strong>冻结推理模型</strong>（Frozen）：仅 BF16 权重 = <strong>$2\Psi$ 字节</strong>。</li>
 </ul>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">对比维度</th>
-<th style="text-align:center"><strong>SFT</strong></th>
-<th style="text-align:center"><strong>SimPO / ORPO</strong></th>
-<th style="text-align:center"><strong>DPO</strong></th>
+<th style="text-align:center"><strong>SFT / SimPO / ORPO</strong></th>
+<th style="text-align:center"><strong>离线预计算 Ref 的 DPO</strong></th>
+<th style="text-align:center"><strong>标准 DPO</strong></th>
 <th style="text-align:center"><strong>标准 PPO</strong></th>
+<th style="text-align:center"><strong>无 Critic GRPO（衔接 L16）</strong></th>
 </tr>
 </thead>
 <tbody>
@@ -366,204 +743,198 @@ loss = F.cross_entropy(
 <td style="text-align:left"><strong>驻留模型数量</strong></td>
 <td style="text-align:center"><strong>1</strong>（Policy）</td>
 <td style="text-align:center"><strong>1</strong>（Policy）</td>
-<td style="text-align:center"><strong>2</strong>（Policy + Frozen Ref）</td>
-<td style="text-align:center"><strong>4</strong>（Actor + Critic + Frozen Ref + Frozen RM）</td>
+<td style="text-align:center"><strong>2</strong>（Policy + Ref）</td>
+<td style="text-align:center"><strong>4</strong>（Actor+Critic+Ref+RM）</td>
+<td style="text-align:center"><strong>2</strong>（Actor + Ref，配规则验证器）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>模型状态总显存</strong></td>
+<td style="text-align:left"><strong>模型静态总显存</strong></td>
 <td style="text-align:center">$16\Psi$</td>
 <td style="text-align:center">$16\Psi$</td>
-<td style="text-align:center">$16\Psi + 2\Psi = 18\Psi$</td>
-<td style="text-align:center">$16\Psi\text{(Actor)} + 16\Psi\text{(Critic)} + 2\Psi\text{(Ref)} + 2\Psi\text{(RM)} = \mathbf{36\Psi}$</td>
+<td style="text-align:center">$18\Psi$</td>
+<td style="text-align:center"><strong>$36\Psi$</strong></td>
+<td style="text-align:center">$18\Psi$（无 KL 时 $16\Psi$）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>70B 模型纯状态显存</strong></td>
-<td style="text-align:center">$1{,}120\text{ GB}$</td>
-<td style="text-align:center">$1{,}120\text{ GB}$</td>
-<td style="text-align:center">$1{,}260\text{ GB}$</td>
-<td style="text-align:center"><strong>$2{,}520\text{ GB}$（未计 Rollout KV Cache 与激活）</strong></td>
+<td style="text-align:left"><strong>70B 模型静态显存</strong></td>
+<td style="text-align:center"><code>1,120 GB</code></td>
+<td style="text-align:center"><code>1,120 GB</code></td>
+<td style="text-align:center"><code>1,260 GB</code></td>
+<td style="text-align:center"><strong><code>2,520 GB</code></strong></td>
+<td style="text-align:center"><code>1,260 GB</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>自回归 Rollout 解码</strong></td>
+<td style="text-align:left"><strong>在线 Rollout 解码</strong></td>
 <td style="text-align:center">无</td>
 <td style="text-align:center">无</td>
-<td style="text-align:center">无（纯静态批处理）</td>
-<td style="text-align:center"><strong>有（重度受限于 HBM 带宽，产生长尾气泡）</strong></td>
+<td style="text-align:center">无</td>
+<td style="text-align:center"><strong>有</strong>（受限于 HBM 带宽与长尾气泡）</td>
+<td style="text-align:center"><strong>有</strong>（组采样 $G$ 条，支持前缀缓存）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>单步前向吞吐量</strong></td>
-<td style="text-align:center">$1\times$</td>
-<td style="text-align:center">$2\times$（需跑 $y_w, y_l$，可拼 batch）</td>
-<td style="text-align:center">$2\times$ Policy + $2\times$ Ref</td>
-<td style="text-align:center">Rollout 生成 + 4 模型前向评分 + 2 模型反向更新</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>核心系统瓶颈</strong></td>
-<td style="text-align:center">序列打包效率（Packing）</td>
-<td style="text-align:center">Pair 长度不均引起的 Padding 浪费</td>
-<td style="text-align:center">$\pi_{\text{ref}}$ 额外显存（可离线预计算消除）</td>
-<td style="text-align:center"><strong>Rollout 解码与训练态切分（Colocated vs Disaggregated 引擎）</strong></td>
+<td style="text-align:left"><strong>关键工程加速手段</strong></td>
+<td style="text-align:center">恒定长度序列 Packing</td>
+<td style="text-align:center">训练前预计算 $\log \pi_{\text{ref}}$ 落盘</td>
+<td style="text-align:center">拼接 $(y_w, y_l)$ 共享前向</td>
+<td style="text-align:center">分离式 / Colocated Hybrid 引擎（vLLM + FSDP）</td>
+<td style="text-align:center">彻底砍掉 $16\Psi$ Critic，组内均值直接估优势</td>
 </tr>
 </tbody>
 </table></div>
-<div class="callout"><p><strong>系统优化技巧：如何把 DPO 显存降回 1 个模型，以及如何加速 4 模型 PPO？</strong></p>
+<p>利用下方交互对比器测算不同并行规模下单卡切分静态显存（衔接 <a href="../lec07-parallelism-collectives/">Lecture 7 DDP 与 ZeRO</a>）：</p>
+<div class="interactive-widget" data-widget="cs336-parallel-mem"></div>
+<blockquote>
+<p><strong>动手观察建议</strong>：将参数量 $\Psi$ 拉至 <code>70 B</code>、数据并行度 $N_d$ 设为 <code>64 卡</code>。单模型 SFT（$16\Psi$）在 ZeRO-3 下单卡静态显存为 <code>17.5 GB</code>；而标准 4 模型 PPO 总状态为 $36\Psi$（恰好是单模型的 <strong>$2.25\times$</strong>），即便在 64 卡 ZeRO-3 下单卡静态显存仍高达 <code>39.4 GB</code>（尚未计入 Rollout KV Cache 与反向激活值）。再把 $N_d$ 降至 <code>16 卡</code>，观察 70B 标准 PPO 为何根本无法装入 16 张 80GB H100。</p>
+</blockquote>
+<p>为进一步直观理解现代后训练如何通过砍掉 PPO 中高达 $16\Psi$ 的 Critic 网络演进至 <strong>GRPO / Dr. GRPO</strong>（下一讲 <a href="../lec16-rlvr-grpo/">Lecture 16</a> 与 <a href="../asst5-alignment/">Assignment 5</a> 核心），可在下方组件中实时实验组内相对优势机制：</p>
+<div class="interactive-widget" data-widget="cs336-grpo-kl"></div>
+<blockquote>
+<p><strong>动手观察建议</strong>：固定组大小 $G=8$，依次将正确数 $k$ 拖动至 <code>0</code>、<code>1</code>、<code>4</code>、<code>7</code>、<code>8</code>，并在“标准 GRPO（÷ std）”与“Dr. GRPO（去 std 除数）”间切换。观察两处相变：(1) 当 $k=0$（全错）或 $k=8$（全对）时优势 $A^+=A^-=0$，产生<strong>零优势梯度消失</strong>；(2) 标准 GRPO 在极难（$k=1$）或极易（$k=7$）题上因除以极小标准差 $\sigma$ 会将优势放大至 <code>±2.65</code>，而 Dr. GRPO 保持线性温和幅度 <code>0.88 / -0.13</code>。</p>
+</blockquote>
+<hr>
+<h2 id="6-rlhf-的三大系统陷阱分布偏移过度优化与模式坍塌">6. RLHF 的三大系统陷阱：分布偏移、过度优化与模式坍塌</h2>
+<h3 id="61-offline-dpo-的-ood-分布偏移与似然置换">6.1 Offline DPO 的 OOD 分布偏移与“似然置换”</h3>
+<p>纯离线 DPO 之所以常在复杂任务上落后于 On-policy PPO（或必须改用 Llama 3 式多轮迭代 DPO），源于两大结构性缺陷：</p>
 <ol>
-<li><strong>DPO 离线预计算参考 Logprobs（Zero-Ref Overhead）</strong>：因为 $\pi_{\text{ref}}$ 在整个 DPO 训练期间完全冻结，且数据集 $(x, y_w, y_l)$ 是静态的，工程上只需在训练前用 $\pi_{\text{ref}}$ 对数据集跑一次前向推理，把标量 $\log \pi_{\text{ref}}(y_w \mid x)$ 和 $\log \pi_{\text{ref}}(y_l \mid x)$ 直接写入 Parquet/Arrow 数据盘！训练时无需加载 $\pi_{\text{ref}}$，显存直降至 $16\Psi$。</li>
-<li><strong>PPO 的异步解耦与引擎协同（Hybrid Engine / vLLM-FSDP）</strong>：PPO 最大的耗时（往往占 $70\%\text{--}85\%$）是 Stage 1 的自回归生成。若直接用 Megatron/FSDP 跑解码，由于缺乏 PagedAttention 与连续批处理（Continuous Batching），利用率极低。现代 RL 框架（如 <code>veRL</code>、<code>OpenRLHF</code>）要么采用<strong>分离式架构</strong>（一部分 GPU 运行 vLLM/SGLang 专职 Rollout，权重通过 NCCL 定期广播同步；另一部分 GPU 跑 FSDP/Megatron 更新 Actor/Critic），要么采用 <strong>Hybrid Colocated</strong> 架构在同一组 GPU 上通过 <code>sleep/offload</code> 切换 vLLM 推理态与 FSDP 训练态。</li>
-<li><strong>LoRA / 参数共享减负</strong>：若受限于单机显存，可用同一个基座模型挂载两个不同的 LoRA 适配器分别充当 Actor 与 Critic（切换 Adapter 即可得到 Reference），或者直接使用 <strong>GRPO</strong>（彻底砍掉 Critic 的 $16\Psi$ 显存，详见 Lecture 16）。</li>
+<li><strong>静态支撑集盲区（OOD Blind Spot）</strong>：Offline DPO 的梯度完全只在静态数据集 $\mathcal{D}$ 中事先采样的 $(y_w, y_l)$ 上求值。当策略 $\pi_\theta$ 更新后把概率质量漂移到 $\mathcal{D}$ 之外的全新区域 $y_{\text{new}} \sim \pi_\theta(\cdot \mid x)$ 时，即使 $y_{\text{new}}$ 出现重复废话或退化乱码，离线损失也<strong>完全不可见、零惩罚</strong>；而 On-policy PPO / GRPO 每轮直接从当前策略采样，任何劣质 OOD 区域立刻暴露并受罚。</li>
+<li><strong>似然置换现象（Likelihood Displacement）</strong>：DPO 只约束<strong>相对差值</strong> $\log \frac{\pi_\theta(y_w|x)}{\pi_{\text{ref}}(y_w|x)} - \log \frac{\pi_\theta(y_l|x)}{\pi_{\text{ref}}(y_l|x)}$ 增大。当 $y_w$ 与 $y_l$ 共享大量相似前缀或词法结构时，梯度下降可能<strong>同时压低 $y_w$ 和 $y_l$ 的绝对概率</strong>（只要 $y_l$ 降得更快，DPO 损失依然下降），把节省出的概率质量挤向未受约束的 OOD 区域（详见下方自测题 1 的严格梯度内积证明）。工程上常通过叠加少量正样本 NLL 损失（<code>DPO + α·NLL</code>，见于 Llama 3.1 / RPO）或多轮在线刷新采样遏制该现象。</li>
+</ol>
+<h3 id="62-代理奖励过度优化goodharts-law">6.2 代理奖励过度优化（Goodhart's Law）</h3>
+<p>真实人类偏好是未知的黄金奖励函数 $R_{\text{gold}}$，训练时我们只能优化由有限标注数据拟合的代理模型 $R_{\text{proxy}}$。<strong>Gao et al. (2023)</strong> 的经典缩放实验揭示了古德哈特定律在 RLHF 中的精确表现：</p>
+<ul>
+<li>令 $d = \sqrt{\mathbb{D}_{\text{KL}}(\pi_\theta \| \pi_{\text{ref}})}$ 表示策略偏离参考模型的 KL 距离平方根。经验上代理分数 $R_{\text{proxy}}$ 随 KL 单调攀升，但真实黄金奖励 $R_{\text{gold}}$ 遵循倒 U 型规律（对 Best-of-$N$ 近似满足 $d(\alpha_{\text{bon}} - \beta_{\text{bon}} d)$，对 RL/PPO 近似满足 $d(\alpha_{\text{RL}} - \beta_{\text{RL}}\log d)$）——在 $\mathbb{D}_{\text{KL}}$ 越过约 <code>20–40</code> 后达到峰值并<strong>急剧下跌</strong>。</li>
+<li><strong>代理 RM 规模越大，耐受度越高</strong>：代理 RM 从 <code>3M</code> 扩大至 <code>3B</code> 时，拐点显著右移、黄金奖励峰值更高且崩溃更缓。</li>
+<li><strong>跨优化器普遍性与根因反证（Slide 63）</strong>：对比 Expert Iteration、Best-of-$n$ 与 PPO 三种优化器发现，在 <strong>(a) 人类偏好</strong>（代理分 $> 1.2$ 后掉头）和 <strong>(b) 含噪声的 LM 偏好 AlpacaFarm</strong>（代理分 $> 0.25$ 后掉头）上全部发生过优化崩溃；但在 <strong>(c) 无噪声单提示词 GPT-4 偏好</strong>（训练代理与最终评测完全同源且无噪声）上，真实胜率随代理分一路单调攀升而不坍塌。这从反面铁证：<strong>过优化的唯一根源在于代理奖励与真实偏好之间的偏差与标注噪声</strong>。</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-62.jpg" alt="奖励过度优化曲线（Gao et al. 2023，3M→3B 代理 RM 缩放）与 MMLU 52B 校准失效及 T=2.5 温度恢复" loading="lazy" /><figcaption>奖励过度优化曲线（Gao et al. 2023，3M→3B 代理 RM 缩放）与 MMLU 52B 校准失效及 T=2.5 温度恢复</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-63.jpg" alt="跨优化器（Expert Iteration / Best-of-n / PPO）过优化对比：人类偏好与含噪 LM 偏好均现倒 U 型拐点，无噪单提示词 GPT-4 则单调上升" loading="lazy" /><figcaption>跨优化器（Expert Iteration / Best-of-n / PPO）过优化对比：人类偏好与含噪 LM 偏好均现倒 U 型拐点，无噪单提示词 GPT-4 则单调上升</figcaption></figure>
+<h3 id="63-模式坍塌mode-collapse与概率校准失真">6.3 模式坍塌（Mode Collapse）与概率校准失真</h3>
+<p>RLHF 将预训练得到的“良好校准的概率生成模型”重塑为“最大化标量奖励的尖峰策略”，带来两项严重副作用（Slide 62 &amp; Slide 64）：</p>
+<ol>
+<li><strong>期望校准误差（ECE）恶化超 10 倍</strong>：
+<ul>
+<li>在 MMLU（52B, 5-shot）校准曲线中，<code>RLHF @ T=1</code> 严重偏离对角线呈现极端过度自信（预测概率 <code>0.8</code> 时真实正确率仅约 <code>0.5</code>）；将推理采样温度提高至 <strong><code>T=2.5</code></strong> 后，校准曲线几乎贴回对角线。</li>
+<li>在另一组 <code>pre-train</code> vs <code>ppo</code> 对比中，预训练基座准确率 <code>0.82</code>、期望校准误差仅 <strong><code>ECE: 0.007</code></strong>；经 PPO 对齐后准确率略降至 <code>0.78</code>，但校准误差暴涨超过 10 倍至 <strong><code>ECE: 0.074</code></strong>。</li>
+</ul>
+</li>
+<li><strong>输出熵向零坍塌</strong>：在人类写手与多代模型的生成熵直方图中，经过 RLHF 训练的 <code>text-davinci-003</code> 在熵接近 <strong><code>0.0</code></strong> 的极窄区间出现高达 <code>0.07+</code> 的尖峰——模型把绝大部分概率质量坍缩到少数几种高回报标准回复模板上，输出多样性严重萎缩。因此若下游应用依赖置信度校准或多样化采样，必须配合温度缩放、PPO-ptx 或熵正则项进行补偿。</li>
+</ol>
+<figure class="book-figure"><img src="../../assets/slides/lec15/slide-64.jpg" alt="RLHF 校准失真（Pre-train ECE 0.007 → PPO ECE 0.074）与 text-davinci-003 输出熵在 0.0 处的模式坍塌尖峰" loading="lazy" /><figcaption>RLHF 校准失真（Pre-train ECE 0.007 → PPO ECE 0.074）与 text-davinci-003 输出熵在 0.0 处的模式坍塌尖峰</figcaption></figure>
+<div class="takeaway">
+<p><strong>Lecture 15 全讲核心工程总结（Slide 65）</strong>：</p>
+<ol>
+<li><strong>后训练数据工程充满隐性混杂因素</strong>：SFT 本质是提取已有能力而非注入未知事实；RLHF 偏好采集同时受困于 G-V 鸿沟、众包人口偏见、自信语气遮蔽错误（<code>-22.3%</code>）以及强长度/列表偏置。</li>
+<li><strong>算法复杂度与系统成本的权衡</strong>：Mid-training 退火解决 SFT 规模化遗忘；DPO 以闭式推导免去显式 RM 与在线 Rollout（预计算 Ref Logprobs 可降回单模型 $16\Psi$ 显存），但离线分布偏移往往需要多轮迭代采样或 On-policy PPO / GRPO 突破上限。</li>
+<li><strong>敬畏代理奖励过度优化的代价</strong>：一切针对代理奖励的优化都受 Goodhart's Law 支配，并伴随模式坍塌与校准失效；工业落地必须结合严格 KL 预算、更大更清洁的奖励/可验证信号，以及多维度真实评测闭环。</li>
 </ol>
 </div>
 <hr>
-<h2 id="offline-dpo-的分布偏移ood-shiftvs-on-policy-ppo-grpo">Offline DPO 的分布偏移（OOD Shift）vs On-Policy PPO / GRPO</h2>
-<p>尽管 DPO 在工程上优雅简洁，且在静态基准上极具竞争力，但纯离线 DPO（Offline DPO）在实践中经常遇到性能天花板，甚至不如精心调优的 On-policy PPO。核心根源在于<strong>分布偏移（Distribution Shift）与似然置换（Likelihood Displacement）</strong>：</p>
-<h3 id="1-为什么-offline-dpo-会遭遇-ood-分布偏移">1. 为什么 Offline DPO 会遭遇 OOD 分布偏移？</h3>
-<ul>
-<li><strong>静态支撑集盲区（Out-of-Distribution Blind Spot）</strong>：Offline DPO 的所有梯度更新完全发生在静态数据集 $\mathcal{D}$ 中事先采样的响应 $(y_w, y_l)$ 上。假设初始模型 $\pi_{\text{ref}}$ 分布为 $P_0$，经过几轮更新后策略演变为 $\pi_\theta$，其生成概率质量转移到了一个全新区域 $y_{\text{new}} \sim \pi_\theta(\cdot \mid x)$（这些样本从未出现在 $\mathcal{D}$ 中）。</li>
-<li><strong>无反馈惩罚</strong>：因为 $\mathcal{L}_{\text{DPO}}$ 从不在 $\pi_\theta$ 自己生成的 $y_{\text{new}}$ 上求值，即使 $\pi_\theta$ 开始高频生成胡言乱语、重复文本或另一种风格的低质回答，Offline DPO 也<strong>毫无察觉、无法给出任何负反馈惩罚</strong>！</li>
-<li><strong>似然置换现象（Likelihood Displacement）</strong>：更反直觉的是，DPO 的目标函数只要求<strong>相对差值</strong> $\log \frac{\pi_\theta(y_w|x)}{\pi_{\text{ref}}(y_w|x)} - \log \frac{\pi_\theta(y_l|x)}{\pi_{\text{ref}}(y_l|x)}$ 变大。研究发现，在梯度下降过程中，如果 $y_w$ 与 $y_l$ 存在较多相似前缀或表面风格，模型往往会<strong>同时降低 $\pi_\theta(y_w \mid x)$ 与 $\pi_\theta(y_l \mid x)$ 的绝对概率</strong>（只要 $y_l$ 降得比 $y_w$ 更快即可），将节省出来的概率质量挤向了未受约束的 OOD 区域！这也是为何训练纯 Offline DPO 时，有时会观察到 <code>chosen</code> 样本的 log-prob 也在下降，且生成质量突然崩坏。</li>
-</ul>
-<h3 id="2-on-policy-ppo-iterative-dpo-grpo-如何破局">2. On-Policy PPO / Iterative DPO / GRPO 如何破局？</h3>
-<ul>
-<li><strong>On-Policy 闭环自纠</strong>：PPO（以及后续的 GRPO）在每一步迭代中都直接从<strong>当前策略 $\pi_\theta$</strong> 进行真实采样 $y \sim \pi_\theta(\cdot \mid x)$。一旦 $\pi_\theta$ 试图将概率质量泄漏到任何低质量的 OOD 区域，该区域的样本立刻会被采样出来，并遭到奖励模型（或可验证规则奖励）的直接惩罚，从而把概率质量重新拉回高回报流形上。</li>
-<li><strong>工程折中方案——Iterative DPO / Expert Iteration（Llama 3 路线）</strong>：正因如此，如 Slide 59 所示，Llama 3 等领先模型在工程上绝不只跑一轮静态 DPO，而是采用 <strong>多轮迭代 DPO + 拒绝采样（Iterative DPO / Online DPO）</strong>：每训练完一轮 $\pi_{\theta}^{(k)}$，就用它重新生成一批 On-policy 候选样本，由 Reward Model 实时打分切分出新的 $(y_w, y_l)$ 对，再运行下一轮 DPO——用近似在线的数据刷新机制弥补了离线目标的 OOD 盲区。</li>
-</ul>
-<h3 id="3-警惕奖励过度优化goodharts-law与校准坍塌">3. 警惕奖励过度优化（Goodhart's Law）与校准坍塌</h3>
-<figure class="book-figure"><img src="../../assets/slides/lec15/slide-62.jpg" alt="奖励过度优化曲线与概率校准失效" loading="lazy" /><figcaption>奖励过度优化曲线与概率校准失效</figcaption></figure>
+<h2 id="7-深度推导与工程自测演练">7. 深度推导与工程自测演练</h2>
+<details class="problem-details"><summary>自测题 1：DPO 配分函数抵消边界与“似然置换”梯度内积证明</summary><div class="details-body"><p><strong>题目</strong>：</p>
 <ol>
-<li><strong>代理奖励过度优化（Gao et al. 2023）</strong>：真实人类偏好是未知的黄金函数 $R_{\text{gold}}$，我们只能通过有限数据训练代理模型 $R_{\text{proxy}}$。随着策略偏离参考模型的 KL 散度 $d = \mathbb{D}_{\text{KL}}(\pi_\theta \| \pi_{\text{ref}})$ 增大，经验上 $R_{\text{gold}}$ 往往遵循解析规律 $d(\alpha \sqrt{d} - \beta)$（先随 $\sqrt{\text{KL}}$ 上升，越过阈值后因利用代理模型漏洞如“疯狂堆砌长度、使用自信模板”而急剧下跌）。代理 RM 参数量越大，出现拐点所需的 KL 预算越高。</li>
-<li><strong>模式坍塌与校准失效</strong>：RLHF 倾向于将概率质量高度集中到高回报的少数几种“标准答案模板”上，导致输出熵急剧向零坍缩（Slide 64 中 <code>text-davinci-003</code> 的零熵尖峰），预期校准误差（ECE）从预训练的 <code>0.007</code> 恶化 10 倍至 <code>0.074</code>。若下游任务需要校准概率（如多选题置信度或不确定性估计），需通过温度缩放（如 $T = 2.5$）或保留 KL/预训练混合项（PPO-ptx）进行补偿。</li>
+<li>在 DPO 推导中，配分函数项 $\beta \log Z(x)$ 能够精确抵消的充要条件是什么？如果将 Bradley-Terry 损失改为单样本绝对分数均方回归 $\big(\hat{r}_\theta(x, y) - s(x, y)\big)^2$（其中 $s(x, y) \in [1, 5]$ 为人工打分），DPO 的重参数化是否仍成立？</li>
+<li>利用单步梯度更新 $\theta' = \theta - \eta \nabla_\theta \mathcal{L}_{\text{DPO}}$ 的一阶泰勒展开，从梯度内积视角严格证明：为何在 $\mathcal{L}_{\text{DPO}}$ 正常下降的同时，正样本绝对对数似然 $\log \pi_\theta(y_w \mid x)$ 仍可能同步下降（Likelihood Displacement）？</li>
 </ol>
-<div class="callout"><p><strong>核心工程洞察：DPO 与 PPO 并非“谁淘汰谁”，而是计算-偏差权衡</strong></p>
-<ul>
-<li>当拥有高质量静态偏好对、预算受限（无力维护 4 模型集群或高吞吐 Rollout 引擎）且任务为常规对话风格对齐时，<strong>预计算 Ref Logprobs 的 DPO（或 Iterative DPO）</strong> 是性价比最高的工程首选。</li>
-<li>当任务具有明确或复杂的奖励结构（如代码执行、数学验证、多步工具调用），且你能承担在线采样算力时，<strong>On-policy RL（PPO / GRPO）</strong> 凭借对自身分布的实时探索与纠偏能力，拥有显著更高的性能上限。</li>
-</ul>
-</div>
-<hr>
-<h2 id="深度推导与自测思考题worked-exercises">深度推导与自测思考题（Worked Exercises）</h2>
-<details class="problem-details"><summary>思考题 1：DPO 推导中的配分函数抵消条件与“似然置换”现象分析</summary><div class="details-body"><p><strong>问题</strong>：</p>
-<ol>
-<li>在 DPO 推导中，配分函数项 $\beta \log Z(x)$ 能够从 Bradley-Terry 损失中精确抵消的前提条件是什么？如果我们将 Bradley-Terry 替换为绝对打分回归损失（例如直接令隐式奖励拟合人工标注的 1–5 分标量分值 $s(x, y)$，即 $(r_\theta(x, y) - s(x, y))^2$），DPO 的推导还能成立吗？为什么？</li>
-<li>观察 DPO 梯度：
-\[\nabla_\theta \mathcal{L}_{\text{DPO}} = -\beta \, \mathbb{E}\!\left[\sigma(\hat{r}_\theta(x, y_l) - \hat{r}_\theta(x, y_w))\big(\nabla_\theta \log \pi_\theta(y_w \mid x) - \nabla_\theta \log \pi_\theta(y_l \mid x)\big)\right]\]
-为什么在实际训练中即使损失 $\mathcal{L}_{\text{DPO}}$ 持续下降，却仍可能出现 $\log \pi_\theta(y_w \mid x)$ 绝对值也跟着下降的“似然置换（Likelihood Displacement）”现象？从梯度内积视角给出数学解释。</li>
-</ol>
-<hr>
-<p><strong>完整解答</strong>：</p>
+<p><strong>解答</strong>：</p>
 <ol>
 <li>
-<p><strong>配分函数抵消的前提条件与回归失效原因</strong>：</p>
+<p><strong>配分函数抵消条件与回归失效原因</strong>：</p>
 <ul>
-<li><strong>前提条件</strong>：对比的两条响应 $y_w$ 和 $y_l$ 必须对应<strong>完全相同的提示词 $x$</strong>（即同一上下文条件下的成对比较），且偏好模型仅依赖两者奖励的<strong>差值</strong> $r(x, y_w) - r(x, y_l)$（即满足平移不变性）。因为 $Z(x) = \sum_y \pi_{\text{ref}}(y \mid x)\exp(\frac{1}{\beta}r(x, y))$ 是仅关于 $x$ 的函数，在同提示词作差时 $\beta \log Z(x) - \beta \log Z(x) \equiv 0$。</li>
-<li><strong>标量打分回归会失效</strong>：若强行用隐式奖励 $\beta \log \frac{\pi_\theta(y|x)}{\pi_{\text{ref}}(y|x)}$ 直接去拟合绝对标量得分 $s(x, y)$，由于 $\log Z(x)$ 项无法被消去，且对不同提示词 $x$ 其值各不相同，回归目标变成了 $\big(\beta \log \frac{\pi_\theta(y|x)}{\pi_{\text{ref}}(y|x)} + \beta \log Z(x) - s(x, y)\big)^2$。若忽略未知的 $\beta \log Z(x)$，模型将被迫扭曲概率分布去吸收本属于归一化常数的偏移量，导致最优解偏离 KL 约束 RLHF 问题（KTO 等单样本方法必须显式估计或逼近该参考基线）。</li>
+<li><strong>抵消条件</strong>：两条对比回复 $y_w$ 与 $y_l$ 必须共享<strong>同一提示词 $x$</strong>，且偏好模型仅依赖两者奖励之差 $r(x, y_w) - r(x, y_l)$（满足平移不变性）。因 $Z(x) = \sum_y \pi_{\text{ref}}(y \mid x)\exp(\frac{1}{\beta}r(x,y))$ 仅是 $x$ 的函数，作差时 $\beta \log Z(x) - \beta \log Z(x) \equiv 0$。</li>
+<li><strong>绝对打分回归失效</strong>：若用不含 $Z(x)$ 的隐式奖励 $\hat{r}_\theta(x, y) = \beta \log \frac{\pi_\theta(y \mid x)}{\pi_{\text{ref}}(y \mid x)}$ 直接拟合绝对标量分 $s(x, y)$，实际上丢弃了因题而异的未知项 $\beta \log Z(x)$。策略 $\pi_\theta$ 会被迫扭曲自身概率质量去强行吸收本属于配分常数的偏移，导致最优解偏离原 KL 约束 RLHF 目标（单样本对齐算法如 KTO 必须显式估计或近似该参考基线）。</li>
 </ul>
 </li>
 <li>
-<p><strong>似然置换（Likelihood Displacement）的梯度内积解释</strong>：
-考虑单步梯度更新 $\theta' = \theta - \eta \nabla_\theta \mathcal{L}_{\text{DPO}}$，忽略学习率二阶项，正样本对数似然的变化量为：
-\[\Delta \log \pi_\theta(y_w \mid x) \approx -\eta \langle \nabla_\theta \log \pi_\theta(y_w \mid x),\; \nabla_\theta \mathcal{L}_{\text{DPO}} \rangle\]
-代入 DPO 梯度表达式（记 $g_w = \nabla_\theta \log \pi_\theta(y_w \mid x)$，$g_l = \nabla_\theta \log \pi_\theta(y_l \mid x)$，权重 $c = \eta \beta w_\theta > 0$）：
-\[\Delta \log \pi_\theta(y_w \mid x) \approx c \left( \|g_w\|_2^2 - \langle g_w, g_l \rangle \right)\]
-同样地，负样本对数似然的变化量为：
-\[\Delta \log \pi_\theta(y_l \mid x) \approx c \left( \langle g_w, g_l \rangle - \|g_l\|_2^2 \right)\]
-当 $y_w$ 与 $y_l$ 语义或句法高度相似时，它们的特征梯度方向高度对齐（即内积 $\langle g_w, g_l \rangle > 0$ 很大）；若此时恰好出现 $\|g_l\|_2 > \|g_w\|_2$ 且 $\langle g_w, g_l \rangle > \|g_w\|_2^2$（例如 $y_l$ 含有某些特定坏词导致梯度模长很大，同时与 $y_w$ 共享大量前缀词元），则有：</p>
+<p><strong>似然置换的梯度内积证明</strong>：
+记 $g_w = \nabla_\theta \log \pi_\theta(y_w \mid x)$，$g_l = \nabla_\theta \log \pi_\theta(y_l \mid x)$，单样本误差权重 $w_\theta = \sigma(\hat{r}_\theta(x, y_l) - \hat{r}_\theta(x, y_w)) > 0$，令正常数 $c = \eta \beta w_\theta > 0$。单样本 DPO 梯度为 $\nabla_\theta \ell_{\text{DPO}} = -\beta w_\theta (g_w - g_l)$。
+对正负样本的对数似然变化量分别做一阶泰勒展开：
+\[\Delta \log \pi_\theta(y_w \mid x) \approx \langle g_w,\; -\eta \nabla_\theta \ell_{\text{DPO}} \rangle = c \Big(\|g_w\|_2^2 - \langle g_w, g_l \rangle\Big)\]
+\[\Delta \log \pi_\theta(y_l \mid x) \approx \langle g_l,\; -\eta \nabla_\theta \ell_{\text{DPO}} \rangle = c \Big(\langle g_w, g_l \rangle - \|g_l\|_2^2\Big)\]
+计算两者差值的变化量：
+\[\Delta \log \pi_\theta(y_w \mid x) - \Delta \log \pi_\theta(y_l \mid x) \approx c \Big(\|g_w\|_2^2 - 2\langle g_w, g_l \rangle + \|g_l\|_2^2\Big) = c \|g_w - g_l\|_2^2 \ge 0\]
+可见只要 $g_w \neq g_l$，相对间隔必然扩大、$\mathcal{L}_{\text{DPO}}$ 必然下降；但当 $y_w$ 与 $y_l$ 词法高度相似导致梯度强正相关（$\langle g_w, g_l \rangle > 0$）且满足 $\langle g_w, g_l \rangle > \|g_w\|_2^2$（例如 $\|g_l\|_2 > \|g_w\|_2$ 且夹角较小）时，立即出现：
+\[\Delta \log \pi_\theta(y_w \mid x) = c\big(\|g_w\|_2^2 - \langle g_w, g_l \rangle\big) < 0\]
+即正负样本的绝对概率<strong>同时下降</strong>，概率质量被挤压至数据支撑集外的 OOD 区域。</p>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 2：70B 大模型后训练全栈显存与 Rollout KV Cache 核算</summary><div class="details-body"><p><strong>题目</strong>：
+对一个 $\Psi = 70\text{B}$ 参数基座模型执行混合精度后训练（BF16 权重/梯度 + FP32 AdamW 状态，无 CPU offload，按十进制 $1\text{ GB} = 10^9\text{ Bytes}$ 估算），集群使用单卡 80GB H100（每节点 8 卡）。</p>
+<ol>
+<li>分别核算 <strong>SFT</strong>、<strong>标准 DPO</strong>、<strong>预计算 Ref Logprobs 的 DPO</strong>、<strong>标准 4 模型 PPO</strong> 与 <strong>无 Critic GRPO（带冻结 Ref）</strong> 的模型静态状态总显存（GB）及理论最低 GPU 数量。</li>
+<li>假设该 70B 模型采用 GQA（$n_{\text{layers}}=80$，$n_{\text{kv\_heads}}=8$，$d_{\text{head}}=128$，BF16 存储）。在 PPO / GRPO 的 Rollout 阶段，若并发批大小 $B = 64$、总序列长度 $L = 4096$，Rollout KV Cache 占用多少显存？若退化为 64 头标准 MHA 又占多少？</li>
+</ol>
+<p><strong>解答</strong>：</p>
+<ol>
+<li>
+<p><strong>各范式静态模型状态显存核算</strong>：</p>
 <ul>
-<li>$\Delta \log \pi_\theta(y_w \mid x) < 0$（正样本绝对概率<strong>下降</strong>！）</li>
-<li>同时 $\Delta \log \pi_\theta(y_w \mid x) - \Delta \log \pi_\theta(y_l \mid x) = c \|g_w - g_l\|_2^2 \ge 0$（两者概率差值<strong>依然在增大</strong>，损失函数 $\mathcal{L}_{\text{DPO}}$ 正常下降！）。
-这完美解释了为何 DPO 往往需要配合少量正样本 SFT 正则项（如 <code>DPO + NLL loss</code> 混合，常见于 Llama 3.1 / RPO），或通过控制 $\beta$ 与多轮在线采样来遏制概率质量向 OOD 区域流失。</li>
+<li>单个可训练模型：$16\Psi = 16 \times 70 = \mathbf{1{,}120\text{ GB}}$；</li>
+<li>单个冻结推理模型：$2\Psi = 2 \times 70 = \mathbf{140\text{ GB}}$。
+各方案汇总：</li>
+<li><strong>SFT</strong>（1 可训练）：<code>1,120 GB</code> → 理论最低 $\lceil 1120/80 \rceil = \mathbf{14\text{ 卡}}$（工程按 2 的幂次需 2 节点 16 卡 ZeRO-3）；</li>
+<li><strong>预计算 Ref 的 DPO</strong>（1 可训练）：<code>1,120 GB</code> → 理论最低 <strong>14 卡</strong>（与 SFT 完全持平）；</li>
+<li><strong>标准 DPO</strong>（1 可训练 + 1 冻结 Ref）：<code>1,260 GB</code> → 理论最低 $\lceil 1260/80 \rceil = \mathbf{16\text{ 卡}}$（塞满 2 节点，几乎不留激活余量）；</li>
+<li><strong>无 Critic GRPO（带 Ref）</strong>（1 可训练 + 1 冻结 Ref）：<code>1,260 GB</code> → 理论最低 <strong>16 卡</strong>（比 PPO 直接省去 <code>1,260 GB</code>）；</li>
+<li><strong>标准 PPO</strong>（Actor + Critic + Ref + RM）：$1120 + 1120 + 140 + 140 = \mathbf{2{,}520\text{ GB}}$ → 仅静态状态就需 $\lceil 2520/80 \rceil = \mathbf{32\text{ 卡}}$（4 节点满载，计入激活与 Rollout KV Cache 实际通常需 8 节点 64 卡）。</li>
+</ul>
+</li>
+<li>
+<p><strong>Rollout KV Cache 显存计算</strong>：</p>
+<ul>
+<li><strong>GQA（8 KV Heads）</strong>：单层单 Token 存 K 和 V 两个 BF16 张量：
+\[2 \times 8 \times 128 \times 2\text{ Bytes} = 4{,}096\text{ Bytes/token/layer}\]
+跨 80 层，单 Token 占 $80 \times 4{,}096 = 327{,}680\text{ Bytes}$；总 KV Cache：
+\[64 \times 4{,}096 \times 327{,}680 \approx 85.90 \times 10^9\text{ Bytes} = \mathbf{85.9\text{ GB}}\]</li>
+<li><strong>标准 MHA（64 KV Heads）</strong>：KV Head 翻 8 倍，显存暴涨至 <strong>$687.2\text{ GB}$</strong>——相当于凭空多出近 9 张 80GB H100 的纯缓存开销。这解释了为何大规模 RL 后训练高度依赖 GQA / MLA 与 PagedAttention。</li>
 </ul>
 </li>
 </ol>
 </div></details>
-<details class="problem-details"><summary>思考题 2：70B 大模型后训练系统显存账本核算（SFT vs DPO vs PPO）</summary><div class="details-body"><p><strong>问题</strong>：
-假设我们要对一个 $\Psi = 70\text{B}$（$70 \times 10^9$ 参数）的开源基座模型进行后训练。训练采用标准的混合精度配置：<strong>BF16 权重与梯度 + FP32 AdamW 优化器状态</strong>（无参数卸载 CPU Offload，且暂不计激活值、KV Cache 与框架开销）。假设单张 NVIDIA H100 GPU 显存为 $80\text{ GB}$（按十进制 $1\text{ GB} = 10^9\text{ Bytes}$ 近似估算即可，或严格按 $1024^3$ 换算亦可，请统一标准）。</p>
-<ol>
-<li>分别计算 <strong>SFT</strong>、<strong>标准 DPO（未预计算 Ref）</strong>、<strong>离线预计算 Ref 的 DPO</strong>、以及 <strong>标准 4 模型 PPO</strong> 所需的<strong>模型静态状态总显存（GB）</strong>，以及理论上至少需要多少张 80GB H100（即几台 8 卡 H100 节点）才能完全驻留？</li>
-<li>若在 PPO 阶段，某台节点上不仅要存模型状态，还需要为 Batch Size $= 64$、总序列长度 $L = 4096$ 的 Rollout 阶段存储 KV Cache（假设该 70B 模型采用 GQA：80 层，8 个 KV Head，Head Dim $= 128$，BF16 存储），这部分 Rollout KV Cache 至少需要占用多少显存？</li>
-</ol>
-<hr>
-<p><strong>完整解答</strong>：</p>
-<ol>
-<li>
-<p><strong>各范式静态模型状态显存核算</strong>（采用 $1\text{ GB} = 10^9\text{ Bytes}$ 工程估算，若按 $\text{GiB} = 1024^3$ 乘以 $0.931$ 换算结论相近）：</p>
+<details class="problem-details"><summary>自测题 3：PPO-Clip 裁剪区间的分段梯度行为与超参敏感性</summary><div class="details-body"><p><strong>题目</strong>：
+写出单步 PPO-Clip 代理目标 $L^{\text{CLIP}}_t(\theta) = \min\big(\rho_t(\theta)\hat{A}_t,\; \text{clip}(\rho_t(\theta), 1-\epsilon, 1+\epsilon)\hat{A}_t\big)$ 在 $\hat{A}_t > 0$ 与 $\hat{A}_t < 0$ 两种符号下的精确分段表达式与梯度 $\nabla_\theta L^{\text{CLIP}}_t(\theta)$，并解释：为什么当 $\hat{A}_t > 0$ 且 $\rho_t(\theta) < 1 - \epsilon$ 时，梯度<strong>并没有</strong>被截断？</p>
+<p><strong>解答</strong>：</p>
 <ul>
-<li>单个 <strong>可训练模型（Trainable）</strong> 占用：$2\Psi\text{ (BF16 weight)} + 2\Psi\text{ (BF16 grad)} + 4\Psi\text{ (FP32 master)} + 8\Psi\text{ (AdamW } m,v\text{)} = 16\Psi$。
-对于 $\Psi = 70 \times 10^9$：$16 \times 70 = \mathbf{1{,}120\text{ GB}}$。</li>
-<li>单个 <strong>冻结推理模型（Frozen）</strong> 占用：$2\Psi\text{ (BF16 weight)} = 2 \times 70 = \mathbf{140\text{ GB}}$。</li>
+<li><strong>情形 1：$\hat{A}_t > 0$（正优势动作，希望提升其概率）</strong>
+\[L^{\text{CLIP}}_t(\theta) = \begin{cases} \rho_t(\theta)\hat{A}_t, & \rho_t(\theta) \le 1 + \epsilon \\ (1 + \epsilon)\hat{A}_t, & \rho_t(\theta) > 1 + \epsilon \end{cases} \implies \nabla_\theta L^{\text{CLIP}}_t(\theta) = \begin{cases} \hat{A}_t \nabla_\theta \rho_t(\theta), & \rho_t(\theta) \le 1 + \epsilon \\ \mathbf{0}, & \rho_t(\theta) > 1 + \epsilon \end{cases}\]</li>
+<li><strong>情形 2：$\hat{A}_t < 0$（负优势动作，希望降低其概率）</strong>
+\[L^{\text{CLIP}}_t(\theta) = \begin{cases} (1 - \epsilon)\hat{A}_t, & \rho_t(\theta) < 1 - \epsilon \\ \rho_t(\theta)\hat{A}_t, & \rho_t(\theta) \ge 1 - \epsilon \end{cases} \implies \nabla_\theta L^{\text{CLIP}}_t(\theta) = \begin{cases} \mathbf{0}, & \rho_t(\theta) < 1 - \epsilon \\ \hat{A}_t \nabla_\theta \rho_t(\theta), & \rho_t(\theta) \ge 1 - \epsilon \end{cases}\]</li>
 </ul>
-<p>各方案汇总：</p>
-<ul>
-<li><strong>SFT（1 个可训练模型）</strong>：$1{,}120\text{ GB}$。至少需要 $\lceil 1120 / 80 \rceil = \mathbf{14\text{ 张 H100}}$（实际按 2 的幂次拓扑至少需 <strong>2 台 8 卡机 = 16 卡</strong>，以 ZeRO-3 / FSDP 切分）。</li>
-<li><strong>标准 DPO（1 可训练 + 1 冻结 Ref）</strong>：$1{,}120 + 140 = \mathbf{1{,}260\text{ GB}}$。至少需要 $\lceil 1260 / 80 \rceil = \mathbf{16\text{ 张 H100}}$（恰好塞满 <strong>2 台 8 卡机</strong>，不留太多激活余量；实际工程上常需 4 台或启用激活重计算/CPU offload）。</li>
-<li><strong>离线预计算 Ref Logprobs 的 DPO（1 可训练）</strong>：退化为 <strong>$1{,}120\text{ GB}$</strong>，与 SFT 显存需求完全一致！</li>
-<li><strong>标准 PPO（Actor 可训练 + Critic 可训练 + Ref 冻结 + RM 冻结）</strong>：
-\[1{,}120 + 1{,}120 + 140 + 140 = \mathbf{2{,}520\text{ GB}}\]
-仅静态模型状态就至少需要 $\lceil 2520 / 80 \rceil = \mathbf{32\text{ 张 H100}}$（至少 <strong>4 台 8 卡机</strong>，加上激活值与 Rollout 缓冲往往需要 8 台 8 卡机即 64 卡）。这直观解释了为何早期 70B 级别 PPO 门槛极高，以及为何 DPO 与无 Critic 的 GRPO（省去 Critic 的 $1{,}120\text{ GB}$）会迅速普及。</li>
-</ul>
-</li>
-<li>
-<p><strong>PPO Rollout KV Cache 显存计算</strong>：
-每个 Token 在单层 KV Cache 中包含 K 和 V 两个张量，占用字节数为：
-\[2\text{ (K\&V)} \times n_{\text{kv\_heads}} \times d_{\text{head}} \times 2\text{ (BF16 bytes)} = 2 \times 8 \times 128 \times 2 = 4{,}096\text{ Bytes/token/layer}\]
-跨 $n_{\text{layers}} = 80$ 层，单 Token 占用：
-\[80 \times 4{,}096 = 327{,}680\text{ Bytes/token} \approx 327.68\text{ KB/token}\]
-对于 Batch Size $B = 64$、序列总长 $L = 4096$：
-\[\text{Total KV Cache} = 64 \times 4{,}096 \times 327{,}680\text{ Bytes} \approx 85.90 \times 10^9\text{ Bytes} \approx \mathbf{85.9\text{ GB}}\]
-（若未采用 GQA 而采用 64 头 MHA，这一项将暴增 8 倍至 <strong>687.2 GB</strong>！因此现代 RL 后训练集群极度依赖 GQA/MLA 压缩 KV Cache 并借助 vLLM PagedAttention 提升 Rollout 并发批大小）。</p>
-</li>
-</ol>
+<p><strong>物理与优化直觉</strong>：$\min(\cdot, \cdot)$ 构造的是未裁剪目标的<strong>悲观下界（Pessimistic Lower Bound）</strong>。当 $\hat{A}_t > 0$ 且 $\rho_t(\theta) < 1 - \epsilon$ 时，说明由于前几个 mini-batch 的耦合更新，当前策略把一个<strong>好动作</strong>的概率意外压低到了旧策略的 $1-\epsilon$ 以下。此时 $\rho_t(\theta)\hat{A}_t < (1-\epsilon)\hat{A}_t$，$\min$ 选中未裁剪项，<strong>保留完整正梯度</strong>将其拉回正常概率区间；只有当新策略沿有利方向走得太远（$\rho_t > 1+\epsilon$）时才触发截断。反之亦然。</p>
 </div></details>
-<details class="problem-details"><summary>思考题 3：实战故障排查——从长度作弊、奖励过拟合到校准崩溃的根因定位</summary><div class="details-body"><p><strong>问题</strong>：
-某工程团队基于 8B 基座模型完成了常规 SFT，随后使用人类偏好数据集训练了一个 3B 的代理奖励模型（Proxy RM），并运行标准 PPO 对齐。上线前评测发现以下三个异常现象：</p>
+<details class="problem-details"><summary>自测题 4：线上对齐系统综合故障排查（长度作弊 + 幻觉编造 + 校准崩塌）</summary><div class="details-body"><p><strong>题目</strong>：
+某团队基于 8B 基座完成常规 SFT 后，用众包偏好数据训练了一个 3B 代理奖励模型（Proxy RM）并跑标准 PPO 对齐。上线前发现三项异常：</p>
 <ul>
-<li><strong>现象 A</strong>：训练日志显示 Proxy RM 分数一路单调攀升且毫无收敛减速迹象，但人工盲测胜率在训练到第 1,500 步后开始明显下降；同时检查模型输出，发现平均回答长度从 SFT 时的 85 tokens 暴涨至 320 tokens，末尾充斥大量重复总结与免责声明。</li>
-<li><strong>现象 B</strong>：在闭卷事实问答上，模型用极其笃定自信的口吻编造不存在的引用文献。</li>
-<li><strong>现象 C</strong>：在 MMLU 多选题 5-shot 评测中，当模型对选项 A 给出 $P(A) = 0.90$ 的预测概率时，实际正确率只有 $55\%$，期望校准误差（ECE）恶化了近 10 倍。</li>
+<li><strong>异常 A</strong>：Proxy RM 得分持续单调暴涨，但人工盲测胜率在 1,500 步后显著下滑；回复均长从 SFT 的 85 tokens 飙升至 320 tokens，末尾堆满重复总结与免责废话。</li>
+<li><strong>异常 B</strong>：闭卷事实问答中，模型用极度自信的学术口吻编造不存在的参考文献。</li>
+<li><strong>异常 C</strong>：MMLU 5-shot 评测中，模型预测 $P(A) = 0.90$ 的题目实际正确率仅 $55\%$，ECE 恶化近 10 倍。</li>
 </ul>
-<p>请结合 Lecture 15 的理论与实证结论，逐一诊断三个现象的工程根因，并给出可落地的算法/数据修复方案。</p>
-<hr>
-<p><strong>完整解答</strong>：</p>
+<p>请逐一给出理论根因定位与可落地修复方案。</p>
+<p><strong>解答</strong>：</p>
 <ol>
 <li>
-<p><strong>现象 A 诊断：代理奖励过度优化（Goodhart's Law）+ 长度偏置（Length Hacking）</strong></p>
+<p><strong>异常 A：代理奖励过度优化（Goodhart's Law）+ 长度作弊（Length Hacking）</strong></p>
 <ul>
-<li><strong>根因</strong>：(1) 根据 Gao et al. (2023) 的缩放律，3B 的代理奖励模型相对于 8B 策略模型容量偏小且存在标注噪声，PPO 在无足够 KL 约束的情况下进入了 KL $> 20\text{--}40$ 的过拟合区间，开始利用 RM 的盲区刷分；(2) 人类偏好数据本身存在强烈的“更长即更好”偏差（Dubois+ 2023 / Singhal+ 2024），RM 学到了将长度当作优质代理特征，诱导策略注水凑字数。</li>
-<li><strong>修复方案</strong>：
-<ol>
-<li>增大 KL 惩罚系数 $\beta$ 或设置 KL 散度早停阈值（如监控 $\mathbb{D}_{\text{KL}}(\pi_\theta \| \pi_{\text{ref}}) \le 15$）；</li>
-<li>扩大代理 RM 规模（至少与策略同尺寸即 8B，甚至更大）或采用集成 RM；</li>
-<li>若改用 DPO 路线，采用 <strong>Length-normalized DPO</strong> 或 <strong>SimPO</strong>，或在奖励模型训练阶段采用类似 <strong>Odin</strong> 的长度解耦头（将奖励分解为质量分量与长度分量，训练 PPO 时仅优化质量分量）。</li>
-</ol>
-</li>
+<li><strong>根因</strong>：3B 代理 RM 容量小于 8B 策略模型（Gao et al. 2023 显示小 RM 过拟合拐点极早），PPO 突破安全 KL 预算后开始钻 RM 漏洞；同时人类/AI 偏好数据普遍自带“长回复高分”偏差（Dubois+ 2023 / Singhal+ 2024），诱导策略注水刷分。</li>
+<li><strong>修复</strong>：(a) 增大 KL 惩罚系数 $\beta$ 并按 $\mathbb{D}_{\text{KL}} \le 15$ 设早停；(b) 将代理 RM 扩容至 $\ge 8\text{B}$ 或使用集成 RM；(c) 采用长度解耦奖励头（如 Odin）或在 DPO 路线改用 <strong>DPO-norm</strong> / <strong>SimPO</strong>。</li>
 </ul>
 </li>
 <li>
-<p><strong>现象 B 诊断：SFT 未知事实的行为克隆 + 众包标注员对“自信语气”的误判</strong></p>
+<p><strong>异常 B：未知事实 SFT 行为克隆 + 众包对自信语气的盲区</strong></p>
 <ul>
-<li><strong>根因</strong>：(1) SFT 阶段可能混入了包含参考文献格式但模型预训练并不知晓的长尾知识样本（Schulman 2023 / Gekhman 2023），教会了模型在不确定时强行编造文献；(2) 根据 Hosking et al. (2024)，众包标注员对语气高度自信（Assertiveness++）的回复会额外漏检高达 $22.3\%$ 的事实错误，导致 RM 和策略系统性地奖励“一本正经胡说八道”。</li>
-<li><strong>修复方案</strong>：
-<ol>
-<li>清洗 SFT 数据，剔除模型预训练知识范围之外的强行引用/长尾事实样本，或引入基于模型自身知识边界的拒答/不确定性微调（如 Tülu 3 CoCoNot）；</li>
-<li>在偏好标注阶段引入事实核查辅助或专家标注（避免纯靠外包人员凭语气打分），并在 PPO 中加入可验证的真实性惩罚/检索校验。</li>
-</ol>
-</li>
+<li><strong>根因</strong>：SFT 阶段混入了超出 8B 基座知识图谱的带引用长尾样本（Schulman 2023 / Gekhman 2023），教会模型盲目模仿引用格式；且众包在 <code>Assertiveness++</code> 语气下会额外漏检 <strong><code>-22.3%</code></strong> 事实错误（Hosking et al. 2024），导致 RM 系统性奖赏“笃定胡说”。</li>
+<li><strong>修复</strong>：(a) 过滤超出基座知识边界的 SFT 强引用样本，混入类似 Tülu 3 <code>CoCoNot</code> 的不确定性拒答数据；(b) 偏好标注引入检索核查辅助或专家标注，或接入可验证真实性惩罚。</li>
 </ul>
 </li>
 <li>
-<p><strong>现象 C 诊断：RLHF 引起的模式坍塌（Mode Collapse）与概率校准失真</strong></p>
+<p><strong>异常 C：RLHF 模式坍塌与概率校准失真</strong></p>
 <ul>
-<li><strong>根因</strong>：标准 KL 约束 RLHF 将生成式概率模型转化为了最大化标量奖励的尖峰策略，概率质量高度集中到少数高分模式上（输出熵大幅萎缩），导致模型丧失了原始的分布校准性质（ECE 飙升）。</li>
-<li><strong>修复方案</strong>：
-<ol>
-<li>若下游业务依赖概率输出或置信度打分，推理期可直接对 Logits 应用<strong>温度缩放（Temperature Scaling）</strong>（如 Slide 62 中将 $T$ 从 $1.0$ 调至 $2.5$ 可显著拉回对角校准曲线）；</li>
-<li>训练期在 PPO 目标中混入预训练负对数似然梯度（即 InstructGPT 的 <strong>PPO-ptx</strong>，设 $\gamma > 0$）或适当增大熵奖励系数，缓解概率分布过度坍塌。</li>
-</ol>
-</li>
+<li><strong>根因</strong>：KL 约束标量奖励最大化把概率质量压缩到极窄高分模式（熵向零坍缩），使模型丧失预训练期的自然概率校准（ECE 从 <code>0.007</code> 级恶化至 <code>0.074</code> 级）。</li>
+<li><strong>修复</strong>：(a) 推理期对 Logits 做<strong>温度缩放</strong>（如 $T \approx 2.0\text{–}2.5$）拉回对角校准曲线；(b) 训练期在 PPO 目标中启用预训练梯度混合（<strong>PPO-ptx</strong>, $\gamma > 0$）或增大熵奖励系数。</li>
 </ul>
 </li>
 </ol>
 </div></details>
-<p>{% enddetails %}</p>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -571,7 +942,7 @@ loss = F.cross_entropy(
         <a class="pager-card next" href="../lec16-rlvr-grpo/"><span class="pager-dir">下一章 (L16) →</span><span class="pager-title">L16 RLVR 推理强化学习 (GRPO)</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#全栈视角与核心工程瓶颈context-amp-learning-map">全栈视角与核心工程瓶颈（Context &amp;amp; Learning Map）</a></li><li class="toc-h2"><a href="#mid-training-与-sft-工程细节退火配方chat-template-与-loss-masking">Mid-Training 与 SFT 工程细节：退火配方、Chat Template 与 Loss Masking</a></li><li class="toc-h3"><a href="#1-mid-training-与长上下文退火dolmino-llama-3-qwen-minicpm">1. Mid-training 与长上下文退火（Dolmino / Llama-3 / Qwen / MiniCPM）</a></li><li class="toc-h3"><a href="#2-sft-对话模板chat-template与-prompt-loss-masking">2. SFT 对话模板（Chat Template）与 Prompt Loss Masking</a></li><li class="toc-h3"><a href="#3-sft-数据的两大陷阱尾部知识幻觉与安全误拒权衡">3. SFT 数据的两大陷阱：尾部知识幻觉与安全误拒权衡</a></li><li class="toc-h2"><a href="#奖励建模与-kl-约束-rlhf-目标的完整数学推导">奖励建模与 KL 约束 RLHF 目标的完整数学推导</a></li><li class="toc-h3"><a href="#第一步bradley-terry-成对偏好模型与奖励模型训练">第一步：Bradley-Terry 成对偏好模型与奖励模型训练</a></li><li class="toc-h3"><a href="#第二步kl-约束-rlhf-目标与闭式最优策略推导">第二步：KL 约束 RLHF 目标与闭式最优策略推导</a></li><li class="toc-h3"><a href="#第三步反解隐式奖励并代入-bradley-terry-导出-dpo-损失">第三步：反解隐式奖励并代入 Bradley-Terry 导出 DPO 损失</a></li><li class="toc-h3"><a href="#第四步dpo-梯度推导与隐式预测误差权重分析">第四步：DPO 梯度推导与隐式预测误差权重分析</a></li><li class="toc-h3"><a href="#第五步无参考模型与长度归一化变体simpo-amp-orpo">第五步：无参考模型与长度归一化变体（SimPO &amp;amp; ORPO）</a></li><li class="toc-h2"><a href="#ppo-策略优化机制token-级-mdpgae-与-clipping">PPO 策略优化机制：Token 级 MDP、GAE 与 Clipping</a></li><li class="toc-h2"><a href="#系统显存通信与训练管线深度对比sft-vs-dpo-vs-ppo">系统显存、通信与训练管线深度对比：SFT vs DPO vs PPO</a></li><li class="toc-h3"><a href="#1-ascii-系统架构图4-模型-ppo-vs-2-模型-dpo-流水线">1. ASCII 系统架构图：4 模型 PPO vs 2 模型 DPO 流水线</a></li><li class="toc-h3"><a href="#2-模型参数显存账本与系统特性全表以混合精度-bf16-fp32-adamw-计">2. 模型参数显存账本与系统特性全表（以混合精度 BF16 + FP32 AdamW 计）</a></li><li class="toc-h2"><a href="#offline-dpo-的分布偏移ood-shiftvs-on-policy-ppo-grpo">Offline DPO 的分布偏移（OOD Shift）vs On-Policy PPO / GRPO</a></li><li class="toc-h3"><a href="#1-为什么-offline-dpo-会遭遇-ood-分布偏移">1. 为什么 Offline DPO 会遭遇 OOD 分布偏移？</a></li><li class="toc-h3"><a href="#2-on-policy-ppo-iterative-dpo-grpo-如何破局">2. On-Policy PPO / Iterative DPO / GRPO 如何破局？</a></li><li class="toc-h3"><a href="#3-警惕奖励过度优化goodharts-law与校准坍塌">3. 警惕奖励过度优化（Goodhart's Law）与校准坍塌</a></li><li class="toc-h2"><a href="#深度推导与自测思考题worked-exercises">深度推导与自测思考题（Worked Exercises）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h3"><a href="#全栈训练阶段对比与核心系统瓶颈">全栈训练阶段对比与核心系统瓶颈</a></li><li class="toc-h2"><a href="#1-监督微调sft的数据演进与底层机理">1. 监督微调（SFT）的数据演进与底层机理</a></li><li class="toc-h3"><a href="#11-开源-sft-数据的八代演进与样本解剖">1.1 开源 SFT 数据的八代演进与样本解剖</a></li><li class="toc-h3"><a href="#12-风格偏置长度效应与跨数据集负迁移">1.2 风格偏置、长度效应与跨数据集负迁移</a></li><li class="toc-h3"><a href="#13-知识提取行为克隆与微调幻觉边界">1.3 知识提取、行为克隆与微调幻觉边界</a></li><li class="toc-h3"><a href="#14-安全微调safety-sft对抗样本边界误拒与低样本激活">1.4 安全微调（Safety SFT）：对抗样本、边界误拒与低样本激活</a></li><li class="toc-h2"><a href="#2-sft-训练实现与两阶段中训练mid-training">2. SFT 训练实现与两阶段中训练（Mid-training）</a></li><li class="toc-h3"><a href="#21-标准训练循环chat-template-与-prompt-loss-masking">2.1 标准训练循环、Chat Template 与 Prompt Loss Masking</a></li><li class="toc-h3"><a href="#22-规模化指令微调的破局mid-training-两阶段退火配方">2.2 规模化指令微调的破局：Mid-training / 两阶段退火配方</a></li><li class="toc-h2"><a href="#3-从模仿到优化rlhf-动机偏好采集与评估偏见">3. 从模仿到优化：RLHF 动机、偏好采集与评估偏见</a></li><li class="toc-h3"><a href="#31-数学视角跃迁与生成-验证鸿沟g-v-gap">3.1 数学视角跃迁与生成-验证鸿沟（G-V Gap）</a></li><li class="toc-h3"><a href="#32-成对偏好采集标注规范人力结构与众包困境">3.2 成对偏好采集：标注规范、人力结构与众包困境</a></li><li class="toc-h3"><a href="#33-偏好数据中的三大系统性混杂偏置">3.3 偏好数据中的三大系统性混杂偏置</a></li><li class="toc-h3"><a href="#34-ai-反馈rlaif-lm-as-a-judge与宪法-aicai">3.4 AI 反馈（RLAIF / LM-as-a-Judge）与宪法 AI（CAI）</a></li><li class="toc-h2"><a href="#4-rlhf-核心算法完整数学推导从-bradley-terryppo-到-dpo">4. RLHF 核心算法完整数学推导：从 Bradley-Terry、PPO 到 DPO</a></li><li class="toc-h3"><a href="#41-第一步bradley-terry-偏好模型与奖励模型训练stiennon-et-al-2020">4.1 第一步：Bradley-Terry 偏好模型与奖励模型训练（Stiennon et al. 2020）</a></li><li class="toc-h3"><a href="#42-第二步从-reinforce-到-trpo-再到-ppo-的概念与推导演进">4.2 第二步：从 REINFORCE 到 TRPO 再到 PPO 的概念与推导演进</a></li><li class="toc-h3"><a href="#43-第三步能否摆脱-ppo朴素离线替代方案与-dpo-完整推导">4.3 第三步：能否摆脱 PPO？朴素离线替代方案与 DPO 完整推导</a></li><li class="toc-h3"><a href="#44-工业级迭代-dpollama-3变体家族与-ppo-vs-dpo-实证对比">4.4 工业级迭代 DPO（Llama 3）、变体家族与 PPO vs DPO 实证对比</a></li><li class="toc-h2"><a href="#5-系统显存账本管线拓扑与向无-critic-grpo-的演进">5. 系统显存账本、管线拓扑与向无 Critic GRPO 的演进</a></li><li class="toc-h3"><a href="#51-4-模型-ppo-vs-2-模型-dpo-流水线对比">5.1 4 模型 PPO vs 2 模型 DPO 流水线对比</a></li><li class="toc-h3"><a href="#52-混合精度模型静态显存账本bf16-fp32-adamw">5.2 混合精度模型静态显存账本（BF16 + FP32 AdamW）</a></li><li class="toc-h2"><a href="#6-rlhf-的三大系统陷阱分布偏移过度优化与模式坍塌">6. RLHF 的三大系统陷阱：分布偏移、过度优化与模式坍塌</a></li><li class="toc-h3"><a href="#61-offline-dpo-的-ood-分布偏移与似然置换">6.1 Offline DPO 的 OOD 分布偏移与“似然置换”</a></li><li class="toc-h3"><a href="#62-代理奖励过度优化goodharts-law">6.2 代理奖励过度优化（Goodhart's Law）</a></li><li class="toc-h3"><a href="#63-模式坍塌mode-collapse与概率校准失真">6.3 模式坍塌（Mode Collapse）与概率校准失真</a></li><li class="toc-h2"><a href="#7-深度推导与工程自测演练">7. 深度推导与工程自测演练</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

@@ -1,156 +1,177 @@
-本讲由 Percy Liang 主讲，对应官方代码讲义 [`lecture_01.py`](https://github.com/stanford-cs336/lectures/blob/main/lecture_01.py)，内容涵盖 **Stanford CS336 (Spring 2026) 课程动机与大语言模型全景图**、**五大核心模块与课程大纲**，以及第一单元的首个技术主题——**文本分词（Tokenization）与字节级 BPE（Byte-level BPE）的从零实现**。
+本讲对应官方可执行代码讲义 [`lecture_01.py`](https://github.com/stanford-cs336/lectures/blob/main/lecture_01.py)，涵盖课程动机与设计哲学、大语言模型（LLM）发展全景、课程管理与五大核心模块大纲，以及第一单元首个技术主题——文本分词（Tokenization）与字节对编码（Byte-Pair Encoding, BPE）的从零实现。
 
 ---
 
-## 课程介绍与设计哲学（Welcome）
+## 课程导言：CS336 Spring 2026
 
 ![CS336 Spring 2026 教学团队合影](/assets/images/course-staff.png)
 
-欢迎来到 **CS336: Language Models From Scratch（从零构建大语言模型，Spring 2026）**——这是本课程的第 3 届开设。第 2 届（Spring 2025）的课程录像已在 [YouTube 播放列表](https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_) 公开。
+欢迎来到 **CS336: Language Models From Scratch**（从零构建大语言模型，Spring 2026）——这是本课程的第 3 次开课。第 2 届（Spring 2025）的完整课程录像已发布在 [YouTube 播放列表](https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_)。
 
-2026 春季学期的核心更新包括：
-- **延续“从零实现（from scratch）”哲学**：不依赖高层黑盒封装，从底层组件亲手构建并训练语言模型。
-- **聚焦单位时间价值最高的概念**：抓住主干脉络，避免陷入细枝末节而“只见树木不见森林（don't lose the forest for the trees）”。
-- **增加现代语言模型核心组件覆盖**：进一步强化对混合专家模型（Mixture of Experts, MoE）、长上下文（long-context）以及智能体（agents）等前沿要素的讲解。
+2026 春季学期的新变化如下：
+
+- **延续“从零实现”哲学**：不依赖高层封装，从底层组件亲手实现并训练语言模型。
+- **聚焦单位时间价值最高的概念**：优先讲授回报率最高的核心原理，避免陷入细枝末节而“只见树木不见森林”（don't lose the forest for the trees）。
+- **扩展现代语言模型核心组件覆盖**：进一步增加混合专家模型（Mixture of Experts, MoE）、长上下文（long-context）与智能体（agents）等现代前沿要素。
 
 ---
 
-## 为什么开设这门课（Why This Course Exists）
+## 为什么开设这门课
 
-### 抽象层上移与“渗漏抽象”危机
+### 研究者与底层技术的脱节
 
-过去十年间，研究者的日常工作方式发生了剧变，逐渐与底层技术脱节（disconnected）：
-- **2016 年**：研究者从零编写并训练自己的模型。
-- **2018 年**：研究者下载预训练模型（如 BERT）并进行微调（fine-tuning）。
-- **今天**：研究者往往直接调用闭源 API（如 GPT、Claude、Gemini）进行提示词工程（prompting）。
+当前领域面临一个严峻问题：研究者正逐渐与底层技术**脱节**（disconnected）。
 
-抽象层级的提升虽然显著提高了开发效率，但在深度学习与大模型领域存在两大根本问题：
-1. **抽象是高度“渗漏”的（leaky abstractions）**：与编程语言或操作系统不同，大模型的算法行为、数值稳定性与硬件吞吐耦合极深，上层接口无法屏蔽底层硬件与优化动态。
-2. **基础研究仍需“拆解全栈（tearing up the stack）”**：真正推动边界的创新往往需要横跨算子、架构、并行与数据工程的联合设计。
+- **2016 年**：研究者从零编写代码并训练自己的模型。
+- **2018 年**：研究者下载预训练模型（例如 BERT）并进行微调（fine-tuning）。
+- **今天**：研究者往往通过 API 直接提示（prompt）闭源模型（例如 GPT、Claude、Gemini）。
 
-因此，**只有对技术全栈有完整深入的理解，才能开展真正的基础研究**。本课程的哲学正是：**通过亲手构建来理解（understanding via building）**。
+抽象层级的上移确实能显著提升开发效率，但在语言模型领域存在两个根本问题：
+
+1. **抽象是高度渗漏的**（leaky abstractions）：与成熟的编程语言或操作系统不同，大模型的底层算子、显存带宽、数值精度与算法效果深度耦合，上层接口无法真正隐藏底层细节。
+2. **基础研究仍需拆解整个技术栈**（tearing up the stack）：真正推进前沿的基础创新往往要求贯通数据、架构、优化与硬件系统。
+
+因此，**完整深入的技术理解**是开展**基础研究**的必要前提。本课程的核心哲学正是：**通过构建来理解**（understanding via building）。
+
+不过，这一理念在当下遇到了一点现实挑战……
 
 ### 语言模型的工业化与尺度鸿沟
 
-然而，“从零构建”在今天面临一个现实难题——前沿大模型的工业化与极高门槛：
+![工业化浪潮历史图景](https://upload.wikimedia.org/wikipedia/commons/c/cc/Industrialisation.jpg)
 
-![工业化浪潮示意图](https://upload.wikimedia.org/wikipedia/commons/c/cc/Industrialisation.jpg)
+前沿大模型的训练成本极其高昂：
 
-- **2023 年**：据报道，GPT-4 的训练成本高达约 **1 亿美元（\$100M）**（[Wired 报道](https://www.wired.com/story/openai-ceo-sam-altman-the-age-of-giant-ai-models-is-already-over/)）。
-- **2025 年**：xAI 建成了拥有 **23 万张 GPU（230K GPUs）** 的超大规模集群用于训练 Grok（[Elon Musk 推文](https://x.com/elonmusk/status/1947701807389515912)）。
+- **2023 年**：据报道，GPT-4 的训练成本高达 **\$100M**（约 1 亿美元，参见 [Wired 报道](https://www.wired.com/story/openai-ceo-sam-altman-the-age-of-giant-ai-models-is-already-over/)）。
+- **2025 年**：xAI 建成包含 **230K GPUs**（23 万张 GPU）的超大规模集群用于训练 Grok（参见 [Elon Musk 推文](https://x.com/elonmusk/status/1947701807389515912)）。
 
-与此同时，前沿闭源模型往往不公开任何构建细节。正如 [GPT-4 技术报告（2023）](https://arxiv.org/pdf/2303.08774.pdf) 中所直言：出于竞争格局与安全考量，报告不包含模型架构、参数规模、硬件、训练算力、数据集构造或训练方法的任何进一步细节。
+与此同时，前沿闭源模型的构建细节均未公开。在 [GPT-4 技术报告（2023）](https://arxiv.org/pdf/2303.08774.pdf) 中，官方明确声明出于竞争格局与安全考量，报告不包含模型架构、参数规模、硬件配置、训练算力、数据集构造或训练方法等任何进一步细节：
 
-![GPT-4 技术报告声明不披露架构、算力与数据细节](/assets/images/gpt4-no-details.png)
+![GPT-4 技术报告声明不披露架构、规模、硬件与训练细节](/assets/images/gpt4-no-details.png)
 
-尽管我们无法在课堂上复现千亿美元级的集群，只能训练小规模语言模型（如 $<1\text{B}$ 参数），但小模型并非总是能代表超大模型的行为。课堂上列举了两个典型反例：
+前沿大模型超出了高校课堂的资源能力范围。我们固然可以在课上构建小规模语言模型（$<1\text{B}$ 参数），但小模型的行为未必能代表超大语言模型。讲义给出了两个典型反例：
 
-1. **计算开销分布随规模发生结构性迁移**：随着模型尺度扩大，注意力机制（Attention）与多层感知机（MLP）所占的 FLOPs 比例显著变化（[Stephen Roller 推文](https://x.com/stephenroller/status/1579993017234382849)）。
+1. **注意力与 MLP 的 FLOPs 占比随规模发生迁移**：模型规模变化时，自注意力（Attention）与多层感知机（MLP）各自消耗的浮点运算量（FLOPs）比例会发生显著偏移（参见 [Stephen Roller 推文](https://x.com/stephenroller/status/1579993017234382849)）。
 
-![不同模型规模下 Attention 与 MLP 的 FLOPs 占比变化曲线](/assets/images/roller-flops.png)
+![不同规模下 Attention 与 MLP 所占 FLOPs 比例的变化曲线](/assets/images/roller-flops.png)
 
-2. **能力随规模呈现涌现现象（Emergence）**：某些下游任务能力在小模型上近乎随机猜测，只有在跨过特定算力/参数阈值后才突然跃升（[Wei et al., 2022](https://arxiv.org/pdf/2206.07682)）。
+2. **行为能力随规模涌现**（Emergence）：许多下游能力在小模型上近乎随机猜测，只有在跨越特定算力或参数阈值后才突然显现（参见 [Wei et al., 2022](https://arxiv.org/pdf/2206.07682)）。
 
-![语言模型随参数规模扩大展现出的能力涌现曲线](/assets/images/wei-emergence-plot.png)
+![语言模型随参数与算力规模扩大展现出的能力涌现曲线](/assets/images/wei-emergence-plot.png)
 
 ### 哪些知识能迁移到前沿大模型？
 
-面对尺度鸿沟，我们可以将语言模型知识拆解为三类：
-- **机制（Mechanics）**：系统如何运作（例如 Transformer 的精确计算流程、模型并行的通信拓扑）。
-- **工程思维（Mindset）**：如何将硬件算力与带宽压榨到极致，如何严肃对待缩放定律（Scaling）。
-- **经验直觉（Intuitions）**：哪些数据配比与建模改动会带来更好的准确率。
+面对上述尺度鸿沟，可以将大语言模型领域的知识划分为三类：
 
-**课程可迁移性**：我们可以在课堂上完整传授 **机制** 与 **工程思维**（这两者跨越尺度的迁移性极强）；而 **经验直觉** 仅能部分传授，因为小模型上成立的局部直觉未必适用于万亿参数级别。
+- **底层机制**（Mechanics）：系统如何精确运转，例如 Transformer 的计算流、模型并行的通信与切分方式。
+- **工程心智**（Mindset）：如何将硬件性能压榨到极致，如何严肃且系统地对待缩放（scaling）。
+- **经验直觉**（Intuitions）：哪些数据决策与建模改动能够带来更高的准确率。
 
-此外，部分设计决策至今尚无完备理论解释，纯属大规模实验的产物。例如 Noam Shazeer 在提出 SwiGLU 的论文（[GLU Variants Improve Transformer, 2020](https://arxiv.org/pdf/2002.05202.pdf)）中那句著名的结语：
+课堂可以完整传授**底层机制**与**工程心智**——这两类知识跨越尺度的迁移性极强；而**经验直觉**仅能部分传授，因为在小规模下成立的局部直觉未必能直接外推至前沿规模。
 
-![Noam Shazeer 论文中“将其归因于神圣的仁慈（divine benevolence）”的经典段落](/assets/images/divine-benevolence.png)
+### 经验直觉的边界
 
-### “苦涩的教训（The Bitter Lesson）”的正确解读
+事实上，即便在前沿工业界，仍有许多设计决策至今缺乏完备理论依据，纯粹源自大规模实验。一个广为流传的例子来自 Noam Shazeer 提出 SwiGLU 的论文（[GLU Variants Improve Transformer, 2020](https://arxiv.org/pdf/2002.05202.pdf)）——作者在结论中坦言无法解释这些架构为何有效，只能将其归因于“神圣的仁慈”（divine benevolence）：
 
-- **错误解读**：规模（Scale）决定一切，算法（Algorithms）无关紧要。
-- **正确解读**：**能够随规模有效扩展的算法（algorithms that scale）才真正重要**。
+![Noam Shazeer 论文中关于 SwiGLU 有效性归因于 divine benevolence 的经典段落](/assets/images/divine-benevolence.png)
 
-其核心等式可概括为：
+### 苦涩的教训（The Bitter Lesson）
+
+关于 Rich Sutton 著名的《苦涩的教训》，学术界与工程界存在常见误解：
+
+- **错误解读**：规模（scale）决定一切，算法无关紧要。
+- **正确解读**：**能够随规模有效扩展的算法**（algorithms that scale）才真正重要。
+
+其核心定量关系可以概括为：
 
 $$
-\text{Accuracy} = \text{Efficiency} \times \text{Resources}
+\text{accuracy} = \text{efficiency} \times \text{resources}
 $$
 
-事实上，**规模越大，效率（Efficiency）越重要**——在百亿级算力投资下，任何低效设计都会被急剧放大为不可承受的算力浪费。已有研究（[arXiv:2005.04305](https://arxiv.org/abs/2005.04305)）表明，2012 至 2019 年间 ImageNet 领域仅算法效率就提升了 **44 倍**。
+事实上，**规模越大，效率就越重要**——在超大规模算力投入下，任何低效设计都会转化为难以承受的算力浪费。已有实证研究（[arXiv:2005.04305](https://arxiv.org/abs/2005.04305)）表明，2012 至 2019 年间 ImageNet 领域仅算法效率就提升了 **44 倍**。
 
-因此，本课程的根本问题设定是：**在给定的计算（compute）与数据（data）预算下，如何构建出性能最优的模型？** 换言之，核心目标就是**最大化效率（maximize efficiency）**。
+因此，本课程的核心问题框架是：**在给定的计算与数据预算下，能构建出的最佳模型是什么？** 换言之，贯穿全课的目标就是**最大化效率**（maximize efficiency）。
 
 ---
 
-## 当前语言模型生态全景（Current LM Landscape）
+## 当前语言模型发展全景
 
 ### 前神经网络时代（2010s 之前）
-- **信息论奠基**：Claude Shannon 提出语言模型用于度量英文文本的熵（[Prediction and Entropy of Printed English, 1950](https://www.princeton.edu/~wbialek/rome/refs/shannon_51.pdf)）。
-- **N-gram 统计语言模型**：在机器翻译与语音识别系统中广泛应用，Google 曾训练覆盖 2T tokens 的 5-gram 模型（[Brants et al., 2007](https://aclanthology.org/D07-1090.pdf)）。
 
-### 神经网络核心组件奠基（2010s）
-- **LSTM**（[Hochreiter & Schmidhuber, 1997](https://www.bioinf.jku.at/publications/older/2604.pdf)）：长短期记忆网络，解决循环网络的梯度消失问题。
-- **首个神经概率语言模型**（[Bengio et al., 2003](https://www.jmlr.org/papers/volume3/bengio03a/bengio03a.pdf)）：使用前馈神经网络基于前 $n$ 个词预测下一词。
-- **Sequence-to-Sequence（Seq2Seq）**（[Google, 2014](https://arxiv.org/pdf/1409.3215.pdf)）：编码整句为向量再解码翻译。
-- **Adam 优化器**（[Kingma & Ba, 2014](https://arxiv.org/pdf/1412.6980.pdf)）：融合动量与 RMSProp 的自适应优化算法。
-- **注意力机制（Attention）**（[Bahdanau et al., 2015](https://arxiv.org/pdf/1409.0473.pdf)）：打破定长瓶颈向量限制的软对齐机制。
-- **Transformer 架构**（[Vaswani et al., 2017](https://arxiv.org/pdf/1706.03762.pdf)）：彻底摒弃循环结构，基于自注意力实现高并行度序列建模。
-- **混合专家（Mixture of Experts, MoE）**（[Shazeer et al., 2017](https://arxiv.org/pdf/1701.06538.pdf)）：条件计算以扩展参数容量而不线性增加 FLOPs。
-- **模型并行（Model Parallelism）**：[GPipe (2018)](https://arxiv.org/pdf/1811.06965.pdf) 流水线并行、[ZeRO (2019)](https://arxiv.org/abs/1910.02054) 零冗余优化器状态切分、[Megatron-LM (2019)](https://arxiv.org/pdf/1909.08053.pdf) 张量并行。
+- **英语熵的语言模型度量**：Claude Shannon 提出用语言模型衡量印刷体英文的信息熵（[Shannon, 1950](https://www.princeton.edu/~wbialek/rome/refs/shannon_51.pdf)）。
+- **N-gram 语言模型**：广泛应用于经典机器翻译与语音识别系统，Google 曾基于 2T tokens 训练 5-gram 语言模型（[Brants et al., 2007](https://aclanthology.org/D07-1090.pdf)）。
+
+### 神经网络核心组件（2010s）
+
+- **长短期记忆网络**（Long Short-Term Memory, LSTM，[Hochreiter & Schmidhuber, 1997](https://www.bioinf.jku.at/publications/older/2604.pdf)）。
+- **首个神经语言模型**（[Bengio et al., 2003](https://www.jmlr.org/papers/volume3/bengio03a/bengio03a.pdf)）：使用前馈神经网络基于前 $n$ 个词预测下一词。
+- **序列到序列建模**（Sequence-to-Sequence, Seq2Seq，用于机器翻译，[Google, 2014](https://arxiv.org/pdf/1409.3215.pdf)）。
+- **Adam 优化器**（[Kingma & Ba, 2014](https://arxiv.org/pdf/1412.6980.pdf)）：结合动量与 RMSProp 的自适应优化算法。
+- **注意力机制**（Attention，用于机器翻译，[Bahdanau et al., 2015](https://arxiv.org/pdf/1409.0473.pdf)）。
+- **Transformer 架构**（最初用于机器翻译，[Vaswani et al., 2017](https://arxiv.org/pdf/1706.03762.pdf)）。
+- **混合专家模型**（Mixture of Experts, MoE，[Shazeer et al., 2017](https://arxiv.org/pdf/1701.06538.pdf)）。
+- **模型并行**（Model Parallelism）：[GPipe (2018)](https://arxiv.org/pdf/1811.06965.pdf)、[ZeRO (2019)](https://arxiv.org/abs/1910.02054) 与 [Megatron-LM (2019)](https://arxiv.org/pdf/1909.08053.pdf)。
 
 ### 早期基础模型（2010s 末期）
-- **ELMo**（[2018](https://arxiv.org/abs/1802.05365)）：基于 LSTM 预训练双向上下文表示，微调提升下游任务。
-- **BERT**（[2018](https://arxiv.org/abs/1810.04805)）：基于 Transformer 编码器掩码预训练与下游微调范式。
-- **Google T5 (11B)**（[2019](https://arxiv.org/pdf/1910.10683.pdf)）：提出 Colossal Cleaned Common Crawl (C4) 数据集，将所有 NLP 任务统一为 text-to-text 范式。
 
-### 拥抱缩放定律（Embracing Scaling）
-- **OpenAI GPT-2 (1.5B)**（[2019](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)）：生成连贯长文本，首次展现出零样本（zero-shot）多任务学习迹象。
-- **Scaling Laws**（[Kaplan et al., 2020](https://arxiv.org/pdf/2001.08361.pdf)）：揭示模型损失与参数量、数据量、算力之间的幂律关系，为大规模投入提供可预测性。
-- **OpenAI GPT-3 (175B)**（[2020](https://arxiv.org/pdf/2005.14165.pdf)）：基于 300B tokens 训练，展现出强大的上下文学习（in-context learning）能力。
-- **Google PaLM (540B)**（[2022](https://arxiv.org/pdf/2204.02311.pdf)）：在 6,144 块 TPUv4 上取得 46.2% MFU，但训练 token 相对参数量偏少（undertrained）。
-- **DeepMind Chinchilla (70B)**（[2022](https://arxiv.org/pdf/2203.15556.pdf)）：修正了 Kaplan 结论，提出在固定算力下模型参数与训练数据应同比例放大的计算最优缩放定律（compute-optimal scaling laws）。
+- **ELMo**（[2018](https://arxiv.org/abs/1802.05365)）：基于 LSTM 预训练，通过微调提升下游任务效果。
+- **BERT**（[2018](https://arxiv.org/abs/1810.04805)）：基于 Transformer 预训练，通过微调显著提升下游任务表现。
+- **Google T5**（11B，[2019](https://arxiv.org/pdf/1910.10683.pdf)）：提出 C4 数据集，将所有 NLP 任务统一表述为文本到文本（text-to-text）范式。
 
-### 开源与开放权重模型谱系（Open Models）
+### 拥抱缩放（Embracing Scaling）
 
-**早期复现 GPT-3 的尝试**：
-- **EleutherAI**：构建开放数据集 **The Pile**（825GB 文本，22 个子集，[2020](https://arxiv.org/pdf/2101.00027.pdf)）并训练开源模型 **GPT-J (6.7B)**（[2021](https://arankomatsuzaki.wordpress.com/2021/06/04/gpt-j/)）。
-- **Meta OPT (175B)**（[2022](https://arxiv.org/pdf/2205.01068.pdf)）：GPT-3 级复现（992 张 A100 80GB 训练两个月），公开记录了大量大规模集群硬件故障与训练稳定性难题。
-- **Hugging Face / BigScience BLOOM (176B)**（[2022](https://arxiv.org/abs/2211.05100)）：基于多语种 ROOTS 语料，重点探索合乎伦理的数据源构建与多语言训练。
+- **OpenAI GPT-2**（1.5B，[2019](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)）：生成流利文本，首次展现出零样本（zero-shot）多任务迹象。
+- **缩放定律**（Scaling Laws，[Kaplan et al., 2020](https://arxiv.org/pdf/2001.08361.pdf)）：为持续扩大模型与数据规模提供了可预测性与理论信心。
+- **OpenAI GPT-3**（175B，[2020](https://arxiv.org/pdf/2005.14165.pdf)）：展现出强大的上下文学习（in-context learning）能力。
+- **Google PaLM**（540B，[2022](https://arxiv.org/pdf/2204.02311.pdf)）：超大规模参数，但相对参数量处于欠训练（undertrained）状态。
+- **DeepMind Chinchilla**（70B，[2022](https://arxiv.org/pdf/2203.15556.pdf)）：提出计算最优缩放定律（compute-optimal scaling laws）。
 
-**可信的开放权重模型（Open-Weight：开放权重 + 技术论文）**：
-- **Meta Llama 系列**：[Llama (2023)](https://arxiv.org/pdf/2302.13971.pdf)、[Llama 2 (2023)](https://arxiv.org/pdf/2307.09288.pdf)、[Llama 3 (2024, 405B / 15T tokens)](https://arxiv.org/abs/2407.21783)。
-- **Mistral 系列**：[Mistral 7B (2023)](https://arxiv.org/pdf/2310.06825.pdf)、[Mixtral MoE (2024)](https://arxiv.org/pdf/2401.04088.pdf)。
-- **DeepSeek 系列**：[DeepSeek-67B (2024)](https://arxiv.org/pdf/2401.02954.pdf)、[DeepSeek-V2 (2024, MLA)](https://arxiv.org/abs/2405.04434)、[DeepSeek-V3 (2024)](https://arxiv.org/pdf/2412.19437.pdf)、[DeepSeek-R1 (2025)](https://arxiv.org/pdf/2501.12948.pdf)、[DeepSeek-V3.2 (2025)](https://arxiv.org/abs/2512.02556)。
+### 开放模型生态（Open Models）
+
+**早期尝试**（旨在复现 GPT-3）：
+
+- **EleutherAI**：发布开放预训练数据集 **The Pile**（[2020](https://arxiv.org/pdf/2101.00027.pdf)）与开放模型 **GPT-J**（[2021](https://arankomatsuzaki.wordpress.com/2021/06/04/gpt-j/)）。
+- **Meta OPT**（175B，[2022](https://arxiv.org/pdf/2205.01068.pdf)）：GPT-3 规模复现，公开披露了大量大规模集群硬件故障问题。
+- **Hugging Face / BigScience BLOOM**（176B，[2022](https://arxiv.org/abs/2211.05100)）：重点聚焦于多语言数据来源构建。
+
+**可信的开放权重模型**（Open-weight：提供权重与技术论文）：
+
+- **Meta Llama 系列**：[Llama (2023)](https://arxiv.org/pdf/2302.13971.pdf)、[Llama 2 (2023)](https://arxiv.org/pdf/2307.09288.pdf)、[Llama 3 (2024)](https://arxiv.org/abs/2407.21783)。
+- **Mistral 系列**：[Mistral 7B (2023)](https://arxiv.org/pdf/2310.06825.pdf)、[Mixtral (2024)](https://arxiv.org/pdf/2401.04088.pdf)。
+- **DeepSeek 系列**：[DeepSeek-67B (2024)](https://arxiv.org/pdf/2401.02954.pdf)、[DeepSeek-V2 (2024)](https://arxiv.org/abs/2405.04434)、[DeepSeek-V3 (2024)](https://arxiv.org/pdf/2412.19437.pdf)、[DeepSeek-R1 (2025)](https://arxiv.org/pdf/2501.12948.pdf)、[DeepSeek-V3.2 (2025)](https://arxiv.org/abs/2512.02556)。
 - **Alibaba Qwen 系列**：[Qwen 2.5 (2024)](https://arxiv.org/abs/2412.15115)、[Qwen 3 (2025)](https://arxiv.org/abs/2505.09388)。
 - **Moonshot Kimi 系列**：[Kimi k1.5 (2025)](https://arxiv.org/pdf/2501.12599.pdf)、[Kimi K2.5 (2026)](https://arxiv.org/abs/2602.02276)。
-- **智谱（Z.ai）GLM 系列**：[GLM-4.5 (2025)](https://arxiv.org/abs/2508.06471)、[GLM-5 (2026)](https://arxiv.org/abs/2602.15763)。
+- **Z.ai GLM 系列**：[GLM-4.5 (2025)](https://arxiv.org/abs/2508.06471)、[GLM-5 (2026)](https://arxiv.org/abs/2602.15763)。
 - **MiniMax 系列**：[MiniMax M2.5 (2026)](https://www.minimax.io/news/minimax-m25)。
 - **Xiaomi MIMO 系列**：[Xiaomi MIMO v2 (2026)](https://mimo.xiaomi.com/mimo-v2-pro)。
 
-这些开放权重模型的性能已逼近甚至比肩前沿闭源模型（GPT、Claude、Gemini 等）。
+上述开放权重模型的性能正逼近前沿闭源模型（GPT、Claude、Gemini 等）。
 
-**全栈开源模型（Open-Source：开放权重 + 论文 + 训练代码 + 数据配方）**：
+**全栈开源模型**（Open-source：同时开放权重、论文、训练代码与数据）：
+
 - **AI2 OLMo 系列**：[OLMo 7B (2024)](https://arxiv.org/pdf/2402.00838.pdf)、[OLMo 2 (2025)](https://arxiv.org/abs/2501.00656)、[OLMo 3 (2025)](https://arxiv.org/abs/2512.13961)。
 - **NVIDIA Nemotron 系列**：[Nemotron-4 15B (2024)](https://arxiv.org/pdf/2402.16819.pdf)、[Nemotron 3 (2025)](https://arxiv.org/abs/2512.20856)。
-- **Marin 系列（完全开放研发过程）**：[Marin 8B Retro (2025)](https://marin.readthedocs.io/en/latest/reports/marin-8b-retro/)、[Marin 32B Retro (2025)](https://marin.readthedocs.io/en/latest/reports/marin-32b-retro/)。
+- **Marin 系列**（全过程开放研发）：[Marin 8B Retro (2025)](https://marin.readthedocs.io/en/latest/reports/marin-8b-retro/)、[Marin 32B Retro (2025)](https://marin.readthedocs.io/en/latest/reports/marin-32b-retro/)。
 
-开放生态对建立学术信任与推动底层创新至关重要（[arXiv:2403.07918](https://arxiv.org/abs/2403.07918)），正是开源与开放权重模型的技术沉淀使得 CS336 能够讲授现代前沿大模型。
+开放生态对于建立学术信任与推动技术创新至关重要（[arXiv:2403.07918](https://arxiv.org/abs/2403.07918)）。正是开源与开放权重模型贡献的思想与工程实践，使得 CS336 的教学成为可能。
 
-### “什么是语言模型？”的范式演变
-- **2018 (BERT)**：需要你拿去微调（fine-tune）的特征提取器。
-- **2020 (GPT-3)**：需要你用提示词（prompt）驱动的文本补全器。
-- **2022 (ChatGPT)**：能与你多轮对话（talk to）的助手（参见 [HuggingFaceTB/smoltalk 对话示例](https://huggingface.co/datasets/HuggingFaceTB/smoltalk/viewer/all/train?row=72&conversation-viewer=72)）。
-- **2026 (Agents)**：能够自主规划并调用工具执行任务的智能体（参见 [SWE-rebench-openhands 轨迹示例](https://huggingface.co/datasets/nebius/SWE-rebench-openhands-trajectories/viewer/default/train?conversation-viewer=1)）。
+### 什么是语言模型？
 
-底层数学与系统基础一脉相承（注意力机制、GPU 核函数、优化器），变化的是系统规格要求（超长上下文、智能体多步推理下的极致推理吞吐与延迟效率）。
+人们对“语言模型是什么”的认知在不到十年间历经了四代跃迁：
+
+- **2018 年（BERT）**：拿来微调（fine-tune）的对象。
+- **2020 年（GPT-3）**：通过提示词（prompt）驱动的对象。
+- **2022 年（ChatGPT）**：能够直接对话（talk to）的对象（参见 [对话示例](https://huggingface.co/datasets/HuggingFaceTB/smoltalk/viewer/all/train?row=72&conversation-viewer=72)）。
+- **2026 年（Agents）**：能够自主行动（act autonomously）的智能体（参见 [执行轨迹示例](https://huggingface.co/datasets/nebius/SWE-rebench-openhands-trajectories/viewer/default/train?conversation-viewer=1)）。
+
+底层核心基础始终不变（注意力机制、GPU 核函数、优化算法），变化的是系统规格需求（更长的上下文窗口，以及对推理效率前所未有的高要求）。
 
 ---
 
-## 可执行讲义格式说明（Executable Lectures）
+## 可执行讲义（Executable Lecture）
 
-本课程的讲义本身就是一个**可执行程序（executable lecture）**，通过运行 Python 脚本渲染讲义文本、图表与实时变量状态（`@inspect`）：
-- **讲义即代码，所见即可运行**：
+本课程采用**可执行讲义**（executable lecture）形式——讲义本身是一段 Python 程序，其执行过程直接交付整堂课的文本、图像与运行结果。可执行讲义具备两大优势：
+
+- **直接查看并运行代码**（一切内容皆为代码，且可通过 `@inspect` 实时追踪变量演化）：
 
 ```python
 total = 0  # @inspect total
@@ -158,188 +179,362 @@ for x in [1, 2, 3]:  # @inspect x
     total += x  # @inspect total
 ```
 
-- **层次化结构导航**：通过函数调用层级自然组织整个课程与单讲的知识树。
+- **清晰呈现讲义的层次化结构**：借助函数调用栈自然组织课程知识树。
 
 ---
 
-## 课程管理与学习建议（Course Logistics）
+## 课程管理与学习指南
 
-所有课程官方信息均发布在 [CS336 Spring 2026 课程主页](https://stanford-cs336.github.io/spring2026/)。这是一门 **5 学分（5-unit）** 的高强度工程与研究课程。Spring 2024 匿名评教中的一条著名评价写道：
+所有课程官方信息均发布在 [课程主页](https://stanford-cs336.github.io/spring2026/)。这是一门 **5 学分**（5-unit）的高强度课程。Spring 2024 匿名课程评估中的一条评价极具代表性：
 
-> *“仅仅第一次作业的工作量，就大约相当于 CS 224n 全部 5 次作业再加上期末大项目的总和。而那还只是第一个作业。”*
+> *“仅仅这一份作业的工作量，就大约相当于 CS 224n 全部 5 份作业加上期末大项目的总和。而那还只是第一次作业。”*
 
-- **适合选修的人群**：
-  - 对大模型底层究竟如何工作有“强迫症式”钻研执念的人。
-  - 希望锤炼扎实 **Research Engineering（研究工程）** 肌肉的人。
-- **不建议选修的情况**：
-  - 本学期急需推进自身既有科研产出（请先与导师沟通）。
-  - 仅想快速了解多模态、RAG 等最新应用热门技巧（建议选择 Seminar 研讨课）。
-  - 只想在自己的业务/研究领域拿到好结果（直接 prompt 或微调现有模型即可）。
-- **校外跟学方式**：全部讲义与作业已在 GitHub 开源，课程录像通过 [CGOE](https://cgoe.stanford.edu/) 录制并向公众发布。
-- **五大作业体系**：涵盖基础（Basics）、系统（Systems）、缩放定律（Scaling Laws）、数据（Data）与对齐（Alignment）。**不提供脚手架代码（no scaffolding code）**，仅提供单元测试与适配器接口（adapter interfaces）用于验证正确性；先在本地跑通单测，再提交至算力集群进行性能与精度基准测试；部分作业设有公开排行榜（Leaderboard，例如在给定训练预算下最小化验证集困惑度）。
-- **AI 使用政策**：如今的 Coding Agents 足以直接写完所有作业，但那样你将学不到任何东西；AI 极适合担任答疑助教。课程要求使用官方提供的 `AGENTS.md`（引导 AI 以启发式教学而非代写方式辅导），详情参见 [AI Policy Guide](https://docs.google.com/document/d/1SZAlExB1qAc9izHt54gwunNpjKE6wXb8Y7yA_e-baK8/edit?tab=t.0)。
-- **算力支持**：感谢 [Modal](https://modal.com/) 提供本学期计算集群支持，使用规范参见 [算力接入指南](https://docs.google.com/document/d/1cHE0iKVyXLJ3XpIs2XuXTmZ-HMmPk2hIPeCvy-AydMg/edit?tab=t.otis27tacaef)。
+### 为什么应该选修这门课
+
+- 你对“系统底层究竟如何运转”抱有近乎偏执的钻研欲望。
+- 你希望锤炼扎实的研究工程（research engineering）能力。
+
+### 为什么不应该选修这门课
+
+- 你本学期急需集中精力产出自己的科研成果（请先与导师商量）。
+- 你只想了解 AI 领域最新潮的应用技术（如多模态、RAG 等，这类需求更适合选修研讨课）。
+- 你只想在自己的应用场景上快速拿到好结果（此时直接提示或微调现有模型即可）。
+
+### 校外自学方式
+
+- 所有讲义材料与作业均在网上公开发布，欢迎自主跟学。
+- 课堂录像通过 [CGOE](https://cgoe.stanford.edu/) 录制。
+
+### 课程作业体系
+
+- 共设 **5 次大型作业**：基础（basics）、系统（systems）、缩放定律（scaling laws）、数据（data）与对齐（alignment）。
+- **不提供脚手架代码**（no scaffolding code），但官方提供单元测试与适配器接口（adapter interfaces）用于校验实现正确性。
+- 开发流程为：先在本地实现并跑通单元测试以验证正确性，再上传至算力集群开展准确率与速度基准评测（benchmarking）。
+- 部分作业设有排行榜（leaderboard），例如在给定训练预算下最小化困惑度（perplexity）。
+
+### AI 使用政策
+
+- 当今的编程智能体（coding agents）足以直接解出全部作业，但那样你将一无所获。
+- 与此同时，AI 在答疑与概念辅导方面极具价值。
+- 课程要求使用官方提供的 `AGENTS.md` 文件，指示 AI 遵循启发式教学原则；详细规范请阅读 [AI 政策指南](https://docs.google.com/document/d/1SZAlExB1qAc9izHt54gwunNpjKE6wXb8Y7yA_e-baK8/edit?tab=t.0)。
+
+### 算力资源
+
+- 感谢 [Modal](https://modal.com/) 为本学期提供 GPU 算力支持。
+- 算力申请与使用流程请参阅 [算力接入指南](https://docs.google.com/document/d/1cHE0iKVyXLJ3XpIs2XuXTmZ-HMmPk2hIPeCvy-AydMg/edit?tab=t.otis27tacaef)。
 
 ---
 
-## 课程五大模块与资源效率主线（Course Syllabus）
+## 课程大纲与五大核心模块
 
-全课程围绕五大模块展开，分别对应 5 次工程作业：
-1. **Basics**（Assignment 1）：分词、模型架构、训练循环。
-2. **Systems**（Assignment 2）：GPU 核函数、分布式并行、推理系统。
-3. **Scaling Laws**（Assignment 3）：缩放定律与超参数迁移。
-4. **Data**（Assignment 4）：评测体系、数据抓取、转换清洗、去重与配比。
-5. **Alignment**（Assignment 5）：RLHF、RL 算法（PPO/DPO/GRPO）与 RL 训练系统。
+整门课程围绕五个依次递进的模块展开，分别对应 5 次工程作业：
 
-贯穿全局的核心主线是**效率（Efficiency）**：给定有限资源（数据 + 硬件算力、显存容量与通信带宽），如何训练出最优模型？
-- **当下我们处于算力受限（compute-constrained）时代**：
-  - **Systems**：显而易见直接服务于硬件效率。
-  - **Tokenization**：直接处理原始字节虽然数学上优雅，但在当今 Transformer 架构上算力极其低效。
-  - **Model architecture**：大量架构改进（如共享 KV cache、滑动窗口注意力）本质上都是为了削减显存占用或 FLOPs。
-  - **Data filtering**：避免把宝贵的 GPU 算力浪费在低质、无关甚至有毒的噪声数据更新上。
-  - **Scaling laws**：用极小算力在小模型上完成超参数调优，再外推至目标规模。
-- **而明天，我们将步入数据受限（data-constrained）时代……**
+1. **基础**（Basics · [Assignment 1](../asst1-basics/)）：分词、模型架构与训练。
+2. **系统**（Systems · [Assignment 2](../asst2-systems/)）：GPU 核函数、并行训练与推理。
+3. **缩放定律**（Scaling Laws · [Assignment 3](../asst3-scaling/)）：缩放配方与跨尺度预测。
+4. **数据**（Data · [Assignment 4](../asst4-data/)）：评测体系、数据抓取、转换、过滤、去重与配比。
+5. **对齐**（Alignment · [Assignment 5](../asst5-alignment/)）：RLHF、强化学习算法与 RL 基础设施。
 
-### 模块一：基础（Basics · Assignment 1）
+### 模块一：基础（Basics）
 
-目标：能够从零训练出一个基础大语言模型，包含 **Tokenization**、**Model Architecture** 与 **Training** 三大部分。
+**目标**：能够从零训练出一个基础语言模型。核心由三部分组成：分词、模型架构与训练。
 
-#### 1. 分词（Tokenization）
-模型究竟在什么“原子单位（atoms）”上进行建模？形式化地，**Tokenizer** 负责在原始输入（字节流）与整数序列（tokens）之间建立双向映射。
+#### 分词（Tokenization）
 
-![原始文本字符串通过 Tokenizer 切分并映射为整数 Token ID 序列](/assets/images/tokenized-example.png)
+模型究竟在什么“原子单位”上进行建模？形式化地，分词器（tokenizer）负责在原始输入（字节流）与整数序列（tokens）之间建立双向转换：
 
-目前最主流的方法是 **Byte-Pair Encoding（BPE）**（[Sennrich et al., 2016](https://arxiv.org/abs/1508.07909)），核心直觉是将文本切分为高频共现的片段（chunks）。从效率视角看，BPE 带来两大收益：
-- **缩短上下文长度**：例如 $1000\text{ bytes} \to \sim 250\text{ tokens}$，直接降低二次方注意力的序列代价。
-- **自适应计算分配**：将更多建模容量集中分配给信息密度更高的语言片段。
+![原始文本字符串经 Tokenizer 切分并映射为整数 Token ID 序列](/assets/images/tokenized-example.png)
 
-学术界的理想是**无分词器（tokenizer-free）的端到端字节模型**，如 [ByT5 (2021)](https://arxiv.org/abs/2105.13626)、[MegaByte (2023)](https://arxiv.org/pdf/2305.07185.pdf)、[BLT (2024)](https://arxiv.org/abs/2412.09871)、[T-Free (2024)](https://arxiv.org/abs/2406.19223) 与 [H-Net (2025)](https://arxiv.org/abs/2507.07955)。这些探索极具前景，但目前尚未在前沿超大规模上全面取代 BPE。
+目前最流行的分词算法是**字节对编码**（Byte-Pair Encoding, BPE，[Sennrich et al., 2016](https://arxiv.org/abs/1508.07909)），其核心直觉是将输入切分为高频共现的片段（chunks）。从效率视角看，分词带来两项关键收益：
 
-#### 2. 模型架构（Model Architecture）
-起点是原始 Transformer（[Vaswani et al., 2017](https://arxiv.org/pdf/1706.03762.pdf)），随后围绕核心部件演化出一系列现代改进：
+- **缩短上下文长度**：例如将 $1000\text{ bytes}$ 压缩为约 $250\text{ tokens}$。
+- **自适应计算分配**：将更多建模容量分配给输入中信息量更丰富的片段。
 
-![经典 Transformer 编码器-解码器架构图](/assets/images/transformer-architecture.png)
+领域长期的理想是**无分词器**（tokenizer-free）架构，即直接以原始字节流作为模型输入，代表工作包括 [ByT5 (2021)](https://arxiv.org/abs/2105.13626)、[MegaByte (2023)](https://arxiv.org/pdf/2305.07185.pdf)、[BLT (2024)](https://arxiv.org/abs/2412.09871)、[T-Free (2024)](https://arxiv.org/abs/2406.19223) 与 [H-Net (2025)](https://arxiv.org/abs/2507.07955)。这类方法极具潜力，但目前尚未扩展至前沿大模型的超大规模。
 
-- **激活函数**：ReLU $\to$ **SwiGLU**（[Shazeer, 2020](https://arxiv.org/pdf/2002.05202.pdf)）。
-- **位置编码**：正弦位置编码 $\to$ **RoPE（旋转位置编码）**（[Su et al., 2021](https://arxiv.org/pdf/2104.09864.pdf)）。
-- **归一化**：LayerNorm（[2016](https://arxiv.org/pdf/1607.06450.pdf)）$\to$ **RMSNorm**（[2019](https://arxiv.org/abs/1910.07467)）、**QK-Norm**（[2023](https://arxiv.org/abs/2302.05442)）以及 Pre-Norm vs Post-Norm（[2020](https://arxiv.org/pdf/2002.04745.pdf)）。
-- **注意力机制**：全连接自注意力 $\to$ 稀疏/局部注意力（[Sparse Transformer, 2019](https://arxiv.org/pdf/1904.10509.pdf)）、**分组查询注意力（GQA）**（[2023](https://arxiv.org/pdf/2305.13245.pdf)）、**多头潜在注意力（MLA）**（[DeepSeek-V2, 2024](https://arxiv.org/abs/2405.04434)）。
-- **线性注意力 / 状态空间模型**：[Linear Attention (2020)](https://arxiv.org/abs/2006.16236)、[Mamba-2 (2024)](https://arxiv.org/abs/2405.21060)、[Gated DeltaNet (2024)](https://arxiv.org/abs/2412.06464)、[Mamba-3 (2026)](https://arxiv.org/abs/2603.15569)。
-- **前馈网络（MLP）**：稠密 MLP $\to$ **混合专家（MoE）**（[2017](https://arxiv.org/pdf/1701.06538.pdf)、[Switch Transformers, 2021](https://arxiv.org/abs/2101.03961)）。
-- **模型形状配比**：隐藏维度 $d_{\text{model}}$、层数 $L$、注意力头数与专家数量。
+#### 模型架构（Model Architecture）
 
-#### 3. 训练（Training）
-如何高效稳定地优化模型参数：
-- **损失函数**：标准交叉熵损失、多 Token 预测（MTP，[2024](https://arxiv.org/abs/2404.19737)、[DeepSeek-V3](https://arxiv.org/pdf/2412.19437.pdf)）。
+起点是经典原始 Transformer 架构（[Vaswani et al., 2017](https://arxiv.org/pdf/1706.03762.pdf)）：
+
+![原始 Transformer 模型架构图](/assets/images/transformer-architecture.png)
+
+现代大语言模型在此基础上衍生出一系列关键演进：
+
+- **激活函数**：从 ReLU 演进至 SwiGLU（[Shazeer, 2020](https://arxiv.org/pdf/2002.05202.pdf)）。
+- **位置编码**：从正弦位置编码（sinusoidal）演进至旋转位置编码 RoPE（[Su et al., 2021](https://arxiv.org/pdf/2104.09864.pdf)）。
+- **归一化**：LayerNorm（[2016](https://arxiv.org/pdf/1607.06450.pdf)）、RMSNorm（[2019](https://arxiv.org/abs/1910.07467)）、QK-Norm（[2023](https://arxiv.org/abs/2302.05442)），以及 Pre-Norm 与 Post-Norm 位置选择（[2020](https://arxiv.org/pdf/2002.04745.pdf)）。
+- **注意力机制**：全连接自注意力、稀疏/局部注意力（[Sparse Transformer, 2019](https://arxiv.org/pdf/1904.10509.pdf)）、分组查询注意力 GQA（[2023](https://arxiv.org/pdf/2305.13245.pdf)）、多头潜在注意力 MLA（[DeepSeek-V2, 2024](https://arxiv.org/abs/2405.04434)）。
+- **循环结构 / 状态空间模型 / 线性注意力**：[Linear Attention (2020)](https://arxiv.org/abs/2006.16236)、[Mamba-2 (2024)](https://arxiv.org/abs/2405.21060)、[Gated DeltaNet (2024)](https://arxiv.org/abs/2412.06464) 与 [Mamba-3 (2026)](https://arxiv.org/abs/2603.15569)。
+- **前馈网络（MLP）**：从稠密（dense）前馈层扩展至混合专家 MoE（[Shazeer et al., 2017](https://arxiv.org/pdf/1701.06538.pdf)、[Switch Transformers, 2021](https://arxiv.org/abs/2101.03961)）。
+- **模型形状配比**：隐藏维度（hidden dimension）、网络深度（depth）、注意力头数与专家数量。
+
+#### 训练（Training）
+
+如何为海量模型参数寻优？核心要素包括：
+
+- **损失函数**：标准交叉熵损失及多 Token 预测（Multi-Token Prediction, MTP，[2024](https://arxiv.org/abs/2404.19737)、[DeepSeek-V3](https://arxiv.org/pdf/2412.19437.pdf)）。
 - **优化器**：Adam（[2014](https://arxiv.org/pdf/1412.6980.pdf)）、AdamW（[2017](https://arxiv.org/pdf/1711.05101.pdf)）、SOAP（[2024](https://arxiv.org/abs/2409.11321)）、Muon（[2024](https://kellerjordan.github.io/posts/muon/)）。
-- **初始化尺度**：Xavier Init（[2010](https://proceedings.mlr.press/v9/glorot10a/glorot10a.pdf)）、最大更新参数化 $\mu\text{P}$（[2022](https://arxiv.org/abs/2203.03466)）。
-- **学习率调度**：Cosine 退火（[2017](https://arxiv.org/pdf/1608.03983.pdf)）、WSD（Warmup-Stable-Decay，[2024](https://arxiv.org/pdf/2404.06395.pdf)）。
-- **正则化与批量大小**：Dropout、Weight Decay、临界批量大小（Critical Batch Size，[2018](https://arxiv.org/pdf/1812.06162.pdf)）。
-- **MoE 负载均衡**：无辅助损失均衡（Aux-free load balancing，[2024](https://arxiv.org/abs/2408.15664)、DeepSeek-V3）。
+- **初始化尺度**：Xavier 初始化（[Glorot & Bengio, 2010](https://proceedings.mlr.press/v9/glorot10a/glorot10a.pdf)）、最大更新参数化 $\mu\text{P}$（[Yang et al., 2022](https://arxiv.org/abs/2203.03466)）。
+- **学习率调度**：余弦退火（Cosine，[2017](https://arxiv.org/pdf/1608.03983.pdf)）、WSD 调度（Warmup-Stable-Decay，[2024](https://arxiv.org/pdf/2404.06395.pdf)）。
+- **正则化**：Dropout、权重衰减（weight decay）。
+- **批量大小**：临界批量大小（critical batch size，[McCandlish et al., 2018](https://arxiv.org/pdf/1812.06162.pdf)）。
+- **MoE 专属机制**：负载均衡，例如无辅助损失均衡（aux-free load balancing，[2024](https://arxiv.org/abs/2408.15664)、[DeepSeek-V3](https://arxiv.org/pdf/2412.19437.pdf)）。
 
-#### Assignment 1（Basics）内容概览
-- 参考链接：[GitHub 仓库](https://github.com/stanford-cs336/assignment1-basics) / [作业规范 PDF](https://github.com/stanford-cs336/assignment1-basics/blob/main/cs336_spring2026_assignment1_basics.pdf)
-- 实现完整 BPE 分词器、Transformer、交叉熵损失、AdamW 优化器与训练主循环。
-- 完成理论资源核算（Resource Accounting），并在 TinyStories 与 OpenWebText 上训练模型。
-- **排行榜竞赛**：在单卡 NVIDIA B200 上训练 **45 分钟**，最小化 OpenWebText 验证集困惑度（参见 [Spring 2025 榜单](https://github.com/stanford-cs336/spring2025-assignment1-basics-leaderboard)）。
+#### Assignment 1（Basics）
 
-**核心设计原则**：一切架构与训练决策都是在平衡三大要素——**表达能力（Expressivity）**、**数值稳定性（Stability，将参数与梯度范数保持在“金发姑娘区间”）**与 **硬件效率（Efficiency，训练与推理速度）**。
+官方资料：[GitHub 仓库](https://github.com/stanford-cs336/assignment1-basics) · [作业规范 PDF](https://github.com/stanford-cs336/assignment1-basics/blob/main/cs336_spring2026_assignment1_basics.pdf) · [站内精解](../asst1-basics/)
+
+- 实现 BPE 分词器。
+- 实现 Transformer、交叉熵损失、AdamW 优化器与完整训练循环。
+- 完成理论资源核算（resource accounting）。
+- 在 TinyStories 与 OpenWebText 数据集上训练模型。
+- **排行榜竞赛**：在单张 NVIDIA B200 上训练 **45 分钟**，最小化 OpenWebText 困惑度（参见 [去年排行榜](https://github.com/stanford-cs336/spring2025-assignment1-basics-leaderboard)）。
+
+**高层设计原则**：一切架构与训练权衡都在平衡三个目标：
+
+- **表达能力**（Expressivity）：能够刻画数据中的复杂依赖关系。
+- **稳定性**（Stability）：将参数范数与梯度范数控制在合适的“金发姑娘区间”（goldilocks zone）。
+- **效率**（Efficiency）：在硬件上实现高速训练与推理。
 
 ---
 
-### 模块二：系统（Systems · Assignment 2）
+### 模块二：系统（Systems）
 
-目标：将 GPU 或 TPU 硬件性能压榨到极限，涵盖 **基础算力账本**、**GPU 核函数**、**分布式并行** 与 **推理系统**。
+**目标**：将 GPU 或 TPU 硬件性能压榨至极限。核心包含算力基础、GPU 核函数、分布式并行与推理系统四部分。
 
-- **资源核算（Resource Accounting）**：定量刻画模型的显存与算力特征。例如训练一个 70B 参数模型处理 1T tokens 的总算力约为：
+#### 硬件基础与资源核算
+
+- **资源核算**：精确刻画模型的显存占用与计算量特征。例如，在 $1\text{T}$ tokens 上训练一个 $70\text{B}$ 参数模型的总浮点运算量约为 $4.2 \times 10^{23}\text{ FLOPs}$：
 
 ```python
-total_flops = 6 * 70e9 * 1e12  # 4.2e23 FLOPs @inspect total_flops
+total_flops = 6 * 70e9 * 1e12  # Training 70B parameters on 1T tokens = 4.2e23 FLOPs @inspect total_flops
 ```
 
-![GPU 计算单元（SMs）与高带宽显存（HBM）之间的数据搬运示意图](/assets/images/compute-memory.png)
+![GPU 高带宽显存 HBM 与流多处理器 SMs 之间的数据搬运示意图](/assets/images/compute-memory.png)
 
-模型参数必须从显存（HBM）搬运到计算核心（SMs）。以 NVIDIA B200 为例，其 BF16 峰值算力达 **2.25 PFLOP/s**，HBM 内存带宽达 **8 TB/s**。通过 Roofline 分析判断算子处于算力受限（compute-bound）还是访存受限（memory-bound），并利用 `nsight` 进行剖析。
+- 模型参数必须不断从高带宽显存（HBM）搬运至计算单元（SMs）。
+- 以 NVIDIA B200 为例：其 BF16 算力达 **2.25 PFLOP/s**，显存带宽达 **8 TB/s**。
+- **Roofline 分析**：判定算子处于计算受限（compute-bound）还是访存受限（memory-bound）。
+- **基准测试与性能剖析**（benchmarking and profiling，如 `nsight`）：观测真实硬件上的执行瓶颈。
+
+[DGX B200](https://docs.nvidia.com/dgx/dgxb200-user-guide/introduction-to-dgxb200.html) 的系统硬件互联拓扑如下：
 
 ![NVIDIA DGX B200 系统硬件拓扑图](https://docs.nvidia.com/dgx/dgxb200-user-guide/_images/dgx-b200-system-topology.png)
 
-- **核函数（Kernels）**：GPU 上执行的函数。PyTorch 每个原语会启动标准核函数；手写自定义核函数（CUDA / **Triton** / CUTLASS / ThunderKittens）核心原则是**最大化减少 HBM 数据搬运**——将“读 HBM $\to$ 算 A $\to$ 写 HBM $\to$ 读 HBM $\to$ 算 B $\to$ 写 HBM”融合为“读 HBM $\to$ 算 A 和 B $\to$ 写 HBM”。关键技术包括算子融合、分块（Tiling，如 FlashAttention）、规避 Warp 分化、合并访存（memory coalescing）、消除 Shared Memory Bank 冲突、提高占用率（occupancy）及异步块传输（bulk-async memory transfers）。
-- **分布式并行（Parallelism）**：面对 1024 张 GPU 集群，跨卡通信比单卡 HBM 更慢，仍遵循“最小化数据移动”原则，借助集合通信原语（gather、reduce、all-reduce）切分参数、激活、梯度与优化器状态，组合数据并行（DP）、张量并行（TP）、流水线并行（PP）、序列并行（SP）与专家并行（EP）。
-- **推理（Inference）**：推理不仅是产品部署的核心，也是强化学习采样、测试时计算（test-time compute）与评测的基础。推理分为两个截然不同的阶段：**Prefill（预填充，算力受限，类比训练前向）**与 **Decode（逐词解码，访存受限）**。
+#### 核函数（Kernels）
 
-![推理阶段的 Prefill（算力受限）与 Decode（访存受限）双阶段结构](/assets/images/prefill-decode.png)
+- 核函数（kernel）是运行在 GPU 上的函数。
+- 在 PyTorch 中，每个基础原语操作都会启动一个标准核函数。
+- 通过手写自定义核函数，可以让 GPU 发挥极限吞吐。
+- **核心原则**：合理组织计算顺序，**最大化减少数据搬运**。
+  - **朴素执行**（Naive）：读 HBM → 算 A → 写 HBM → 读 HBM → 算 B → 写 HBM。
+  - **融合执行**（Fused）：读 HBM → 连续算 A 与 B → 写 HBM。
+- **核心策略**：算子融合（operator fusion，如矩阵乘 + 激活函数）、分块计算（tiling，如 FlashAttention）。
+- **底层硬件效应**：线程束分化（warp divergence）、合并访存（memory coalescing）、共享内存存储体冲突（bank conflicts）、占用率（occupancy）与异步块传输（bulk-async memory transfers）。
+- **实现语言与框架**：CUDA、**Triton**、CUTLASS、ThunderKittens。
 
-加速 Decode 的三大路径：更轻量的模型（剪枝、量化、蒸馏）、**投机采样（Speculative Decoding，用小草稿模型生成多个候选词再由大模型并行验证，数学上保证严格无损解码）**、系统级优化（融合算子、Continuous Batching）。
+#### 并行训练（Parallelism）
 
-- **Assignment 2（Systems）**：[GitHub](https://github.com/stanford-cs336/assignment2-systems) / [PDF](https://github.com/stanford-cs336/assignment2-systems/blob/spring2025/cs336_spring2025_assignment2_systems.pdf)——用 Triton 实现融合 RMSNorm（及 FlashAttention-2）核函数、实现分布式数据并行训练与优化器状态切分，并完成基准剖析。推荐参考书：[How to Scale Your Model](https://jax-ml.github.io/scaling-book/)。
+- 面对 1024 张 GPU 集群时如何扩展？
+- GPU 跨卡通信速度甚至远慢于单卡 HBM 读写，但核心原则依然是“最小化数据移动”。
+- 使用经典集合通信原语（collective operations），如 `gather`、`reduce`、`all-reduce`。
+- 将显存状态（参数、激活值、梯度、优化器状态）分片（shard）至多张 GPU。
+- **计算切分维度**：数据并行（data）、张量并行（tensor）、流水线并行（pipeline）、序列并行（sequence）与专家并行（expert）。
+
+#### 推理（Inference）
+
+- **目标**：给定提示词（prompt）生成后续 token——这是模型投入实际使用的必经环节。
+- 推理同样支撑强化学习（RL）、测试时计算（test-time compute）与模型评测。
+- 推理分为两个特征截然不同的阶段：**预填充**（prefill）与**解码**（decode）：
+
+![推理阶段的 Prefill 预填充与 Decode 逐词解码两阶段结构](/assets/images/prefill-decode.png)
+
+- **Prefill**（类似训练前向）：提示词 token 已全部给定，可一次性并行处理，属于**计算受限**（compute-bound）。
+- **Decode**：每次仅能自回归生成单个 token，属于**访存受限**（memory-bound）。
+- **加速解码的三大途径**：
+  - 使用计算更轻量的模型（剪枝 pruning、量化 quantization、蒸馏 distillation）。
+  - **投机解码**（Speculative decoding）：先用廉价的“草稿”模型快速生成多个候选 token，再交由完整大模型一次性并行验证打分，数学上保证严格无损（exact decoding）。
+  - 系统级优化：融合核函数（fused kernels）与连续批处理（continuous batching）。
+
+#### Assignment 2（Systems）
+
+官方资料：[GitHub 仓库](https://github.com/stanford-cs336/assignment2-systems) · [Spring 2025 PDF](https://github.com/stanford-cs336/assignment2-systems/blob/spring2025/cs336_spring2025_assignment2_systems.pdf) · [站内精解](../asst2-systems/)
+
+- 使用 Triton 实现融合 RMSNorm 核函数。
+- 实现分布式数据并行（DDP）训练。
+- 实现优化器状态分片（optimizer state sharding）。
+- 对各项实现开展基准测试与性能剖析。
+
+**推荐参考书**：[How to Scale Your Model](https://jax-ml.github.io/scaling-book/)——系统清晰地梳理了 LLM 底层系统的核心直觉；虽然由 Google 编写因而侧重 TPU，但顶层设计思想与 GPU 高度相通。
 
 ---
 
-### 模块三：缩放定律（Scaling Laws · Assignment 3）
+### 模块三：缩放定律（Scaling Laws）
 
-设定：假设你有 $10^{25}\text{ FLOPs}$ 算力预算，如何确定最优超参数？全尺度试错成本不可接受。核心观念转变是构建**缩放配方（Scaling Recipe：$\text{FLOPs} \to \text{Hyperparameters}$）**：
-1. 在较小尺度（如最高 $10^{24}\text{ FLOPs}$）运行实验并拟合损失曲线，借助 $\mu\text{P}$ 实现超参数跨尺度迁移（[Yang et al., 2022](https://arxiv.org/abs/2203.03466)）。
-2. 将拟合出的缩放定律外推至目标规模（如 $10^{25}\text{ FLOPs}$），**预测性（Predictability）与最优性同等重要**。
+**问题设定**：假如你手握 $10^{25}\text{ FLOPs}$ 的算力预算，应选择哪套超参数来训练最优模型？在目标全尺度上直接调参的代价高到完全不可行。
 
-给定算力预算 $C = 6 N D$，应在参数量 $N$ 与训练量 $D$ 之间如何分配？经典计算最优缩放定律（[Kaplan et al., 2020](https://arxiv.org/pdf/2001.08361.pdf)、[Chinchilla, 2022](https://arxiv.org/pdf/2203.15556.pdf)）通过多组小算力预算下的 **IsoFLOP 曲线**定位最优 $N$ 并外推，得出近似最优配比 **$D \approx 20 N$**（例如 70B 模型对应约 1.4T tokens）；但在真实部署中若计入推理成本，通常会倾向于训练更小、训练更充分（overtrained）的模型。
+**关键观念转变**：不要把超参数看作某个单一尺度的静态配置，而应抽象为一套**缩放配方**（scaling recipe），即从算力到超参数的映射 $\text{FLOPs} \to \text{hyperparameters}$。针对任意缩放配方：
+
+- 在多个较小尺度（例如最高 $10^{24}\text{ FLOPs}$）上运行实验，测量验证损失。
+- 拟合一条缩放定律曲线，预测该配方在目标大尺度（如 $10^{25}\text{ FLOPs}$）下的预期损失。
+
+由此可以获得两项关键能力：
+
+1. 借助小尺度实验，面向目标大尺度系统优化缩放配方。
+2. 在真正启动昂贵的大规模训练之前，提前精准预测目标损失。
+
+缩放定律不会自动成立，它依赖于对缩放配方的严谨设计——例如通过特定参数化方式实现**超参数迁移**（hyperparameter transfer，如 [$\mu\text{P}$, 2022](https://arxiv.org/abs/2203.03466)）。在大模型工程中，**可预测性至少与最优性同等重要**。
+
+**经典算力分配问题**：在给定总算力预算 $C = 6 N D$ 时，应当增大模型参数量 $N$，还是训练更多 token 数 $D$？经典计算最优缩放定律（[Kaplan et al., 2020](https://arxiv.org/pdf/2001.08361.pdf)、[Chinchilla, 2022](https://arxiv.org/pdf/2203.15556.pdf)）给出了标准实验范式：
+
+- **IsoFLOP 曲线**：针对多组较小的固定 FLOPs 预算，逐一找出最优参数量 $N$。
+- **幂律外推**：将各预算下的最优点拟合成缩放定律，外推至大规模算力预算。
 
 ![Chinchilla 论文中的 IsoFLOP 等算力曲线与参数-数据最优分配外推](/assets/images/chinchilla-isoflop.png)
 
-课堂展示了 [Marin 团队的实时外推预测案例](https://x.com/percyliang/status/2034367256277533100)：在训练启动前预先登记（preregister）缩放预测损失并检验实际训练曲线的吻合度。
+- **核心结论**：$D \approx 20 N$ 近似为训练计算最优配比（例如 $70\text{B}$ 参数模型约需训练 $1.4\text{T}$ tokens）。
+- **重要前提**：上述结论未计入推理阶段的长期成本——若考虑推理开销，工程实践通常会偏向更小但训练更充分的模型。
 
-![Marin 模型在预训练前根据缩放定律拟合出的损失预测外推图](https://pbs.twimg.com/media/HDuErvvbsAAQ5Yt?format=jpg&name=4096x4096)
+课堂还展示了 Marin 团队的实时外推案例（参见 [Percy Liang 推文](https://x.com/percyliang/status/2034367256277533100)）：在训练完成前预先登记（preregister）缩放预测损失，并在训练结束时检验实测曲线与预测的吻合度。
 
-- **Assignment 3（Scaling Laws）**：[GitHub](https://github.com/stanford-cs336/assignment3-scaling) / [PDF](https://github.com/stanford-cs336/assignment3-scaling/blob/master/cs336_spring2025_assignment3_scaling.pdf)——在固定 FLOPs 预算下调用课程训练 API 采样小规模实验点，拟合缩放定律并提交外推超参数与损失预测。
+![Marin 团队基于缩放定律预先登记的损失外推预测图](https://pbs.twimg.com/media/HDuErvvbsAAQ5Yt?format=jpg&name=4096x4096)
 
----
+#### Assignment 3（Scaling Laws）
 
-### 模块四：数据工程与评测（Data · Assignment 4）
+官方资料：[GitHub 仓库](https://github.com/stanford-cs336/assignment3-scaling) · [Spring 2025 PDF](https://github.com/stanford-cs336/assignment3-scaling/blob/master/cs336_spring2025_assignment3_scaling.pdf) · [站内精解](../asst3-scaling/)
 
-我们希望模型具备多语言、对话还是智能体编程能力？这完全取决于数据工程与评测体系：
-- **评测（Evaluation）**：分为**内部评测**（指导研发迭代，要求跨尺度平滑且看重相对排序）与**外部评测**（衡量真实场景的绝对质量，看重生态效度）。代表性评测包括私有未污染文档上的困惑度（Perplexity）以及高阶基准 **GPQA、HLE、SWE-Bench、Terminal-Bench**。
-- **数据获取（Data Curation）**：数据不会从天上掉下来，主要来自互联网网页抓取、书籍、arXiv 论文与 GitHub 代码等（如图示 The Pile 的 22 个子集构成）。同时涉及版权合理使用争议（[arXiv:2303.15715](https://arxiv.org/pdf/2303.15715.pdf)）与商业数据授权（如 Google 采购 Reddit 数据，[Reuters 报道](https://www.reuters.com/technology/reddit-ai-content-licensing-deal-with-google-sources-say-2024-02-22/)），且原始数据多为 HTML/PDF/目录结构，必须经过复杂解析。
-
-![EleutherAI The Pile 预训练语料库的各数据源占比结构图](https://ar5iv.labs.arxiv.org/html/2101.00027/assets/pile_chart2.png)
-
-- **数据处理流水线（Data Processing）**：
-  - **格式转换（Transformation）**：从 HTML/PDF 中提取干净正文。
-  - **质量与安全过滤（Filtering）**：利用分类器保留高质量语料并剔除有害内容。
-  - **去重（Deduplication）**：借助 Bloom Filter 或 MinHash 节省算力并防止死记硬背。
-  - **数据配比（Data Mixing）**：确定各类数据源的上下采样权重（[RegMix, 2025](https://arxiv.org/abs/2407.01492)、[OLMix, 2026](https://arxiv.org/abs/2602.12237)）。
-  - **改写与合成数据（Rewriting / Synthetic Data）**：利用语言模型改写增强真实数据以贴近下游任务分布（[WRAP, 2024](https://arxiv.org/abs/2401.16380)）。
-  - **三阶段数据划分**：**预训练数据**（海量多样）、**中训练（Mid-training）数据**（高质量与长上下文）、**后训练（Post-training）数据**（对话与带工具调用的智能体轨迹）。
-- **Assignment 4（Data）**：[GitHub](https://github.com/stanford-cs336/assignment4-data) / [PDF](https://github.com/stanford-cs336/assignment4-data/blob/spring2025/cs336_spring2025_assignment4_data.pdf)——解析 Common Crawl HTML、训练质量/有害性过滤分类器、实现 MinHash 去重并在固定 token 预算下最小化困惑度。
+- 课程基于既有训练记录提供一个训练 API（输入超参数 → 返回验证损失）。
+- 在限定 FLOPs 预算内提交“训练任务”以采集实验数据点。
+- 基于采集的数据点拟合缩放定律。
+- 提交外推后的目标超参数组合与预测损失。
+- **排行榜竞赛**：在给定 FLOPs 预算下最小化最终损失。
 
 ---
 
-### 模块五：对齐与强化学习（Alignment · Assignment 5）
+### 模块四：数据与评测（Data）
 
-完成全监督下一词预测（full supervision）训练后，可利用**弱监督（weak supervision）**进一步提升模型——核心适用场景是“**评判一个回答的好坏比直接生成它更容易**”。
+核心问题：我们究竟希望模型具备哪些能力？多语言？出色对话？还是智能体编程？
 
-基本流程模板：1. 由模型采样生成多个响应；2. 使用人类标注、形式化验证器（verifier）或裁判模型（LM judge）打分；3. 更新模型参数以提升高分响应的概率。核心算法包括：
-- **PPO**（Proximal Policy Optimization，[Schulman et al., 2017](https://arxiv.org/pdf/1707.06347.pdf)、[InstructGPT, 2022](https://arxiv.org/pdf/2203.02155.pdf)）
-- **DPO**（Direct Preference Optimization，直接基于偏好对优化，形式更简洁，[Rafailov et al., 2023](https://arxiv.org/pdf/2305.18290.pdf)）
-- **GRPO**（Group Relative Policy Optimization，移除独立的 Value Critic 模型，[DeepSeekMath, 2024](https://arxiv.org/pdf/2402.03300.pdf)）
+#### 评测（Evaluation）
 
-核心工程挑战在于：强化学习算法高度不稳定且难以调参；大规模训练需要全新基础设施（异步推理 Rollout 采样），必须在系统吞吐效率与策略在轨性（on-policyness）之间持续权衡。
+评测承担两大目标：
 
-- **Assignment 5（Alignment）**：[GitHub](https://github.com/stanford-cs336/assignment5-alignment) / [PDF](https://github.com/stanford-cs336/assignment5-alignment/blob/spring2025/cs336_spring2025_assignment5_alignment.pdf)——实现 DPO 与 GRPO 对齐算法。
+1. **内部评测**（Internal）：指导模型迭代研发，核心要求是跨尺度平滑变化，关注相对排序表现。
+2. **外部评测**（External）：度量真实使用场景下的绝对质量，核心要求是生态效度（ecological validity）。
+
+代表性评测形式包括：
+
+1. **困惑度**（Perplexity）：理想情况下应在未公开于互联网的私有文档上评测，以规避数据污染（contamination）。
+2. **前沿综合任务**：GPQA、HLE、SWE-Bench、Terminal-Bench。
+
+语言模型是通用系统，因此必须构建多样化的评测体系。
+
+#### 数据获取（Data Curation）
+
+- 数据不会从天而降。
+- 主要来源包括：互联网抓取的网页、书籍、arXiv 学术论文、GitHub 代码仓库等（下图以 The Pile 为例展示了多源预训练语料的构成比例）。
+
+![EleutherAI The Pile 预训练语料库的各数据源占比分布](https://ar5iv.labs.arxiv.org/html/2101.00027/assets/pile_chart2.png)
+
+- **版权与法律边界**：基于版权数据训练是否构成合理使用（fair use，参见 [arXiv:2303.15715](https://arxiv.org/pdf/2303.15715.pdf)）？许多时候需要通过商业授权采购数据（例如 Google 与 Reddit 达成的数据授权协议，参见 [Reuters 报道](https://www.reuters.com/technology/reddit-ai-content-licensing-deal-with-google-sources-say-2024-02-22/)）。
+- **非纯文本原始形态**：原始数据多为 HTML、PDF 与文件系统目录，而非干净文本，必须经过系统化解析处理。
+
+#### 数据处理流水线（Data Processing）
+
+- **格式转换**（Transformation）：将 HTML/PDF 转换为干净文本，精准抽取主体正文。
+- **过滤**（Filtering）：借助分类器保留高质量语料，剔除有害内容。
+- **去重**（Deduplication）：使用布隆过滤器（Bloom filters）或 MinHash 节省算力并避免死记硬背（memorization）。
+- **数据配比**（Data mixing）：决定各类数据源的上采样与下采样权重（[RegMix, 2025](https://arxiv.org/abs/2407.01492)、[OLMix, 2026](https://arxiv.org/abs/2602.12237)）。
+- **改写与合成数据**（Rewriting / synthetic data）：利用语言模型增强改写真实语料，使其更贴近下游任务分布（[WRAP, 2024](https://arxiv.org/abs/2401.16380)）。
+
+按训练阶段，数据通常划分为三类：
+
+- **预训练数据**（Pretraining data）：规模庞大且高度多样。
+- **中训练数据**（Mid-training data）：高质量语料，包含长上下文样本。
+- **后训练数据**（Post-training data）：监督微调数据，涵盖多轮对话与含工具调用的智能体轨迹（agentic traces）。
+
+#### Assignment 4（Data）
+
+官方资料：[GitHub 仓库](https://github.com/stanford-cs336/assignment4-data) · [Spring 2025 PDF](https://github.com/stanford-cs336/assignment4-data/blob/spring2025/cs336_spring2025_assignment4_data.pdf) · [站内精解](../asst4-data/)
+
+- 将 Common Crawl 原始 HTML 转换为纯文本。
+- 训练分类器以完成质量筛选与有害内容过滤。
+- 基于 MinHash 实现大规模去重。
+- **排行榜竞赛**：在给定 token 预算下最小化困惑度。
 
 ---
 
-## 第一单元核心技术：文本分词（Tokenization）
+### 模块五：对齐与强化学习（Alignment）
 
-本单元灵感源自 Andrej Karpathy 的经典分词讲座（[YouTube 视频](https://www.youtube.com/watch?v=zduSFxRajkE)）。
+截至前四个模块，模型始终在**全监督信号**（预测下一个 token）下训练。当模型已具备合理基础能力后，可以进一步利用**弱监督**（weak supervision）提升表现。
 
-### 1. 分词器的抽象接口
+**为何使用弱监督？** 因为在许多任务中，**评判回答的好坏远比直接生成高质量回答更容易**。
 
-原始文本在计算机中通常表示为 Unicode 字符串，例如：
+基本流程模板如下：
+
+1. 让模型采样生成候选响应。
+2. 使用人类标注、形式化验证器（verifier）或语言模型裁判（LM judge）对响应打分。
+3. 更新模型参数，使其倾向于生成更高分的响应。
+
+代表性算法：
+
+- **PPO**（Proximal Policy Optimization，近端策略优化）：源自经典强化学习（[Schulman et al., 2017](https://arxiv.org/pdf/1707.06347.pdf)、[InstructGPT, 2022](https://arxiv.org/pdf/2203.02155.pdf)）。
+- **DPO**（Direct Preference Optimization，直接偏好优化）：直接面向偏好数据优化，形式更为简洁（[Rafailov et al., 2023](https://arxiv.org/pdf/2305.18290.pdf)）。
+- **GRPO**（Group Relative Policy Optimization，组相对策略优化）：移除独立的价值函数（value function）模型（[DeepSeekMath, 2024](https://arxiv.org/pdf/2402.03300.pdf)）。
+
+主要工程挑战：
+
+- 强化学习算法本身极不稳定且调参困难。
+- 在大规模场景下需要全新基础设施支撑，例如带异步采样（async rollouts）的推理-训练协同框架。
+- 必须在系统吞吐效率与策略在轨性（on-policyness）之间持续权衡。
+
+#### Assignment 5（Alignment）
+
+官方资料：[GitHub 仓库](https://github.com/stanford-cs336/assignment5-alignment) · [Spring 2025 PDF](https://github.com/stanford-cs336/assignment5-alignment/blob/spring2025/cs336_spring2025_assignment5_alignment.pdf) · [站内精解](../asst5-alignment/)
+
+- 实现直接偏好优化（DPO）。
+- 实现组相对策略优化（GRPO）。
+
+---
+
+### 贯穿全课的效率主线
+
+切记整门课程的一切都围绕**效率**（efficiency）展开：
+
+- **可用资源**：数据 + 硬件（计算力、显存容量、通信带宽）。
+- **核心问题**：如何在固定资源集合下训练出性能最好的模型？
+
+在当下，我们处于**算力受限**（compute-constrained）阶段，因此各个模块的设计选择都体现为“从现有硬件压榨最大回报”：
+
+- **系统**：显而易见直接服务于硬件效率。
+- **分词**：直接操作原始字节虽在概念上优雅，但在当今模型架构上计算极其低效。
+- **模型架构**：大量演进（例如共享 KV cache、滑动窗口注意力）直接源于削减显存占用或降低 FLOPs 的动机。
+- **数据过滤**：避免将宝贵算力浪费在低质或无关数据的梯度更新上。
+- **缩放定律**：用较少算力在小模型上完成超参数搜索与配方验证。
+
+而面向未来，整个领域终将步入**数据受限**（data-constrained）时代……
+
+---
+
+## 第一单元：文本分词（Tokenization）
+
+本单元灵感源自 Andrej Karpathy 的分词专题视频（[YouTube 视频](https://www.youtube.com/watch?v=zduSFxRajkE)）。
+
+### 1. 分词基础与抽象接口
+
+计算机中的原始文本通常以 Unicode 字符串形式表示：
 
 ```python
 string = "Hello, 🌍! 你好!"
 ```
 
-语言模型则在整数索引序列（tokens，如 `[15496, 11, 995, 0]`）上定义概率分布。因此我们需要双向映射接口：编码（`encode`: 字符串 $\to$ 整数列表）与解码（`decode`: 整数列表 $\to$ 字符串）。`lecture_01.py` 定义了如下抽象基类：
+语言模型则在 token 序列（通常用整数索引表示）上定义概率分布，例如：
+
+```python
+indices = [15496, 11, 995, 0]
+```
+
+因此，我们需要一个将字符串**编码**（encode）为 token 序列的过程，以及一个将 token 序列**解码**（decode）还原回字符串的过程。`Tokenizer` 正是实现 `encode` 与 `decode` 两个方法的抽象基类：
 
 ```python
 class Tokenizer(ABC):
@@ -351,25 +546,28 @@ class Tokenizer(ABC):
         raise NotImplementedError
 ```
 
-### 2. 现代分词器行为观察与压缩率指标
+### 2. 现代分词器行为观察与压缩率
 
-可以通过交互式可视化工具 [Tiktokenizer](https://tiktokenizer.vercel.app/?encoder=gpt2) 直观观察主流分词器（如 GPT-2 的 `r50k_base`、GPT-4 的 `cl100k_base` 与 GPT-4o / GPT-5 的 `o200k_base`）的切分现象，尤其在英文、多语言文本（中文/Emoji）与代码缩进上的显著差异：
-1. **词首空格与词绑定在一起**：例如 `" world"` 作为一个独立 token，而非单独切出空格再切 `"world"`。
-2. **同一单词在句首与句中编码不同**：例如 `"hello hello"` 中的第一个 `"hello"` 与第二个 `" hello"` 对应不同的 token ID。
-3. **数字按每几位一组切分**：例如长整数常被拆分为 1～3 位数字片段。
+可以通过交互式可视化网站 [Tiktokenizer](https://tiktokenizer.vercel.app/?encoder=gpt2) 直观感受主流分词器的切分规律。典型观察包括：
 
-下面使用 OpenAI 的 `tiktoken` 库加载 `o200k_base` 词表（讲义中称为 GPT-5 / GPT-4o 词表，共约 20 万词元），验证编解码的无损往返（round-trip）特性，并计算**压缩率（Compression Ratio）**：
+- **单词与其前导空格同属一个 token**（例如 `" world"` 作为整体被编码）。
+- **同一单词出现在句首与句中时表示不同**（例如 `"hello hello"` 的前后两个词对应不同的 token ID）。
+- **数字按每几位一组切分**（而非整串或逐位固定切分）。
+
+下面实际运行 OpenAI 的 GPT-5 分词器（基于 `tiktoken` 的 `o200k_base` 编码）。先定义压缩率计算函数、分词器加载函数与词表导出函数：
 
 ```python
-def get_compression_ratio(string: str, indices: list[int]) -> float:
-    """Given `string` that has been tokenized into `indices`, return the number of UTF-8 bytes per token."""
-    num_bytes = len(bytes(string, encoding="utf-8"))
-    num_tokens = len(indices)
+def get_compression_ratio(string: str, indices: list[int]) -> float:  # @inspect string indices
+    """Given `string` that has been tokenized into `indices`, return the number of UTF-8 bytes per token.."""
+    num_bytes = len(bytes(string, encoding="utf-8"))  # @inspect num_bytes
+    num_tokens = len(indices)                       # @inspect num_tokens
     return num_bytes / num_tokens
+
 
 def get_gpt5_tokenizer():
     # Code: https://github.com/openai/tiktoken
     return tiktoken.get_encoding("o200k_base")
+
 
 def output_tokenizer(tokenizer, path: str):
     """Write out the vocabulary of `tokenizer` to `path`, one per line."""
@@ -380,28 +578,44 @@ def output_tokenizer(tokenizer, path: str):
                 f.write(token + "\n")
 ```
 
-运行测试与词表导出逻辑：
+使用 `"Hello, 🌍! 你好!"` 检验 `encode()` 与 `decode()` 的无损往返（roundtrip），并计算压缩率与词表大小，最后将完整词表导出至 `var/gpt5_tokenizer_vocab.txt` 供检视：
 
 ```python
-tokenizer = get_gpt5_tokenizer()
-string = "Hello, 🌍! 你好!"
+tokenizer = get_gpt5_tokenizer()  # @stepover
+string = "Hello, 🌍! 你好!"  # @inspect string
 
-indices = tokenizer.encode(string)
-reconstructed_string = tokenizer.decode(indices)
+# Check that encode() and decode() roundtrip:
+indices = tokenizer.encode(string)  # @inspect indices
+reconstructed_string = tokenizer.decode(indices)  # @inspect reconstructed_string
 assert string == reconstructed_string
 
-compression_ratio = get_compression_ratio(string, indices)
-vocabulary_size = tokenizer.n_vocab  # o200k_base 约 200,019
-output_tokenizer(tokenizer, "var/gpt5_tokenizer_vocab.txt")
+compression_ratio = get_compression_ratio(string, indices)  # @inspect compression_ratio
+vocabulary_size = tokenizer.n_vocab  # @inspect vocabulary_size
+
+output_tokenizer(tokenizer, "var/gpt5_tokenizer_vocab.txt")  # @stepover
 ```
 
-**工程权衡**：压缩率（每个 token 平均编码的 UTF-8 字节数）越高，序列长度越短——鉴于标准自注意力的计算复杂度为序列长度的平方 $O(N^2)$，高压缩率能极大节约训练与推理算力。虽然单靠不断增大**词表大小（vocabulary size）**可以提高压缩率，但过大的词表会导致词表参数量膨胀与罕见 token 参数更新稀疏（sparsity）。
+**压缩率与词表大小的权衡**：
 
-### 3. 三种朴素分词方案及其固有缺陷
+- **压缩率**（Compression Ratio）定义为平均每个 token 编码的 UTF-8 字节数：
+  $$
+  \text{Compression Ratio} = \frac{\text{num\_bytes}}{\text{num\_tokens}}
+  $$
+- 压缩率越高，相同文本对应的 token 序列越短——由于自注意力计算量与序列长度呈平方关系（$O(N^2)$），高压缩率能显著降低计算开销。
+- 提高压缩率的一个直接方式是增大**词表大小**（vocabulary size），即增加可选 token ID 的总数；但词表过大会引发稀疏性（sparsity）问题，使得大量低频 token 难以获得充分更新。
 
-#### 方案 A：字符级分词（Character-based Tokenization）
+### 3. 字符级分词器（Character-based Tokenization）
 
-Unicode 字符串是 Unicode 字符序列，每个字符可通过 Python 内置 `ord()` 转为码点整数，`chr()` 还原（例如 `ord("a") == 97`，`ord("🌍") == 127757`）：
+Unicode 字符串本质上是 Unicode 字符序列。Python 中可通过 `ord` 将每个字符转换为对应的整数码点（code point），通过 `chr` 将码点还原回字符：
+
+```python
+assert ord("a") == 97
+assert ord("🌍") == 127757
+assert chr(97) == "a"
+assert chr(127757) == "🌍"
+```
+
+基于此构建 `CharacterTokenizer`：
 
 ```python
 class CharacterTokenizer(Tokenizer):
@@ -413,70 +627,119 @@ class CharacterTokenizer(Tokenizer):
         return "".join(map(chr, indices))
 ```
 
-- **致命缺陷（“两头不讨好”）**：
-  1. **词表过于庞大**：Unicode 规范收录约 15 万个字符（`max(indices) + 1` 下界即高达十余万）。
-  2. **极度稀疏与低压缩率**：大量生僻字符（如 `"🌍"`）出现频率极低导致词嵌入训练极不充分，同时英文文本依然是一个字母一个 token，压缩率低。
+验证往返一致性并检查词表规模与压缩率：
 
-#### 方案 B：字节级分词（Byte-based Tokenization）
+```python
+tokenizer = CharacterTokenizer()
+string = "Hello, 🌍! 你好!"  # @inspect string
+indices = tokenizer.encode(string)  # call ord @inspect indices @stepover
+reconstructed_string = tokenizer.decode(indices)  # call chr @inspect reconstructed_string @stepover
+assert string == reconstructed_string
 
-将 Unicode 字符串按 [UTF-8](https://en.wikipedia.org/wiki/UTF-8) 编码为范围在 `0..255` 的字节序列。例如单字节 ASCII 字符 `"a"` 编码为 `b"a"`（`[97]`），而多字节 Emoji `"🌍"` 编码为 `b"\xf0\x9f\x8c\x8d"`（4 个字节）：
+vocabulary_size = max(indices) + 1  # This is a lower bound @inspect vocabulary_size
+compression_ratio = get_compression_ratio(string, indices)  # @inspect compression_ratio @stepover
+```
+
+对 `"Hello, 🌍! 你好!"`（13 个 Unicode 字符、20 个 UTF-8 字节），编码得到的码点列表为 `[72, 101, 108, 108, 111, 44, 32, 127757, 33, 32, 20320, 22909, 33]`，词表大小下界高达 `max(indices) + 1 = 127758`，压缩率仅为 $20 / 13 \approx 1.54$ bytes/token。
+
+Unicode 标准目前收录了约 15 万个字符（参见 [Wikipedia Unicode 字符列表](https://en.wikipedia.org/wiki/List_of_Unicode_characters)），字符级分词存在两大硬伤：
+
+- **问题 1**：词表极其庞大。
+- **问题 2**：海量字符极其罕见（例如 `"🌍"`），导致词表空间利用率极低。
+
+结论：字符级分词堪称“**两头不讨好**”（worst of both worlds）——词表极大，压缩率却依然很低。
+
+### 4. 字节级分词器（Byte-based Tokenization）
+
+任何 Unicode 字符串都可以表示为字节序列，每个字节对应 `0` 到 `255` 之间的整数。最通用的 Unicode 编码标准是 [UTF-8](https://en.wikipedia.org/wiki/UTF-8)。
+
+部分 Unicode 字符仅占单个字节，另一些字符则占用多个字节：
+
+```python
+assert bytes("a", encoding="utf-8") == b"a"
+assert bytes("🌍", encoding="utf-8") == b"\xf0\x9f\x8c\x8d"
+```
+
+基于 UTF-8 字节流构建 `ByteTokenizer`：
 
 ```python
 class ByteTokenizer(Tokenizer):
     """Represent a string as a sequence of bytes."""
     def encode(self, string: str) -> list[int]:
-        string_bytes = string.encode("utf-8")
-        indices = list(map(int, string_bytes))
+        string_bytes = string.encode("utf-8")  # @inspect string_bytes
+        indices = list(map(int, string_bytes))  # @inspect indices
         return indices
 
     def decode(self, indices: list[int]) -> str:
-        string_bytes = bytes(indices)
-        string = string_bytes.decode("utf-8")
+        string_bytes = bytes(indices)  # @inspect string_bytes
+        string = string_bytes.decode("utf-8")  # @inspect string
         return string
 ```
 
-- **优缺点分析**：
-  - **优点**：词表极其紧凑固定，仅需 `vocabulary_size = 256`，彻底消除未登录词（OOV）。
-  - **致命缺陷**：**压缩率恒等于 $1$**（`compression_ratio == 1`）。这意味着输入序列长度与字节数完全一致，相比 BPE 序列暴涨约 $4\times$，在 $O(N^2)$ 注意力机制与固定上下文窗口下会造成灾难性的算力浪费。
+运行往返测试并度量指标：
 
-#### 方案 C：词级分词（Word-based Tokenization）
+```python
+tokenizer = ByteTokenizer()
+string = "Hello, 🌍! 你好!"  # @inspect string
+indices = tokenizer.encode(string)  # @inspect indices @stepover
+reconstructed_string = tokenizer.decode(indices)  # @inspect reconstructed_string @stepover
+assert string == reconstructed_string
 
-古典 NLP 的典型做法是按正则规则将文本切分为单词与标点：
+vocabulary_size = 256  # @inspect vocabulary_size
+compression_ratio = get_compression_ratio(string, indices)  # @inspect compression_ratio @stepover
+assert compression_ratio == 1
+```
+
+对 `"Hello, 🌍! 你好!"`，`indices` 为长度 20 的字节整数列表 `[72, 101, 108, 108, 111, 44, 32, 240, 159, 140, 141, 33, 32, 228, 189, 160, 229, 165, 189, 33]`。
+
+- **优势**：词表紧凑固定，单字节恰好对应 `256` 种取值，绝无未登录词。
+- **致命缺陷**：压缩率恒等于 `1`（`compression_ratio == 1`），导致编码后的序列极其冗长。由于 Transformer 的自注意力复杂度为序列长度的平方，上下文窗口严重受限，纯字节分词在现有架构下远不理想。
+
+### 5. 词级分词器（Word-based Tokenization）
+
+更贴近传统 NLP 的做法是将字符串按“词”切分：
 
 ```python
 string = "I'll say supercalifragilisticexpialidocious!"
-chunks = regex.findall(r"\w+|.", string)
-# 词表大小 = 训练语料中出现过的不同 chunk 数量
+
+chunks = regex.findall(r"\w+|.", string)  # @inspect chunks
+
+vocabulary_size = "Number of distinct chunks in the training data"
+compression_ratio = get_compression_ratio(string, chunks)  # @inspect compression_ratio @stepover
 ```
 
-- **优缺点分析**：
-  - **优点**：每个 token 具有完整语义，压缩率较高。
-  - **致命缺陷**：词表规模随语料无限膨胀且无法固定上限；海量低频词难以学得有效表征；训练集未见新词必须映射为 `<UNK>` 特殊符号，既破坏无损重构，又会扭曲困惑度（Perplexity）的公平比较。
+上述正则表达式将连续的字母数字字符聚合成完整词块（对示例字符串得到 `['I', "'", 'll', ' ', 'say', ' ', 'supercalifragilisticexpialidocious', '!']`，共 8 个词块、44 字节，压缩率高达 `5.5` bytes/token）。要将其封装为完整 `Tokenizer`，只需为训练集中出现的每个不同词块建立到整数 ID 的映射字典。
 
----
+- **优势**：每个 token 都具有完整语义（毕竟词是人类语言的基本单位），且压缩率高。
+- **固有缺陷**：
+  - 词表规模等于训练数据中所有不同词块的总数，极易无限膨胀。
+  - 大量罕见词出现频次极低，模型几乎无法学到有效表示。
+  - 无法自然提供固定上限的词表大小。
+  - 训练集中未见的新词只能被替换为特殊的 `UNK`（unknown）标记——这既破坏无损重构，也会扰乱困惑度（perplexity）的严格计算。
 
-### 4. 字节对编码（Byte-Pair Encoding, BPE）
+### 6. 字节对编码（Byte-Pair Encoding, BPE）
 
-#### 算法起源与核心直觉
+#### 算法历史与核心思想
 
-BPE 最初由 Philip Gage 于 1994 年作为通用数据压缩算法提出（[原文链接](http://www.pennelynn.com/Documents/CUJ/HTML/94HTML/19940045.HTM)），后由 [Sennrich et al. (2016)](https://arxiv.org/abs/1508.07909) 引入神经机器翻译，并自 [GPT-2 (2019)](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf) 起成为现代大语言模型的标准范式。
+- **起源**：BPE 算法最初由 Philip Gage 于 1994 年提出，用于通用数据压缩（参见 [原始文章](http://www.pennelynn.com/Documents/CUJ/HTML/94HTML/19940045.HTM)）。
+- **引入 NLP**：[Sennrich et al. (2016)](https://arxiv.org/abs/1508.07909) 将其改造引入神经机器翻译（在此之前，NLP 论文普遍采用词级分词）。
+- **现代普及**：随后 [GPT-2 (2019)](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf) 将字节级 BPE 确立为大语言模型的标准分词范式。
 
-其核心思想是**在原始语料上数据驱动地“训练”分词器**：
-- 高频共现的字节序列被不断合并为单个新 token；低频片段则自然退化为更细粒度的子词或单字节序列（彻底杜绝 `<UNK>`）。
-- **算法草图**：以全部 256 个单字节作为初始词表，在语料中反复统计当前相邻 token 对的共现频次，将最高频的一对合并为一个新的 token ID 并更新序列，重复执行指定次数（`num_merges`）。
+**基本思想**：在原始语料上**训练**（train）分词器，构建量身定制的数据驱动词表。
 
-#### 完整基础实现（`lecture_01.py` 原版代码）
+**核心直觉**：高频出现的字节序列由单个 token 表示；低频字节序列则自然拆解为多个更短的 token。
 
-以下为讲义中给出并完整保留的 `merge`、`BPETokenizerParams`、`BPETokenizer`、`train_bpe` 与 `count_adjacent_pairs` 完整实现：
+**算法草图**：从“每个单字节作为一个初始 token”出发，反复统计并合并当前语料中出现频次最高的相邻 token 对。
+
+#### 完整实现代码（`lecture_01.py` 原版）
+
+以下是讲义中的全部 BPE 核心数据结构与算法实现（包含 `merge`、`BPETokenizerParams`、`BPETokenizer`、`train_bpe` 与 `count_adjacent_pairs`）：
 
 ```python
-from dataclasses import dataclass
-from collections import defaultdict
-
-def merge(indices: list[int], pair: tuple[int, int], new_index: int) -> list[int]:
+def merge(indices: list[int], pair: tuple[int, int], new_index: int) -> list[int]:  # @inspect indices, @inspect pair, @inspect new_index
     """Return `indices`, but with all instances of `pair` replaced with `new_index`."""
-    new_indices = []
-    i = 0
+    new_indices = []  # @inspect new_indices
+    i = 0  # @inspect i
     while i < len(indices):
         if i + 1 < len(indices) and indices[i] == pair[0] and indices[i + 1] == pair[1]:
             new_indices.append(new_index)
@@ -486,11 +749,13 @@ def merge(indices: list[int], pair: tuple[int, int], new_index: int) -> list[int
             i += 1
     return new_indices
 
+
 @dataclass(frozen=True)
 class BPETokenizerParams:
     """All you need to specify a BPETokenizer."""
-    vocab: dict[int, bytes]            # index -> bytes
-    merges: dict[tuple[int, int], int] # index1,index2 -> new_index
+    vocab: dict[int, bytes]     # index -> bytes
+    merges: dict[tuple[int, int], int]  # index1,index2 -> new_index
+
 
 class BPETokenizer(Tokenizer):
     """BPE tokenizer given a set of merges and a vocabulary."""
@@ -498,16 +763,41 @@ class BPETokenizer(Tokenizer):
         self.params = params
 
     def encode(self, string: str) -> list[int]:
-        indices = list(map(int, string.encode("utf-8")))
+        indices = list(map(int, string.encode("utf-8")))  # @inspect indices
         # Note: this is a very slow implementation
-        for pair, new_index in self.params.merges.items():
-            indices = merge(indices, pair, new_index)
+        for pair, new_index in self.params.merges.items():  # @inspect pair, @inspect new_index
+            indices = merge(indices, pair, new_index)  # @stepover
         return indices
 
     def decode(self, indices: list[int]) -> str:
-        bytes_list = list(map(self.params.vocab.get, indices))
-        string = b"".join(bytes_list).decode("utf-8")
+        bytes_list = list(map(self.params.vocab.get, indices))  # @inspect bytes_list
+        string = b"".join(bytes_list).decode("utf-8")  # @inspect string
         return string
+
+
+def train_bpe(string: str, num_merges: int) -> BPETokenizerParams:  # @inspect string, @inspect num_merges
+    # Start with the list of bytes of `string`.
+    indices = list(map(int, string.encode("utf-8")))  # @inspect indices
+    merges: dict[tuple[int, int], int] = {}  # index1, index2 => merged index
+    vocab: dict[int, bytes] = {x: bytes([x]) for x in range(256)}  # index -> bytes
+
+    for i in range(num_merges):
+        # Count the number of occurrences of each pair of tokens
+        counts = count_adjacent_pairs(indices)  # @inspect counts @stepover
+
+        # Find the most common pair
+        pair = max(counts, key=counts.get)  # @inspect pair
+
+        # Merge that pair
+        new_index = 256 + i  # @inspect new_index
+        merges[pair] = new_index  # @inspect merges
+        vocab[new_index] = vocab[pair[0]] + vocab[pair[1]]  # @inspect vocab
+        indices = merge(indices, pair, new_index)  # @inspect indices @stepover
+
+    compression_ratio = get_compression_ratio(string, indices)  # @inspect compression_ratio
+
+    return BPETokenizerParams(vocab=vocab, merges=merges)
+
 
 def count_adjacent_pairs(indices: list[int]) -> dict[tuple[int, int], int]:
     """Return a dictionary mapping each adjacent pair of tokens in `indices` to the number of times it occurs."""
@@ -515,58 +805,66 @@ def count_adjacent_pairs(indices: list[int]) -> dict[tuple[int, int], int]:
     for index1, index2 in zip(indices, indices[1:]):
         counts[(index1, index2)] += 1
     return counts
-
-def train_bpe(string: str, num_merges: int) -> BPETokenizerParams:
-    # Start with the list of bytes of `string`.
-    indices = list(map(int, string.encode("utf-8")))
-    merges: dict[tuple[int, int], int] = {}  # index1, index2 => merged index
-    vocab: dict[int, bytes] = {x: bytes([x]) for x in range(256)}  # index -> bytes
-
-    for i in range(num_merges):
-        # Count the number of occurrences of each pair of tokens
-        counts = count_adjacent_pairs(indices)
-
-        # Find the most common pair
-        pair = max(counts, key=counts.get)
-
-        # Merge that pair
-        new_index = 256 + i
-        merges[pair] = new_index
-        vocab[new_index] = vocab[pair[0]] + vocab[pair[1]]
-        indices = merge(indices, pair, new_index)
-
-    compression_ratio = get_compression_ratio(string, indices)
-
-    return BPETokenizerParams(vocab=vocab, merges=merges)
 ```
 
-训练与推理验证示例：
+#### 训练与使用追踪
+
+在语料 `"the cat in the hat"` 上执行 3 轮合并，并用学到的参数对新文本 `"the quick brown fox"` 编解码：
 
 ```python
-string = "the cat in the hat"
+# Training the tokenizer
+string = "the cat in the hat"  # @inspect string
 params = train_bpe(string, num_merges=3)
 
-tokenizer = BPETokenizer(params)
-test_string = "the quick brown fox"
-indices = tokenizer.encode(test_string)
-reconstructed_string = tokenizer.decode(indices)
-assert test_string == reconstructed_string
+# Using the tokenizer
+tokenizer = BPETokenizer(params)  # @stepover
+string = "the quick brown fox"  # @inspect string
+indices = tokenizer.encode(string)  # @inspect indices
+reconstructed_string = tokenizer.decode(indices)  # @inspect reconstructed_string @stepover
+assert string == reconstructed_string
 ```
 
-#### 迈向工业级实现：Assignment 1 的四项关键改进
+下表逐步展示 `train_bpe("the cat in the hat", num_merges=3)` 的中间演化状态（初始为 18 字节，长度 18）：
 
-上述教学原型虽完整展示了 BPE 的数学逻辑，但在大规模语料上存在功能与性能瓶颈。在 **Assignment 1** 中，你需要进一步实现以下四项工程改进：
-1. **高效 `encode()`**：当前实现线性遍历词表中所有 `merges` 规则；工业级实现应只扫描当前序列中实际存在且优先级最高（合并序号最小）的相邻 token 对。
-2. **特殊词元（Special Tokens）识别与保留**：精确切分并保留如 `<|endoftext|>` 等控制符，避免其内部字节被常规 BPE 拆碎或合并。
-3. **正则预分词（Pre-tokenization）**：先用 GPT-2 正则表达式将文本切分为独立片段，禁止跨边界（如词尾字母与标点符号之间）发生合并，避免生成 `"dog."`、`"dog!"` 等冗余碎片。典型 GPT-2 预分词正则模式为：
+| 迭代步 | 最高频相邻对 `pair` | 对应字节拼接 | 频次 | 新 ID `new_index` | 合并后序列长度 | 当前压缩率（bytes/token） |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: |
+| 初始 | — | — | — | — | 18 | 1.000 |
+| `i = 0` | `(116, 104)` | `b't' + b'h' -> b'th'` | 2 | `256` | 16 | 1.125 |
+| `i = 1` | `(256, 101)` | `b'th' + b'e' -> b'the'` | 2 | `257` | 14 | 1.286 |
+| `i = 2` | `(257, 32)` | `b'the' + b' ' -> b'the '` | 2 | `258` | 12 | 1.500 |
 
-```python
-GPT2_PAT = r"""'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"""
-```
+训练完成后，用该分词器编码新句子 `"the quick brown fox"` 时，开头的 `"the "` 依次经由 `(116, 104) -> 256`、`(256, 101) -> 257`、`(257, 32) -> 258` 合并为单个 token `258`，其余未在训练语料中形成高频合并的字符回退为单字节 ID，最终得到 `[258, 113, 117, 105, 99, 107, 32, 98, 114, 111, 119, 110, 32, 102, 111, 120]`，且 `decode` 严格无损还原原串。
 
-4. **极致训练性能优化**：通过多进程并行预分词统计词频字典，并在训练循环中使用增量计数更新与优先队列/索引结构替代每轮全语料线性重扫。
+#### 四类分词方案横向对比
 
-### 5. 本单元总结与下一讲预告
+| 分词范式 | 词表大小 | 压缩率 | 未登录词（OOV） | 核心瓶颈 |
+| :--- | :--- | :--- | :--- | :--- |
+| **字符级**（Character） | 极大（约 150K+ Unicode 字符） | 低 | 仍受字符集覆盖限制 | 词表大且稀疏，压缩率低（两头不讨好） |
+| **字节级**（Byte） | 极小且固定（256） | 极差（恒为 1） | 无 | 序列过长，导致 $O(N^2)$ 注意力代价暴涨 |
+| **词级**（Word） | 随语料无限膨胀 | 高 | 需依赖 `<UNK>` 标记 | 词表无固定上限，罕见词稀疏且破坏困惑度计算 |
+| **字节级 BPE** | 可控（`256 + num_merges`） | 高 | 无（自动回退单字节） | 作为独立预处理步骤，尚未与主模型端到端联合学习 |
 
-- **总结**：分词器建立文本字符串与整数 token 序列的双向映射；字符级、纯字节级与词级方案各自存在词表爆炸、序列过长或 OOV 缺陷；BPE 是当前兼顾开放字符集覆盖与高压缩率的有效数据驱动启发式算法。虽然端到端字节模型是长期方向，但任何替代方案都必须满足两点：1) 让模型在抽象片段（文本、视频、DNA 等）上运行；2) 片段粒度必须是**可变且自适应的（variable）**，以便向信息量更密集的部分分配更多计算容量。
-- **下讲预告**：**Lecture 2 — 资源核算（Resource Accounting）与 PyTorch 基础原语**。
+#### Assignment 1 中的四项进阶工程要求
+
+上述教学实现完整阐明了 BPE 的核心机理，但在 [Assignment 1](../asst1-basics/) 中需要进一步完成四项关键升级：
+
+1. **优化 `encode()` 复杂度**：当前代码线性遍历词表中的全部合并规则（`self.params.merges`），应改为仅处理当前序列中实际存在的相关合并。
+2. **识别并保留特殊词元**（special tokens）：例如 `<|endoftext|>`，确保其作为原子整体保留而不被常规字节合并破坏。
+3. **引入预分词**（pre-tokenization）：例如采用 GPT-2 分词器的正则表达式先对原始文本切分边界，再在独立片段内统计与合并。
+4. **极致性能优化**：尽可能提升 BPE 训练与编解码的执行速度。
+
+### 7. 分词单元总结
+
+- **分词器本质**：建立字符串与整数 token 索引序列之间的双向映射（strings $\leftrightarrow$ tokens）。
+- **朴素方案局限**：字符级、纯字节级与词级分词均高度次优。
+- **BPE 的价值**：一种高效、数据驱动的启发式方法。
+- **未来展望**：目前分词仍是独立于模型之外的预处理步骤，未来或许能够实现从原始字节出发的端到端建模。
+
+然而，无论未来的替代方案采取何种具体形式，都必须满足两条根本原则：
+
+1. 模型（例如 Transformer）应当运行在序列（文本、视频、DNA 等）的**抽象片段**（chunks / abstractions）之上。
+2. 片段划分必须是**可变粒度**（variable）的，从而将更多模型计算容量分配给信息更密集、更关键的片段。
+
+---
+
+**下一讲预告**：[Lecture 2 — PyTorch 基础原语与资源核算（Resource Accounting）](../lec02-pytorch-accounting/)。

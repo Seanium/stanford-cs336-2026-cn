@@ -75,346 +75,769 @@
           <a href="../guide/lec15-post-training-sft-rlhf/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲（Stanford CS336 Lecture 15，主讲：Tatsunori Hashimoto）系统探讨大语言模型在完成基础预训练之后如何进入<strong>中训练（Mid-training）与后训练（Post-training）</strong>阶段，以实现对模型输出行为的精准控制。全讲分为两大部分：第一部分聚焦<strong>监督微调（SFT）</strong>的数据演进、风格偏差、知识提取与幻觉边界、安全对齐配方及两阶段退火中训练（Mid-training）；第二部分深入<strong>基于人类/AI 反馈的强化学习（RLHF）</strong>，涵盖偏好数据采集与人群偏见、生成-验证鸿沟（G-V Gap）、<strong>Bradley-Terry 奖励建模</strong>、<strong>PPO</strong> 策略优化、<strong>DPO（Direct Preference Optimization）</strong>闭式推导及其长度归一化/无参考模型变体（SimPO），最后剖析奖励过度优化（Overoptimization）与模式坍塌（Mode Collapse）等核心系统陷阱。</p>
+      <article class="prose"><p>本讲（Stanford CS336 Lecture 15）探讨大语言模型完成基础预训练之后的<strong>中训练</strong>（Mid-training）与<strong>后训练</strong>（Post-training）技术，目标是对模型输出施加更精准、更严格的行为控制。全讲分为两大核心部分：第一部分剖析<strong>监督微调</strong>（SFT）的数据演进、风格与长度偏差、知识提取与幻觉边界、安全对齐数据管线，以及面向大规模扩展的两阶段退火中训练；第二部分系统拆解<strong>基于人类反馈的强化学习</strong>（RLHF），涵盖生成—验证鸿沟（G-V Gap）、成对偏好数据采集与标注员偏差、AI 反馈（RLAIF / Constitutional AI）、<strong>PPO</strong> 与 <strong>DPO</strong> 的数学推导及长度归一化变体，以及奖励过度优化与模式坍塌两大核心风险。</p>
 <hr>
-<h2 id="课程导入从预训练到可控指令遵循">课程导入：从预训练到可控指令遵循</h2>
-<h3 id="slide-01lecture-15-课程主题">Slide 01：Lecture 15 课程主题</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-01.jpg" alt="Slide 01" loading="lazy" /><figcaption>Slide 01</figcaption></figure>
-<p>本讲主题为 <strong>“After Pretraining”（预训练之后：中训练与后训练，Mid / Post-training）</strong>，旨在解决纯粹基于互联网文本自回归预训练的基座模型（Base LM）如何转化为可控、可靠且遵循人类指令的对话与智能体系统。</p>
-<h3 id="slide-02课程进度回顾从-gpt-3-到-instructgpt">Slide 02：课程进度回顾——从 GPT-3 到 InstructGPT</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-02.jpg" alt="Slide 02" loading="lazy" /><figcaption>Slide 02</figcaption></figure>
-<p>到此为止，课程已经完整覆盖了<strong>预训练（Pre-training）</strong>技术，它能训练出类似 <strong>GPT-3</strong> 级别的基座模型。早期的 GPT-3 主要通过提示词工程（Prompting）来驱动，例如图中左侧的 <code>copy.ai</code> 网页工具（输入产品名 Glossier 及其简介，通过续写补全生成圣诞节营销文案）。然而，真正的范式跃迁在于如何从 GPT-3 走向 <strong>InstructGPT / ChatGPT</strong>（图中右侧引用 OpenAI 博客 <em>ChatGPT: Optimizing Language Models for Dialogue</em> 及媒体报道 <em>OMG! What Will Happen When A.I. Makes BuzzFeed Quizzes?</em>）——即让语言模型从“文本续写器”转变为“按指令办事的对话助手”。</p>
-<h3 id="slide-03指令遵循是一种极其强大的控制形式">Slide 03：指令遵循是一种极其强大的控制形式</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-03.jpg" alt="Slide 03" loading="lazy" /><figcaption>Slide 03</figcaption></figure>
-<p>引用 <strong>Bubeck et al. (2023)</strong> 的经典案例，展示微调后模型惊人的精细指令遵循（Instruction Following）能力：</p>
+<h2 id="课程导入预训练之后的输出控制">课程导入：预训练之后的输出控制</h2>
+<h3 id="slide-01-lecture-15预训练之后中训练与后训练">Slide 01 · Lecture 15：预训练之后（中训练与后训练）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-01.jpg" alt="Slide 01：Lecture 15 课程封面" loading="lazy" /><figcaption>Slide 01：Lecture 15 课程封面</figcaption></figure>
 <ul>
-<li><strong>提示词（Prompt）</strong>：要求为给定的 4 组数据 $x = [1,3,5,6,8]$、$y_1 = [2,3,5,18,1]$、$y_2 = [3,5,6,8,1]$、$y_3 = [5,1,2,3,4]$、$y_4 = [9,7,2,3,1]$ 生成一个 <code>pyplot</code> 动画脚本，且包含十余项细粒度视觉与数学约束：$y_1, y_2$ 画在同一子图，$y_3$ 在旁侧子图，$y_4$ 在下方；图例分别命名为 <code>&quot;bob&quot;</code>、<code>&quot;alice&quot;</code>、<code>&quot;bilbo&quot;</code>、<code>&quot;allie&quot;</code>；横轴标为 <code>&quot;time&quot;</code>、纵轴标为 <code>&quot;money&quot;</code>；对每条曲线加入 $10\%\text{--}40\%$ 随机误差带；使用<strong>平滑插值</strong>（禁止线性插值）并叠加轻微锯齿（zig-zag）以模拟真实感；绘制每条线的均值基线；在下方添加动态饼图展示<strong>连续时间</strong>（对缺失时刻插值）下四人占比变化，并在另外三个子图中同步绘制垂直时间游标线。</li>
-<li><strong>GPT-4 输出</strong>：图中展示了生成动画在 $t=3.26$ 和 $t=7.86$ 两个时间切片的快照，所有子图布局、平滑置信区间、均值虚线、垂直游标与动态饼图均严格遵循了复杂指令。</li>
+<li><strong>课程编号</strong>：CS336 — Lecture 15</li>
+<li><strong>本讲主题</strong>：“After Pretraining”（预训练之后：Mid-training 中训练 / Post-training 后训练）</li>
 </ul>
-<h3 id="slide-04本讲核心目标对-lm-输出施加更精细更严格的制御">Slide 04：本讲核心目标——对 LM 输出施加更精细、更严格的制御</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-04.jpg" alt="Slide 04" loading="lazy" /><figcaption>Slide 04</figcaption></figure>
-<p>预训练数据虽然具备极佳的扩展性（Scales），但其分布并非我们真正想要的交互行为。因此，本讲的核心问题可以归结为：<strong>我们能否收集期望行为的数据，并据此训练语言模型？</strong></p>
-<p>围绕这一目标，我们将系统探讨三个核心问题：</p>
+<p>本页为第 15 讲封面页，标志着课程正式从基座模型预训练迈入预训练之后的行为对齐与能力塑形阶段。</p>
+<h3 id="slide-02-课程回顾从-gpt-3-到-instructgpt">Slide 02 · 课程回顾：从 GPT-3 到 InstructGPT</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-02.jpg" alt="Slide 02：从 GPT-3 到 InstructGPT 的演进" loading="lazy" /><figcaption>Slide 02：从 GPT-3 到 InstructGPT 的演进</figcaption></figure>
+<p>到此为止，课程已经系统覆盖了<strong>预训练</strong>（Pre-training）流程，这一阶段能让我们得到 <strong>GPT-3</strong> 级别的基座语言模型。但接下来的核心问题是：<strong>我们如何从 GPT-3 走向 InstructGPT？</strong></p>
+<p>图中通过左右对照呈现了这一产品与范式跃迁：</p>
+<ul>
+<li><strong>左侧（GPT-3 时代）</strong>：展示了基于 GPT-3 文本续写能力构建的早期应用 <code>https://www.copy.ai</code>。用户在表单中输入产品名称（<code>Glossier</code>）与产品简介（&quot;We're creating the new beauty essentials: easy-to-use skincare and makeup that form the backbone to your routine. Try it out this Christmas.&quot;），系统生成若干条圣诞节营销文案续写结果。底部标识为 OpenAI <strong>GPT-3</strong>。</li>
+<li><strong>右侧（InstructGPT / ChatGPT 时代）</strong>：蓝色箭头指向通用对话助手时代——上方为媒体新闻截图，标题为 <em>&quot;OMG! What Will Happen When A.I. Makes BuzzFeed Quizzes?&quot;</em>，副标题为 <em>&quot;The site announced plans to use tools from the creator of ChatGPT to create content. Former quiz writers aren't surprised.&quot;<em>；下方为 OpenAI 官方博客标题截图：</em>ChatGPT: Optimizing Language Models for Dialogue</em>（ChatGPT：为对话优化语言模型）。</li>
+</ul>
+<h3 id="slide-03-指令遵循是一种极其强大的控制形式">Slide 03 · 指令遵循是一种极其强大的控制形式</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-03.jpg" alt="Slide 03：Bubeck et al. 2023 复杂绘图指令遵循案例" loading="lazy" /><figcaption>Slide 03：Bubeck et al. 2023 复杂绘图指令遵循案例</figcaption></figure>
+<p>本页引用 <strong>Bubeck et al. (2023)</strong> 的经典文本示例，直观展示经过后训练的模型如何通过自然语言指令实现高度精细的程序化控制。</p>
+<ul>
+<li><strong>提示词（Prompt）全文翻译</strong>：
+<blockquote>
+<p>你能为以下数据生成一个 <code>pyplot</code> 图表吗：$x = [1, 3, 5, 6, 8]$，$y_1 = [2, 3, 5, 18, 1]$，$y_2 = [3, 5, 6, 8, 1]$，$y_3 = [5, 1, 2, 3, 4]$，$y_4 = [9, 7, 2, 3, 1]$。我希望 $y_1, y_2$ 画在同一个子图中，$y_3$ 画在该子图旁边的另一个子图中，$y_4$ 画在下方。我希望 $y_1$ 的图例命名为 <code>&quot;bob&quot;</code>，$y_2$ 为 <code>&quot;alice&quot;</code>，$y_3$ 为 <code>&quot;bilbo&quot;</code>，$y_4$ 为 <code>&quot;allie&quot;</code>。我希望 $x$ 轴标注为 <code>&quot;time&quot;</code>，$y$ 轴标注为 <code>&quot;money&quot;</code>。我希望在所有时间点（包括非整数时刻）为每条曲线添加 $10\%\text{--}40\%$ 的随机误差带。我希望使用平滑曲线来展示图表，并带有平滑的误差带。不要使用线性插值，请使用平滑插值！我还希望在平滑曲线上叠加一些细小的锯齿（zig-zag），让它看起来更真实。我希望以每条线的均值作为基线绘制出来。我希望在下方放置一个饼图，显示每个时间步中四个人的占比。我还希望制作一个动画，展示饼图中的占比在<strong>连续时间</strong>上的变化——对缺失的时间点占比进行插值！我同样希望另外三个子图中有同步移动的垂直线动画来匹配饼图。我要最炫酷的图表，请尽可能多地加入炫酷元素。</p>
+<p>以下是一份可为上述数据生成 <code>pyplot</code> 图表的参考代码，并附带解释每一步的注释：</p>
+</blockquote>
+</li>
+<li><strong>GPT-4 输出</strong>：图示为生成代码运行所得动画的两帧时间切片快照——左侧四联图为 <code>t = 3.26</code>（<code>Fractions at time 3.26</code>），右侧四联图为 <code>t = 7.86</code>（<code>Fractions at time 7.86</code>）。每组四联图均严格落实了全部细粒度指令：左上为 Bob 与 Alice 的平滑红/蓝曲线、置信误差带、均值虚线基线与同步垂直时间游标；右上为 Bilbo 的绿色曲线与游标；左下为 Allie 的橙色曲线与游标；右下为对应连续时刻的动态四人占比饼图。</li>
+<li><strong>来源标注</strong>：<code>Text example from [Bubeck et al 2023]</code>。</li>
+</ul>
+<h3 id="slide-04-本讲核心目标对-lm-输出施加更好更紧密的控制">Slide 04 · 本讲核心目标：对 LM 输出施加更好、更紧密的控制</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-04.jpg" alt="Slide 04：本讲核心目标与三大问题" loading="lazy" /><figcaption>Slide 04：本讲核心目标与三大问题</figcaption></figure>
+<p>预训练数据并不完全符合我们期望的模型交互形态（尽管它具备极佳的规模扩展性）。由此引出本讲的核心命题：</p>
+<blockquote>
+<p><strong>我们能否收集我们真正期望的行为数据，并据此训练语言模型？</strong></p>
+</blockquote>
+<p>围绕这一目标，本讲系统回答三个关键问题：</p>
 <ol>
-<li><strong>数据形态</strong>：这些后训练数据究竟长什么样？</li>
-<li><strong>训练方法</strong>：如何最充分、高效地利用这些数据？</li>
-<li><strong>规模需求</strong>：这一阶段是否同样依赖大规模数据与算力？</li>
+<li><strong>这些数据长什么样？</strong>（What does that data look like?）</li>
+<li><strong>我们如何最充分地利用这些数据？</strong>（How do we best make use of that data?）</li>
+<li><strong>这一阶段是否同样需要大规模？</strong>（Do we need scale for this?）</li>
 </ol>
-<h3 id="slide-05重要前提现代后训练的公开信息高度稀疏">Slide 05：重要前提——现代后训练的公开信息高度稀疏</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-05.jpg" alt="Slide 05" loading="lazy" /><figcaption>Slide 05</figcaption></figure>
-<p>在深入细节之前必须给出一个警示：现代大模型的后训练配方信息其实非常匮乏。</p>
+<h3 id="slide-05-重要前提后训练的公开信息高度稀疏">Slide 05 · 重要前提：后训练的公开信息高度稀疏</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-05.jpg" alt="Slide 05：后训练公开信息匮乏与 Scale AI 报道摘录" loading="lazy" /><figcaption>Slide 05：后训练公开信息匮乏与 Scale AI 报道摘录</figcaption></figure>
+<p>在展开技术细节之前，需要先明确一个现实前提：关于现代大模型后训练的公开细节其实非常有限。</p>
 <ul>
-<li><strong>前 ChatGPT 时代的丰富文献</strong>：
+<li><strong>前 ChatGPT 竞争时期的丰富公开文献</strong>：
 <ul>
-<li><strong>Stiennon et al. (2020)</strong>（早期 RLHF 摘要论文）：公开了完整的标注指南、奖励模型及策略优化细节。</li>
-<li><strong>Bai et al. (2022)</strong>（Anthropic Helpful &amp; Harmless, HH）：详尽披露了如何搭建安全偏好标注流程。</li>
+<li><strong>Stiennon et al. (2020)</strong>（经典 RLHF 摘要论文）：详尽公开了标注指南、奖励模型及训练细节。</li>
+<li><strong>Bai et al. (2022)</strong>（Anthropic HH）：详细披露了如何搭建安全偏好标注流程等工程方案。</li>
 </ul>
 </li>
-<li><strong>现代时期（2023 年以后）的信息黑箱</strong>：
+<li><strong>现代时期的信息匮乏</strong>：
 <ul>
-<li><strong>开源界</strong>：存在大量来自闭源强模型的蒸馏（Distillation），且开源发布说明（Release Notes）中往往语焉不详。</li>
-<li><strong>闭源界</strong>：将数据配方视为核心商业机密（“Secret Sauce”）。图中底部的商业内幕（Business Insider）报道摘录了一个真实缩影：2023 年 7 月，数据标注公司（Scale AI）的经理要求标注员深入研究 GPT-4 的回复并分析其胜过 Google Bard 的原因，并于 2023 年 10 月建立了包含 1,729 条 Bard 重写结果与 ChatGPT 直接对比的表格，标注员改写的婴儿床评测因“相比 GPT-4 缺乏细节”而被标为 <code>&quot;worse than GPT&quot;</code>。</li>
+<li><strong>开源领域</strong>：存在大量对闭源模型的蒸馏（Distillation），但这些细节在开源发布说明中往往并未充分公开。</li>
+<li><strong>闭源领域</strong>：将数据配方视为核心商业机密（“Secret Sauce”）。</li>
 </ul>
 </li>
 </ul>
+<p>幻灯片底部附有一段媒体报道摘录，直观反映了工业界后训练数据的隐秘竞争：</p>
+<blockquote>
+<p>2023 年 7 月，一名项目经理要求标注员仔细研究 GPT-4 的回复，找出它们胜过 Google Bard 的原因。该经理写道：“请尝试总结出可共享的反馈意见，以便领域专家写出比 GPT-4 更好、或至少同等水准的回复。”</p>
+<p>Scale AI 还在 2023 年 10 月创建了一张电子表格，将 1,729 条 Bard 重写结果与 ChatGPT 进行直接对比。每条重写都被打上类似 <code>&quot;worse than GPT4&quot;</code> 或 <code>&quot;Needs Some Fixes&quot;</code> 的标签。在其中一个案例里，一名标注员重写了 Bard 对一款婴儿房座椅（nursery chair）的评测，却被经理盖章标为 <code>&quot;worse than GPT&quot;</code>，理由是它“相比 GPT-4 缺乏细节”。</p>
+</blockquote>
 <hr>
-<h2 id="第一部分监督微调sft与-mid-training">第一部分：监督微调（SFT）与 Mid-Training</h2>
-<h3 id="slide-06本讲在完整训练流程中的位置part-1监督微调">Slide 06：本讲在完整训练流程中的位置（Part 1：监督微调）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-06.jpg" alt="Slide 06" loading="lazy" /><figcaption>Slide 06</figcaption></figure>
-<p>标准的对齐范式源于 <strong>Ouyang et al. (2022) InstructGPT</strong> 的三步法——<strong>先模仿（SFT），再强化（RLHF）</strong>：</p>
+<h2 id="第一部分监督微调sft数据演进与特性分析">第一部分：监督微调（SFT）数据演进与特性分析</h2>
+<h3 id="slide-06-本讲在整体流程中的定位第一部分监督微调">Slide 06 · 本讲在整体流程中的定位（第一部分：监督微调）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-06.jpg" alt="Slide 06：InstructGPT 三步流程——红框高亮 Step 1 SFT" loading="lazy" /><figcaption>Slide 06：InstructGPT 三步流程——红框高亮 Step 1 SFT</figcaption></figure>
+<p>标准的大模型后训练对齐方法由 <strong>Ouyang et al. (2022)</strong>（InstructGPT）确立——<strong>先模仿学习（SFT），再强化学习（RLHF）</strong>。图中完整展示了三步管线，并用红框重点标出第一部分聚焦的 <strong>Step 1</strong>：</p>
 <ul>
-<li><strong>Step 1（红框高亮）</strong>：收集人类示范数据（Demonstration Data），通过有监督学习微调 GPT-3 得到 SFT 策略（如提示词 <code>&quot;Explain the moon landing to a 6 year old&quot;</code> 配对人工撰写的回复 <code>&quot;Some people went to the moon...&quot;</code>）。</li>
-<li><strong>Step 2</strong>：收集排序对比数据（$D > C > A = B$）并训练奖励模型（RM）。</li>
-<li><strong>Step 3</strong>：使用 PPO 强化学习算法针对奖励模型优化策略。</li>
+<li><strong>Step 1（红框高亮）：收集示范数据并训练监督策略</strong>
+<ol>
+<li>从提示词数据集中采样一条提示词（例如：<code>&quot;Explain the moon landing to a 6 year old&quot;</code>）。</li>
+<li>标注员示范期望的输出行为（例如：<code>&quot;Some people went to the moon...&quot;</code>）。</li>
+<li>使用这批示范数据，通过监督学习微调 GPT-3，得到 SFT 模型。</li>
+</ol>
+</li>
+<li><strong>Step 2：收集对比数据并训练奖励模型</strong>
+<ol>
+<li>采样一条提示词以及模型的多个候选输出（A、B、C、D）。</li>
+<li>标注员按质量从高到低进行排序（例如 $D > C > A = B$）。</li>
+<li>使用这些排序数据训练奖励模型（RM）。</li>
+</ol>
+</li>
+<li><strong>Step 3：使用强化学习针对奖励模型优化策略</strong>
+<ol>
+<li>从数据集中采样新的提示词（例如：<code>&quot;Write a story about frogs&quot;</code>）。</li>
+<li>当前 PPO 策略生成回复（<code>&quot;Once upon a time...&quot;</code>）。</li>
+<li>奖励模型为该回复计算标量奖励 $r_k$。</li>
+<li>利用该奖励通过 PPO 算法更新策略参数。</li>
+</ol>
+</li>
 </ul>
-<p>第一部分将首先深入 <strong>Step 1（SFT 阶段）</strong>。</p>
-<h3 id="slide-07sft-的两大核心要素训练数据与训练方法">Slide 07：SFT 的两大核心要素——训练数据与训练方法</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-07.jpg" alt="Slide 07" loading="lazy" /><figcaption>Slide 07</figcaption></figure>
-<p>SFT 由两大要素构成：</p>
+<p>底部标注：<strong>Part 1：监督微调（supervised finetuning）部分</strong>，引用 <code>[Ouyang 2022]</code>。</p>
+<h3 id="slide-07-sft-的核心构成要素">Slide 07 · SFT 的核心构成要素</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-07.jpg" alt="Slide 07：SFT 的两大核心要素——训练数据与训练方法" loading="lazy" /><figcaption>Slide 07：SFT 的两大核心要素——训练数据与训练方法</figcaption></figure>
+<p>监督微调（SFT）包含两大核心要素：</p>
 <ol>
-<li><strong>训练数据（The training data）</strong>：涵盖多任务学术指令集合（如上方左侧的 <strong>FLAN 微调任务图</strong>：包含 T0-SF 的 55 个数据集/193 个任务、Muffin 的 69 个数据集/80 个任务、CoT Reasoning 的 9 个数据集/9 个任务、Natural Instructions v2 的 372 个数据集/1554 个任务）以及社区众包对话数据（上方右侧的 <strong>Open Assistant</strong> 平台）。</li>
-<li><strong>训练方法（The method）</strong>：不仅包括标准的微调梯度下降，还涉及近年来工业界广泛采用的两阶段数据混合配方（如底部展示的 <strong>MiniCPM</strong> 稳定期与退火衰减期数据配比饼图）。</li>
-</ol>
-<h3 id="slide-08进一步拆解指令微调数据集">Slide 08：进一步拆解指令微调数据集</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-08.jpg" alt="Slide 08" loading="lazy" /><figcaption>Slide 08</figcaption></figure>
-<p>在见识过主要的指令数据类型之后，我们需要深挖指令微调数据集的两个关键工程细节：</p>
-<ol>
-<li><strong>这些数据集内部到底包含什么内容？</strong></li>
-<li><strong>构建“高性能”指令微调数据时，真正起决定性作用的因素是什么？</strong></li>
-</ol>
-<h3 id="slide-09开源世界-sft-数据的演进脉络">Slide 09：开源世界 SFT 数据的演进脉络</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-09.jpg" alt="Slide 09" loading="lazy" /><figcaption>Slide 09</figcaption></figure>
-<p>幻灯片展示了开源社区 SFT 数据集的 8 个代表性演进阶段：</p>
-<ol>
-<li><strong>FLAN</strong>：将传统 NLP 基准数据集模板化为指令格式。</li>
-<li><strong>Self-instruct</strong>（Wang et al.）：用语言模型自举生成指令、输入与输出。</li>
-<li><strong>Alpaca</strong>（Stanford）：基于 Self-instruct 与 <code>text-davinci-003</code> 低成本合成 52K 条指令数据。</li>
-<li><strong>ShareGPT / Vicuna</strong>：收集真实用户与 ChatGPT 的高质量多轮对话分享日志。</li>
-<li><strong>Open Assistant (OASST)</strong>：全球志愿者众包构建的多语言、树状多轮对话数据集。</li>
-<li><strong>WizardLM</strong>：提出 <strong>Evol-Instruct</strong>，通过深度演化（增加约束、推理步骤）与广度演化自动提升指令复杂度。</li>
-<li><strong>Tülu 3</strong>（AllenAI / UW）：全面开源配方、合成策略与多阶段后训练管线。</li>
-<li><strong>Nemotron（如 NVIDIA Nemotron Nano 2）与 Tool Use</strong>：当前前沿趋势已大幅转向<strong>工具调用（Tool Use）</strong>、代码代理（Agentic）与推理轨迹数据。</li>
-</ol>
-<h3 id="slide-10flan-随机样本剖析">Slide 10：FLAN 随机样本剖析</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-10.jpg" alt="Slide 10" loading="lazy" /><figcaption>Slide 10</figcaption></figure>
-<p>展示 FLAN 数据集中的 4 类典型样本，体现早期模板化 NLP 任务的特征：</p>
-<ol>
-<li><strong>邮件主题生成</strong>：输入邮件正文 <code>&quot;Stephanie - Can you finalize the attached...&quot;</code> + 指令 <code>&quot;Write a subject line for this email.&quot;</code> → 输出 <code>&quot;Ronald Chisholm LOI&quot;</code>。</li>
-<li><strong>新闻分类</strong>：输入路透社/美联社关于荷兰超市 Ahold 以 8.49 亿美元（<code>\$849 million</code>）出售西班牙业务给 Permira 的新闻 + 选项（World / Sports / Business / Science/Tech） → 输出 <code>&quot;Business&quot;</code>。</li>
-<li><strong>文章摘要/要点提取</strong>：输入一篇关于荷兰海牙春日运河、Mesdag 全景画与旅游攻略的长文，要求 <code>&quot;Write highlights for this article&quot;</code> → 输出 3 行精炼要点（海牙 1806 年前只是村庄、曾由拿破仑兄弟路易·波拿巴统治、藏有维米尔《戴珍珠耳环的少女》等）。</li>
-<li><strong>结构化数据转文本（Data-to-Text）</strong>：输入餐厅键值对（<code>name = Aromi, eatType = coffee shop, food = English, customer rating = 5 out of 5, area = city centre</code>） → 输出一句包含全部信息的自然语言描述。</li>
-</ol>
-<h3 id="slide-11alpaca-随机样本剖析">Slide 11：Alpaca 随机样本剖析</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-11.jpg" alt="Slide 11" loading="lazy" /><figcaption>Slide 11</figcaption></figure>
-<p>展示 Stanford Alpaca 中的 3 条典型样本，可见响应转向面向人类的直接问答与基础编程，但篇幅依然较短：</p>
-<ol>
-<li><strong>健康建议</strong>：<code>&quot;Give three tips for staying healthy.&quot;</code> → 给出均衡饮食、规律运动、充足睡眠 3 条建议。</li>
-<li><strong>概念解释</strong>：<code>&quot;What does 'algorithm' mean?&quot;</code> → 给出通俗定义与排序、寻路等应用举例。</li>
-<li><strong>基础代码编写</strong>：<code>&quot;Find the average number in a list.&quot;</code> → 给出 Python 函数 <code>avg_list(nums)</code> 及测试输出 <code># Output 6.4</code>。</li>
-</ol>
-<h3 id="slide-12openassistantoasst随机样本剖析">Slide 12：OpenAssistant（OASST）随机样本剖析</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-12.jpg" alt="Slide 12" loading="lazy" /><figcaption>Slide 12</figcaption></figure>
-<p>展示人工众包数据集 OpenAssistant 的 2 条样本，呈现出显著更长的篇幅、结构化条目与学术引用风格：</p>
-<ol>
-<li><strong>经济学概念写作</strong>：要求介绍劳动力市场中的“买方垄断（monopsony）”并引用相关研究 → 模型给出了完整定义、劳动力市场工资议价机制分析，并在末尾列出了规范学术文献引用（<em>Bivens, J., &amp; Mishel, L. (2013), Journal of Economic Perspectives, 27(3), 57-78</em>）。</li>
-<li><strong>生活场景建议</strong>：为小学生设计低成本有趣的科学实验 → 回复列出 8 项详细方案（自制熔岩灯、太阳能烤箱烤棉花糖夹心饼干、磁铁实验等）并附带分步操作指南。</li>
-</ol>
-<h3 id="slide-13nemotron-sft-opencode-v1-工具调用与智能体样本">Slide 13：Nemotron-SFT-OpenCode-v1 工具调用与智能体样本</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-13.jpg" alt="Slide 13" loading="lazy" /><figcaption>Slide 13</figcaption></figure>
-<p>展示现代 SFT 数据（以 <strong>NVIDIA Nemotron-SFT-OpenCode-v1</strong> 为代表）的全新形态——结构化 JSON 与智能体工具调用（Agentic Tool Calls）：</p>
-<ol>
-<li><strong>JavaScript 异步编程问答</strong>：用户询问 <code>async/await</code> 与 <code>.then()</code> 的区别及选用原则。Assistant 回复不再只是纯文本，而是包含 <code>&quot;content&quot;</code> 思考说明（遵循 <code>AGENTS.md</code> 规范）以及 <code>&quot;tool_calls&quot;</code> 数组（调用名为 <code>&quot;skill&quot;</code> 的函数，参数 <code>{&quot;name&quot;: &quot;bash-skills&quot;}</code>）。</li>
-<li><strong>计算器应用数据类型选型</strong>：用户询问初学者向计算器应采用整数还是浮点数。Assistant 同样生成带有任务规划的 <code>&quot;tool_calls&quot;</code>，调用 <code>&quot;todowrite&quot;</code> 工具创建包含 4 个子任务（审阅 <code>AGENTS.md</code>、分析整数与浮点权衡、检查可用技能、给出推荐）的 JSON 待办清单，标注优先级（<code>high</code> / <code>medium</code>）与状态（<code>in_progress</code> / <code>pending</code>）。</li>
-</ol>
-<h3 id="slide-14不同代际-sft-数据集究竟在发生什么变化">Slide 14：不同代际 SFT 数据集究竟在发生什么变化？</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-14.jpg" alt="Slide 14" loading="lazy" /><figcaption>Slide 14</figcaption></figure>
-<p>横向对比上述数据集，可以提炼出三个核心演进维度：</p>
+<li><strong>训练数据（The training data）</strong>：
 <ul>
-<li><strong>“健谈度 / 风格”（Chattiness）</strong>：FLAN 的数据虽然客观有效，但真实用户并不想和冷冰冰的 NLP 基准测试题对话；后续数据集显著转向更长、更具交互感的详细回复。</li>
-<li><strong>信息细节（Detail）</strong>：以 OASST 为代表的数据集在事实性知识细节上走得更远；但正如我们很快会看到的，这既可能是优势，也可能是诱发幻觉的隐患（双刃剑）。</li>
-<li><strong>工具使用（Tool use）</strong>：近一两年来，SFT 数据的重心正急剧向工具调用与智能体（Agentic）下游应用迁移。</li>
-</ul>
-<h3 id="slide-15跨数据集观察到的显性与隐性维度">Slide 15：跨数据集观察到的显性与隐性维度</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-15.jpg" alt="Slide 15" loading="lazy" /><figcaption>Slide 15</figcaption></figure>
-<p>除了直观的内容差异，这些数据集在以下维度上存在巨大分化：</p>
+<li><strong>左图（FLAN 微调任务全景）</strong>：汇总了四大类结构化 NLP 指令微调集合：
 <ul>
-<li><strong>显性风格维度</strong>：回复长度与项目符号（Bullet points）的使用（风格差异）；参考文献及其他复杂事实知识。</li>
-<li><strong>隐性但至关重要的维度</strong>：数据规模（Scale）与安全性（Safety）。</li>
+<li><strong>T0-SF</strong>：常识推理、问题生成、闭卷问答、对抗问答、抽取式问答、标题/上下文生成、主题分类、结构化数据转文本等（55 个数据集、14 个类别、193 项任务）。</li>
+<li><strong>Muffin</strong>：自然语言推理、代码指令生成、程序合成、对话上下文生成、闭卷问答、对话问答、代码修复等（69 个数据集、27 个类别、80 项任务）。</li>
+<li><strong>CoT (Reasoning)</strong>：算术推理、常识推理、隐式推理、解释生成、句子组合等（9 个数据集、1 个类别、9 项任务）。</li>
+<li><strong>Natural Instructions v2</strong>：因果分类、常识推理、命名实体识别、毒性语言检测、问答、问题生成、程序执行、文本分类等（372 个数据集、108 个类别、1,554 项任务）。</li>
 </ul>
-<p>接下来几页将逐一量化这些因素究竟如何影响微调后的模型表现。</p>
-<h3 id="slide-16数据与模型中的风格差异长度与对话轮数统计">Slide 16：数据与模型中的风格差异（长度与对话轮数统计）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-16.jpg" alt="Slide 16" loading="lazy" /><figcaption>Slide 16</figcaption></figure>
-<p>引用 <strong>Wang et al. (2023)</strong> 的 Table 1，统计了 12 个主流指令微调数据集（其中 CoT 与 FLAN V2 各自采样 100K 条以对齐规模）的平均对话轮数（$\bar{N}_{\text{rounds}}$）、平均提示词长度（$\bar{L}_{\text{prompt}}$）与平均回复长度（$\bar{L}_{\text{completion}}$）：</p>
+</li>
+<li><strong>右图（Open Assistant 社区平台）</strong>：以众包对话方式构建开源助手数据，页面标语写着：“我们相信自己能够掀起一场变革。就像 Stable Diffusion 帮助世界以全新方式创作艺术与图像一样，我们希望通过提供卓越的对话式 AI 来改善世界。”</li>
+</ul>
+</li>
+<li><strong>训练方法（The method）</strong>：
+<ul>
+<li>底部展示了 <strong>MiniCPM</strong> 稳定期（Data Mixture of Stable Stage）与衰减期（Data Mixture of Decay Stage）的数据混合配比饼图，预示现代 SFT 不仅包含标准梯度下降，更演进出了在退火阶段混入指令数据的“中训练”配方。</li>
+</ul>
+</li>
+</ol>
+<h3 id="slide-08-深入剖析指令微调数据">Slide 08 · 深入剖析指令微调数据</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-08.jpg" alt="Slide 08：指令微调数据集的两个核心问题" loading="lazy" /><figcaption>Slide 08：指令微调数据集的两个核心问题</figcaption></figure>
+<p>我们在前序内容中已经见过几种主要的指令数据类型，接下来重点深入讨论关于指令微调数据集的两个关键问题：</p>
+<ol>
+<li><strong>这些数据集内部究竟装的是什么内容？</strong>（What's actually inside these datasets?）</li>
+<li><strong>在构建“高性能”指令微调数据时，哪些因素真正起决定作用？</strong>（What matters in building 'high performance' instruction tuning data?）</li>
+</ol>
+<h3 id="slide-09-开源世界-sft-数据的演进脉络">Slide 09 · 开源世界 SFT 数据的演进脉络</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-09.jpg" alt="Slide 09：开源世界 SFT 数据的八个演进阶段" loading="lazy" /><figcaption>Slide 09：开源世界 SFT 数据的八个演进阶段</figcaption></figure>
+<p>本页以 8 个代表性项目串联起开源社区 SFT 数据的演进路线：</p>
+<ol>
+<li><strong>FLAN</strong>：将海量传统 NLP 基准数据集转换为统一的指令微调任务集合。</li>
+<li><strong>Self-instruct</strong>：Wang et al. 提出 <em>SELF-INSTRUCT: Aligning Language Models with Self-Generated Instructions</em>（华盛顿大学、AI2 等），探索用语言模型自举生成指令数据。</li>
+<li><strong>Alpaca</strong>：Stanford Alpaca 项目，基于 Self-instruct 方法低成本构建指令数据集。</li>
+<li><strong>ShareGPT / Vicuna</strong>：收集真实用户分享的 ChatGPT 多轮对话记录用于训练开源对话模型。</li>
+<li><strong>Open Assistant</strong>：全球志愿者协作众包构建的开源多轮对话指令数据集。</li>
+<li><strong>WizardLM</strong>：提出指令演化框架（图示包含深度演化 In-Depth Evolving、广度演化 In-Breadth Evolving 与淘汰机制 Instruction Eliminator），自动迭代生成高难度指令池。</li>
+<li><strong>Tulu3</strong>：AI2 与华盛顿大学发布的 <em>Tülu 3: Pushing Frontiers in Open Language Model Post-Training</em>，系统公开了现代开源后训练数据与配方。</li>
+<li><strong>Nemotron / Tool use etc.</strong>：图示为 NVIDIA <em>Nemotron Nano 2: An Accurate and Efficient Hybrid Mamba-Transformer Reasoning Model</em>，标志着当代 SFT 数据正向<strong>工具调用</strong>（Tool Use）、推理与智能体（Agentic）轨迹快速迁移。</li>
+</ol>
+<h3 id="slide-10-flan-随机样本示例">Slide 10 · FLAN 随机样本示例</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-10.jpg" alt="Slide 10：FLAN 数据集随机样本对照表" loading="lazy" /><figcaption>Slide 10：FLAN 数据集随机样本对照表</figcaption></figure>
+<p>本页以双列表格呈现了 <strong>FLAN</strong> 数据集中的 4 条随机抽样样本（左列为输入提示词，右列为目标输出）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">数据集</th>
-<th style="text-align:left">数据来源</th>
-<th style="text-align:center">样本数</th>
-<th style="text-align:center">$\bar{N}_{\text{rounds}}$</th>
-<th style="text-align:center">$\bar{L}_{\text{prompt}}$</th>
-<th style="text-align:center">$\bar{L}_{\text{completion}}$</th>
+<th style="text-align:left">输入提示词（Prompt）</th>
+<th style="text-align:left">目标输出（Target）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left">SuperNI</td>
-<td style="text-align:left">NLP 数据集 + 人工指令</td>
-<td style="text-align:center">96,913</td>
-<td style="text-align:center">1.0</td>
-<td style="text-align:center">291.1</td>
-<td style="text-align:center">38.7</td>
+<td style="text-align:left">Stephanie——你能把附件定稿并拿去签字吗？我需要先草签，但最终需要 Brad Richter 签字。谢谢。请为这封邮件写一个主题行。</td>
+<td style="text-align:left">Ronald Chisholm 意向书（Ronald Chisholm LOI）</td>
 </tr>
 <tr>
-<td style="text-align:left">CoT</td>
-<td style="text-align:left">NLP 数据集 + 人工 CoT</td>
-<td style="text-align:center">100,000</td>
-<td style="text-align:center">1.0</td>
-<td style="text-align:center">266.0</td>
-<td style="text-align:center">53.2</td>
+<td style="text-align:left">Ahold 将把西班牙业务出售给 Permira（美联社）——美联社消息，荷兰连锁超市巨头 Ahold 为精简全球业务并削减债务，周日表示将以约 <code>#36;849 million</code>（注：原文保留了 HTML 实体转义残留，即 8.49 亿美元）的价格向 Permira Funds 出售其在西班牙的资产。这段文字属于什么主题？选项：- 世界 - 体育 - 商业 - 科技</td>
+<td style="text-align:left">商业（Business）</td>
 </tr>
 <tr>
-<td style="text-align:left">Flan V2</td>
-<td style="text-align:left">NLP 数据集 + 人工指令</td>
-<td style="text-align:center">100,000</td>
-<td style="text-align:center">1.0</td>
-<td style="text-align:center">355.7</td>
-<td style="text-align:center">31.2</td>
+<td style="text-align:left">请为这篇文章撰写要点摘要：沿着绿树成荫的大道漫步，经过典型的荷兰阶梯山墙建筑、成片的番红花地毯，偶有骑行者悄然掠过，阳光在运河水面上跳跃——我想不出比海牙更适合度过春日周末的地方了。[…] 荷兰最珍视的殖民地显然曾由海牙（又称“印度尼西亚的寡妇”）管辖。到了夏天，Veenkade 畔出色的 Grapes &amp; Olives 与 Café de Bieb 餐厅将在新修缮的运河段推出游船，并安排音乐与乘船游览，其中包括参观 Kompaan 啤酒厂（我可以为其产品打包票）。我的艺术盛宴在全景博物馆（Panorama）画上句号——那是 Hendrik Mesdag 绘制的一幅高达 14 英尺的环形全景画，描绘了海牙海滨胜地席凡宁根（Scheveningen）。我乘 15 分钟电车直达海滨，在港口的 Catch by Simonis 大快朵颐扇贝与比目鱼。海牙又收获了一名新粉丝。英国航空（0844 493 0787，www.ba.com）执飞鹿特丹海牙机场（距市区半小时出租车车程），往返票价 100 英镑起。如需预约 Remco Dörr 导览，请发邮件至 remco.dorr@hotmail.com。Carlton Ambassador 酒店（00 31 70 363 0363，www.carlton.nl/ambassador）双人间仅住宿 84 英镑起。更多荷兰旅游资讯见 www.holland.com。</td>
+<td style="text-align:left">作为最鲜为人知的荷兰城市，海牙在 1806 年前只是一座村庄。它的崛起归功于曾在此统治的拿破仑之弟路易·波拿巴。这座城市拥有丰富的艺术珍藏，包括维米尔的《戴珍珠耳环的少女》。</td>
 </tr>
 <tr>
-<td style="text-align:left">Dolly</td>
-<td style="text-align:left">人工从零撰写</td>
-<td style="text-align:center">15,011</td>
-<td style="text-align:center">1.0</td>
-<td style="text-align:center">118.1</td>
-<td style="text-align:center">91.3</td>
-</tr>
-<tr>
-<td style="text-align:left">Open Assistant 1</td>
-<td style="text-align:left">人工从零撰写</td>
-<td style="text-align:center">34,795</td>
-<td style="text-align:center">1.6</td>
-<td style="text-align:center">34.8</td>
-<td style="text-align:center">212.5</td>
-</tr>
-<tr>
-<td style="text-align:left">Self-instruct</td>
-<td style="text-align:left">原生 GPT-3 生成</td>
-<td style="text-align:center">82,439</td>
-<td style="text-align:center">1.0</td>
-<td style="text-align:center">41.5</td>
-<td style="text-align:center">29.3</td>
-</tr>
-<tr>
-<td style="text-align:left">Unnatural Instructions</td>
-<td style="text-align:left">Davinci-002 生成</td>
-<td style="text-align:center">68,478</td>
-<td style="text-align:center">1.0</td>
-<td style="text-align:center">107.8</td>
-<td style="text-align:center">23.6</td>
-</tr>
-<tr>
-<td style="text-align:left">Alpaca</td>
-<td style="text-align:left">Davinci-003 生成</td>
-<td style="text-align:center">52,002</td>
-<td style="text-align:center">1.0</td>
-<td style="text-align:center">27.8</td>
-<td style="text-align:center">64.6</td>
-</tr>
-<tr>
-<td style="text-align:left">Code-Alpaca</td>
-<td style="text-align:left">Davinci-003 生成</td>
-<td style="text-align:center">20,022</td>
-<td style="text-align:center">1.0</td>
-<td style="text-align:center">35.6</td>
-<td style="text-align:center">67.8</td>
-</tr>
-<tr>
-<td style="text-align:left">GPT4-Alpaca</td>
-<td style="text-align:left">Davinci-003 + GPT-4 生成</td>
-<td style="text-align:center">52,002</td>
-<td style="text-align:center">1.0</td>
-<td style="text-align:center">28.0</td>
-<td style="text-align:center">161.8</td>
-</tr>
-<tr>
-<td style="text-align:left">Baize</td>
-<td style="text-align:left">ChatGPT 生成</td>
-<td style="text-align:center">210,311</td>
-<td style="text-align:center">3.1</td>
-<td style="text-align:center">17.6</td>
-<td style="text-align:center">52.8</td>
-</tr>
-<tr>
-<td style="text-align:left">ShareGPT</td>
-<td style="text-align:left">用户提示词 + 各模型真实回复</td>
-<td style="text-align:center">168,864</td>
-<td style="text-align:center">3.2</td>
-<td style="text-align:center">71.0</td>
-<td style="text-align:center"><strong>357.8</strong></td>
+<td style="text-align:left">以下是一家餐厅的数据：<code>name = Aromi</code>，<code>eatType = coffee shop</code>，<code>food = English</code>，<code>customer rating = 5 out of 5</code>，<code>area = city centre</code>。请写一个包含上述餐厅数据的句子。</td>
+<td style="text-align:left">在市中心有一家名叫 Aromi 的咖啡馆，顾客评分为 5 分（满分 5 分），供应英式餐饮。</td>
 </tr>
 </tbody>
 </table></div>
-<p>数据清晰显示：不同数据集的平均回复长度相差超过 <strong>15 倍</strong>（从 Unnatural Instructions 的 23.6 到 ShareGPT 的 357.8）。</p>
-<h3 id="slide-17基于偏好的评估中风格列表与长度影响巨大">Slide 17：基于偏好的评估中，风格（列表与长度）影响巨大</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-17.jpg" alt="Slide 17" loading="lazy" /><figcaption>Slide 17</figcaption></figure>
-<p>引用 <strong>Dubois et al. (2023)</strong>（AlpacaFarm）的实证图：无论是<strong>人类标注员</strong>（蓝色方块）还是 <strong>GPT-4 模拟评估器</strong>（橙色圆点/绿色菱形），在进行成对偏好评估时都表现出极强的表面风格偏好：</p>
+<h3 id="slide-11-alpaca-随机样本示例">Slide 11 · Alpaca 随机样本示例</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-11.jpg" alt="Slide 11：Alpaca 数据集随机样本对照表" loading="lazy" /><figcaption>Slide 11：Alpaca 数据集随机样本对照表</figcaption></figure>
+<p>本页展示了 <strong>Alpaca</strong> 数据集中的 3 条随机抽样样本：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">输入提示词（Prompt）</th>
+<th style="text-align:left">目标输出（Target）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">给出三条保持健康的建议。</td>
+<td style="text-align:left">1. 保持均衡饮食，确保摄入充足的水果和蔬菜。2. 定期锻炼，让身体保持活跃与强健。3. 保证充足睡眠，并维持规律的作息时间表。</td>
+</tr>
+<tr>
+<td style="text-align:left">“算法（algorithm）”是什么意思？</td>
+<td style="text-align:left">算法是用于解决问题或达成目标的一组循序渐进的指令。它是一个将复杂任务拆解为更小、更易管理步骤的过程。算法可用于寻找两点之间的最短路径、对数据进行排序，或在几秒钟内从庞大的数据库中提取呈现数据。</td>
+</tr>
+<tr>
+<td style="text-align:left">求列表中数字的平均值。</td>
+<td style="text-align:left">见下方代码示例</td>
+</tr>
+</tbody>
+</table></div>
+<p>第三条样本的完整目标代码输出如下：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">avg_list</span>(<span class="hljs-params">nums</span>):
+    total = <span class="hljs-number">0</span>
+    <span class="hljs-keyword">for</span> n <span class="hljs-keyword">in</span> nums:
+        total += n
+    <span class="hljs-keyword">return</span> total / <span class="hljs-built_in">len</span>(nums)
+
+<span class="hljs-built_in">print</span>(avg_list([<span class="hljs-number">4</span>, <span class="hljs-number">3</span>, <span class="hljs-number">6</span>, <span class="hljs-number">10</span>, <span class="hljs-number">8</span>]))  <span class="hljs-comment"># Output 6.4</span>
+</code></pre>
+<p>（注：原幻灯片中该代码被压缩为单行文本 <code>def avg_list(nums): total = 0 for n in nums: total += n return total / len(nums) print(avg_list([4, 3, 6, 10, 8])) # Output 6.4</code>。）</p>
+<h3 id="slide-12-openassistant-随机样本示例">Slide 12 · OpenAssistant 随机样本示例</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-12.jpg" alt="Slide 12：OpenAssistant 数据集随机样本对照表" loading="lazy" /><figcaption>Slide 12：OpenAssistant 数据集随机样本对照表</figcaption></figure>
+<p>本页展示了 <strong>OpenAssistant</strong> 数据集中的 2 条随机抽样样本，可以看到回复长度、专业深度与对话感明显增强：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">输入提示词（Prompt）</th>
+<th style="text-align:left">目标输出（Target）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">你能写一段简短介绍，说明经济学中“买方垄断（monopsony）”一词的相关性吗？请使用劳动力市场中潜在买方垄断的例子，并引用相关研究。</td>
+<td style="text-align:left">“买方垄断（Monopsony）”指某种特定商品或服务仅存在单一买方的市场结构。在经济学中，该术语与劳动力市场尤为相关——买方垄断雇主对其雇员的工资和工作条件拥有显著的支配权。[…] 总体而言，买方垄断概念对于理解劳动力市场的动态以及市场势力对劳动者的影响至关重要。仍需进一步研究以弄清买方垄断对经济的影响程度，并制定应对该问题的政策。<strong>参考文献</strong>：Bivens, J., &amp; Mishel, L. (2013). <em>The Pay of Corporate Executives and Financial Professionals as Evidence of Rents in Top 1 Percent Incomes</em>. Journal of Economic Perspectives, 27(3), 57-78.</td>
+</tr>
+<tr>
+<td style="text-align:left">我的孩子需要做一个小学科学项目，有哪些便宜又有趣的项目可以做？</td>
+<td style="text-align:left">小学生可以做很多既便宜又有趣的科学项目！这里有几个点子：1. 制作自制熔岩灯：在透明塑料瓶中装入水和植物油，滴入几滴食用色素，再投入一片 Alka-Seltzer 泡腾片。化学反应会让气泡像熔岩灯一样上下翻涌。[…] 7. 制作太阳能烤箱：用披萨盒、铝箔和保鲜膜做一个太阳能烤箱，可以烤棉花糖夹心饼干（s'mores）或其他小零食。8. 探索磁铁：用磁铁和各种物品让孩子实验磁力，观察哪些物体能被磁铁吸引、哪些不能。以上只是启发灵感的几个点子！只要利用家居常见物品加上一点创意，孩子还能做出更多便宜又有趣的科学项目。</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="slide-13-nemotron-sft-opencode-v1-工具调用样本示例">Slide 13 · Nemotron-SFT-OpenCode-v1 工具调用样本示例</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-13.jpg" alt="Slide 13：Nemotron-SFT-OpenCode-v1 样本与工具调用 JSON" loading="lazy" /><figcaption>Slide 13：Nemotron-SFT-OpenCode-v1 样本与工具调用 JSON</figcaption></figure>
+<p>本页展示了现代智能体 SFT 数据集 <strong>Nemotron-SFT-OpenCode-v1</strong> 中的 2 条样本，回复不再是纯文本，而是遵循 <code>AGENTS.md</code> 规范发起结构化 <code>tool_calls</code> 的助手消息：</p>
 <ul>
-<li><strong>对列表（Lists）的偏好</strong>：图中显示无论人类还是模型评估者，带列表格式的回复胜率普遍集中在 <strong>60%–65%</strong> 左右（远超 50% 随机基准）。</li>
-<li><strong>对更长输出（Longer outputs）的偏好</strong>：横轴为“偏好更长输出的百分比（%）”，各类人类与 AI 评估者对更长回复的偏好率高达 <strong>55%–75%+</strong>。这意味着开源榜单上的“偏好胜率”极易被输出长度与排版格式所左右。</li>
-</ul>
-<h3 id="slide-18客观基准测试benchmarks的表现又如何">Slide 18：客观基准测试（Benchmarks）的表现又如何？</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-18.jpg" alt="Slide 18" loading="lazy" /><figcaption>Slide 18</figcaption></figure>
-<p>引用 <strong>Wang et al. (2023)</strong> 的 Table 3，将 <strong>Vanilla LLaMA 13B</strong> 作为基线（灰色行），用蓝色标注微调后提升的指标、橙色标注微调后下降的指标，全面对比各指令数据集在 6 类基准上的表现（MMLU 事实性、GSM 推理、BBH 推理、TydiQA 多语言、Codex-Eval 编程、AlpacaEval 开放对话胜率及均值）：</p>
+<li><strong>样本 1</strong>：
 <ul>
-<li><strong>单一数据集的剧烈偏科与负迁移</strong>：例如 <code>+SuperNI</code> 将 TydiQA 推至最高 <code>50.2</code>、MMLU 提至 <code>49.7</code>，却把 GSM 数学推理从 <code>14.5</code> 暴跌至 <code>4.0</code>、BBH 从 <code>39.3</code> 跌至 <code>4.5</code>；<code>+Self-instruct</code> 导致 MMLU 跌至 <code>30.4</code>、Codex-Eval 从 <code>28.6</code> 跌至 <code>12.5</code>；<code>+ShareGPT</code> 虽在开放式 AlpacaEval 上取得最高胜率 <code>70.5%</code>（均分 <code>42.0</code>），但在 TydiQA 多语言上跌至 <code>30.5</code>。</li>
-<li><strong>混合配方优势明显</strong>：<code>+Human data mix.</code> 均分达 <code>39.2</code>，而将人工数据与 GPT 生成数据混合的 <strong><code>+Human+GPT data mix.</code></strong> 取得全场最高的平均分 <strong><code>45.2</code></strong>（MMLU <code>49.3</code>、GSM <code>40.5</code>、BBH <code>43.3</code>），证明多样化混合配比远胜单一样本源。</li>
-</ul>
-<h3 id="slide-19参考文献复杂知识与事实性拷问">Slide 19：参考文献、复杂知识与事实性拷问</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-19.jpg" alt="Slide 19" loading="lazy" /><figcaption>Slide 19</figcaption></figure>
-<p>回到 Slide 12 中 OpenAssistant 关于“买方垄断（monopsony）”并引用 <code>Bivens, J., &amp; Mishel, L. (2013)</code> 的训练样本，提出一个深层机理问题——<strong>这条训练样本到底在教模型什么？</strong></p>
-<ol>
-<li>它是在教模型关于学者 <code>Bivens J &amp; Mishel, L.</code> 的具体论文知识吗？</li>
-<li>还是在教模型“当用户要求引用文献时，输出一段看起来像参考文献的格式”？</li>
-</ol>
-<p>关键疑问在于：<strong>通过什么机制实现？如果模型底层权重根本不知道某篇文献，微调它去输出引用会发生什么？</strong></p>
-<h3 id="slide-20知识提取行为克隆与微调幻觉schulman-amp-gekhman">Slide 20：知识提取、行为克隆与微调幻觉（Schulman &amp; Gekhman）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-20.jpg" alt="Slide 20" loading="lazy" /><figcaption>Slide 20</figcaption></figure>
-<p>业内流传一条著名经验法则（Folklore）：<strong>在模型“本不知道的事实”上做微调，会诱发模型产生幻觉（Hallucination）。</strong> 幻灯片展示两项经典证据：</p>
-<ol>
-<li><strong>左图 [Schulman 2023]《幻觉与行为克隆（Hallucination and Behavior Cloning）》</strong>：
-<ul>
-<li>将神经网络的概念模型视作权重中存储了一张带有置信度的“知识图谱”，小规模微调只是在学习一个操作该知识图谱并输出 Token 的简单函数。</li>
-<li>若微调目标中的正确答案<strong>不在</strong>模型自身的知识图谱中（例如标注员知道电影《游侠索罗》（<em>Solo</em>）是《星战》衍生片但基座模型不知道），强行行为克隆 <code>Q: 围绕汉·索罗的衍生电影叫什么？ A: Solo</code> 实际上是在<strong>教会神经网络编造（幻觉）</strong>。</li>
-<li>反之，若模型其实知道某事实而标注员不知道、强行标注为 <code>&quot;I don't know&quot;</code>，则会教会模型隐瞒已有信息。</li>
+<li><strong>用户输入</strong>：在 JavaScript 中处理 Promise 时，使用 <code>async/await</code> 与 <code>.then()</code> 的关键区别是什么？从可读性和错误处理角度出发，何时应优先选择其中一种方式？</li>
+<li><strong>模型目标输出</strong>：</li>
 </ul>
 </li>
-<li><strong>右图 [Gekhman et al. 2023]</strong>：
+</ul>
+<pre><code class="hljs language-json"><span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">&quot;role&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;assistant&quot;</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;content&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;I&#x27;ll analyze the key differences between `async/await` and `.then()` for handling promises in JavaScript based on the provided AGENTS.md instructions.&quot;</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;tool_calls&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span>
+    <span class="hljs-punctuation">{</span>
+      <span class="hljs-attr">&quot;id&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;call_132a55728f6c498fbeac3b95&quot;</span><span class="hljs-punctuation">,</span>
+      <span class="hljs-attr">&quot;type&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;function&quot;</span><span class="hljs-punctuation">,</span>
+      <span class="hljs-attr">&quot;function&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span>
+        <span class="hljs-attr">&quot;name&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;skill&quot;</span><span class="hljs-punctuation">,</span>
+        <span class="hljs-attr">&quot;arguments&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;{\&quot;name\&quot;:\&quot;bash-skills\&quot;}&quot;</span>
+      <span class="hljs-punctuation">}</span>
+    <span class="hljs-punctuation">}</span>
+  <span class="hljs-punctuation">]</span>
+<span class="hljs-punctuation">}</span>
+</code></pre>
 <ul>
-<li>上半部分曲线展示训练集准确率：模型在前 10 个 Epoch 迅速学会 <strong>已知事实（Train Known）</strong>，直到第 10 个 Epoch 之后才开始缓慢死记硬背 <strong>未知事实（Train Unknown）</strong>。</li>
-<li>下半部分展示验证集准确率（Dev Accuracy）：恰好在 <strong>Epoch 10</strong>（开始过拟合/死记硬背未知事实的虚线处）达到峰值（约 <code>43.5%</code>），随后一路下滑至 <code>40%</code> 以下。</li>
+<li><strong>样本 2</strong>：
+<ul>
+<li><strong>用户输入</strong>：我正在构建一个简单的计算器应用，需要决定所有计算是统一采用整数还是浮点数。两种方案各自有哪些权衡？对于一个处理基础算术运算、面向初学者的计算器，你推荐哪一种？</li>
+<li><strong>模型目标输出</strong>：</li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs language-json"><span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">&quot;role&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;assistant&quot;</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;content&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;I&#x27;ll help you decide between integers and floating-point numbers for your calculator app. Let me analyze the trade-offs and provide a recommendation based on the requirements in AGENTS.md.&quot;</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;tool_calls&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span>
+    <span class="hljs-punctuation">{</span>
+      <span class="hljs-attr">&quot;id&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;call_b06182c280514fc7bd1d3ae4&quot;</span><span class="hljs-punctuation">,</span>
+      <span class="hljs-attr">&quot;type&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;function&quot;</span><span class="hljs-punctuation">,</span>
+      <span class="hljs-attr">&quot;function&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span>
+        <span class="hljs-attr">&quot;name&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;todowrite&quot;</span><span class="hljs-punctuation">,</span>
+        <span class="hljs-attr">&quot;arguments&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;{\&quot;todos\&quot;:[{\&quot;content\&quot;:\&quot;Review the AGENTS.md file for calculator data typerequirements\&quot;,\&quot;id\&quot;:\&quot;1\&quot;,\&quot;priority\&quot;:\&quot;high\&quot;,\&quot;status\&quot;:\&quot;in_progress\&quot;},{\&quot;content\&quot;:\&quot;Analyze trade-offs between integers and floating-point numbers\&quot;,\&quot;id\&quot;:\&quot;2\&quot;,\&quot;priority\&quot;:\&quot;high\&quot;,\&quot;status\&quot;:\&quot;pending\&quot;},{\&quot;content\&quot;:\&quot;Check available skills for relevant guidance\&quot;,\&quot;id\&quot;:\&quot;3\&quot;,\&quot;priority\&quot;:\&quot;medium\&quot;,\&quot;status\&quot;:\&quot;pending\&quot;},{\&quot;content\&quot;:\&quot;Provide recommendation for beginner-friendly calculator\&quot;,\&quot;id\&quot;:\&quot;4\&quot;,\&quot;priority\&quot;:\&quot;high\&quot;,\&quot;status\&quot;:\&quot;pending\&quot;}]}&quot;</span>
+      <span class="hljs-punctuation">}</span>
+    <span class="hljs-punctuation">}</span>
+  <span class="hljs-punctuation">]</span>
+<span class="hljs-punctuation">}</span>
+</code></pre>
+<h3 id="slide-14-这些数据集之间发生了哪些变化">Slide 14 · 这些数据集之间发生了哪些变化？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-14.jpg" alt="Slide 14：不同代际 SFT 数据集的三大演进维度" loading="lazy" /><figcaption>Slide 14：不同代际 SFT 数据集的三大演进维度</figcaption></figure>
+<p>对比从 FLAN 到 Nemotron 的演进过程，可以看到三大显著变化维度：</p>
+<ul>
+<li><strong>对话感 / 话痨程度（“Chattiness”）</strong>：FLAN 通常是完全合法有效的数据，但人类用户并不想跟一个生硬的 NLP 基准测试题库聊天。后来的数据集逐步转向更长、更详尽的自然对话式回复。</li>
+<li><strong>细节丰富度（Detail）</strong>：OpenAssistant（OASST）会深入展开各类事实性知识细节。正如接下来所见，这既可能是优势，也可能埋下隐患。</li>
+<li><strong>工具使用（Tool use）</strong>：近一两年来，SFT 的重心正大幅转向工具调用以及面向下游智能体（Agentic）的应用场景。</li>
+</ul>
+<h3 id="slide-15-跨数据集观察到的核心维度总结">Slide 15 · 跨数据集观察到的核心维度总结</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-15.jpg" alt="Slide 15：SFT 数据集显性与隐性关键变量" loading="lazy" /><figcaption>Slide 15：SFT 数据集显性与隐性关键变量</figcaption></figure>
+<p>上述数据集在多个维度上存在显著差异：</p>
+<ul>
+<li><strong>肉眼可见的表面特征</strong>：
+<ul>
+<li>回复长度与分点列表（风格差异，style variations）。</li>
+<li>参考文献引用及其他复杂事实知识。</li>
+</ul>
+</li>
+<li><strong>不那么直观但同样关键的维度</strong>：
+<ul>
+<li>数据规模（Scale）。</li>
+<li>安全性（Safety）。</li>
+</ul>
+</li>
+</ul>
+<p>接下来核心要回答的问题是：<strong>这些因素究竟如何影响最终训练出的模型？</strong></p>
+<h3 id="slide-16-数据与模型中的风格差异">Slide 16 · 数据与模型中的风格差异</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-16.jpg" alt="Slide 16：Wang et al. 2023 各指令数据集规模与长度统计表" loading="lazy" /><figcaption>Slide 16：Wang et al. 2023 各指令数据集规模与长度统计表</figcaption></figure>
+<p>不同数据集与模型在回复长度上存在<strong>极大差异</strong>（Models vary <em>a lot</em> in response length）。</p>
+<p>本页引用 <strong>Wang et al. (2023)</strong> 的 Table 1（注：CoT 与 FLAN V2 被采样至 100K 以对齐其他数据集规模），完整统计了 12 个主流指令数据集的来源、样本量、平均对话轮数 $\bar{N}_{\text{rounds}}$、平均提示词长度 $\bar{L}_{\text{prompt}}$ 以及平均回复长度 $\bar{L}_{\text{completion}}$：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">数据集（Datasets）</th>
+<th style="text-align:left">来源（Sourced from）</th>
+<th style="text-align:right">样本数（# Instances）</th>
+<th style="text-align:right">平均轮数 $\bar{N}_{\text{rounds}}$</th>
+<th style="text-align:right">平均提示长度 $\bar{L}_{\text{prompt}}$</th>
+<th style="text-align:right">平均回复长度 $\bar{L}_{\text{completion}}$</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">SuperNI [48]</td>
+<td style="text-align:left">NLP 数据集 + 人工编写指令</td>
+<td style="text-align:right">96,913</td>
+<td style="text-align:right">1.0</td>
+<td style="text-align:right">291.1</td>
+<td style="text-align:right">38.7</td>
+</tr>
+<tr>
+<td style="text-align:left">CoT [50]</td>
+<td style="text-align:left">NLP 数据集 + 人工编写思维链</td>
+<td style="text-align:right">100,000</td>
+<td style="text-align:right">1.0</td>
+<td style="text-align:right">266.0</td>
+<td style="text-align:right">53.2</td>
+</tr>
+<tr>
+<td style="text-align:left">Flan V2 [31]</td>
+<td style="text-align:left">NLP 数据集 + 人工编写指令</td>
+<td style="text-align:right">100,000</td>
+<td style="text-align:right">1.0</td>
+<td style="text-align:right">355.7</td>
+<td style="text-align:right">31.2</td>
+</tr>
+<tr>
+<td style="text-align:left">Dolly [12]</td>
+<td style="text-align:left">人工从零撰写</td>
+<td style="text-align:right">15,011</td>
+<td style="text-align:right">1.0</td>
+<td style="text-align:right">118.1</td>
+<td style="text-align:right">91.3</td>
+</tr>
+<tr>
+<td style="text-align:left">Open Assistant 1 [26]</td>
+<td style="text-align:left">人工从零撰写</td>
+<td style="text-align:right">34,795</td>
+<td style="text-align:right">1.6</td>
+<td style="text-align:right">34.8</td>
+<td style="text-align:right">212.5</td>
+</tr>
+<tr>
+<td style="text-align:left">Self-instruct [47]</td>
+<td style="text-align:left">原生 GPT-3 LM 生成</td>
+<td style="text-align:right">82,439</td>
+<td style="text-align:right">1.0</td>
+<td style="text-align:right">41.5</td>
+<td style="text-align:right">29.3</td>
+</tr>
+<tr>
+<td style="text-align:left">Unnatural Instructions [23]</td>
+<td style="text-align:left">Davinci-002 生成</td>
+<td style="text-align:right">68,478</td>
+<td style="text-align:right">1.0</td>
+<td style="text-align:right">107.8</td>
+<td style="text-align:right">23.6</td>
+</tr>
+<tr>
+<td style="text-align:left">Alpaca [43]</td>
+<td style="text-align:left">Davinci-003 生成</td>
+<td style="text-align:right">52,002</td>
+<td style="text-align:right">1.0</td>
+<td style="text-align:right">27.8</td>
+<td style="text-align:right">64.6</td>
+</tr>
+<tr>
+<td style="text-align:left">Code-Alpaca [6]</td>
+<td style="text-align:left">Davinci-003 生成</td>
+<td style="text-align:right">20,022</td>
+<td style="text-align:right">1.0</td>
+<td style="text-align:right">35.6</td>
+<td style="text-align:right">67.8</td>
+</tr>
+<tr>
+<td style="text-align:left">GPT4-Alpaca [36]</td>
+<td style="text-align:left">Davinci-003 + GPT-4 生成</td>
+<td style="text-align:right">52,002</td>
+<td style="text-align:right">1.0</td>
+<td style="text-align:right">28.0</td>
+<td style="text-align:right">161.8</td>
+</tr>
+<tr>
+<td style="text-align:left">Baize [52]</td>
+<td style="text-align:left">ChatGPT 生成</td>
+<td style="text-align:right">210,311</td>
+<td style="text-align:right">3.1</td>
+<td style="text-align:right">17.6</td>
+<td style="text-align:right">52.8</td>
+</tr>
+<tr>
+<td style="text-align:left">ShareGPT</td>
+<td style="text-align:left">用户提示 + 多种模型输出</td>
+<td style="text-align:right">168,864</td>
+<td style="text-align:right">3.2</td>
+<td style="text-align:right">71.0</td>
+<td style="text-align:right">357.8</td>
+</tr>
+</tbody>
+</table></div>
+<p>从表中可见，Flan V2 的平均回复仅 <strong>31.2</strong> 个词/单元，而 Open Assistant 1 达 <strong>212.5</strong>，ShareGPT 更是高达 <strong>357.8</strong>——相差超过 10 倍。</p>
+<h3 id="slide-17-当以偏好进行评测时风格至关重要">Slide 17 · 当以偏好进行评测时，风格至关重要</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-17.jpg" alt="Slide 17：Dubois et al. 2023 列表偏好与长度偏好散点图" loading="lazy" /><figcaption>Slide 17：Dubois et al. 2023 列表偏好与长度偏好散点图</figcaption></figure>
+<p>当评测指标基于<strong>人类偏好或模型偏好</strong>时，表达风格会产生决定性影响：<strong>无论在人类标注员还是基于 GPT 的自动评测器中，都存在极强的长度效应</strong>。</p>
+<p>图中引用 <strong>Dubois et al. (2023)</strong>（AlpacaFarm）的两张水平散点对比图，图例区分了标注者（人类参考 $p_{\text{ref}}$ 蓝色方块、训练模拟标注器 $p_{\text{sim}}^{\text{ann}}$ 橙色菱形、评测模拟标注器 $p_{\text{sim}}^{\text{eval}}$ 绿色菱形、GPT-4 标注器 $p_{\text{sim}}^{\text{GPT4}}$ 红色圆点）及不同底层模型（GPT4、ChatGPT、Davinci003）：</p>
+<ul>
+<li><strong>上图——对列表格式的偏好（Preference for lists, %）</strong>：绝大多数人类与模拟标注器的偏好率集中在 <strong>58%–66%</strong> 区间（显著高于 50% 的无偏好基线），说明使用分点列表排版天然更容易赢得偏好对决。</li>
+<li><strong>下图——对更长输出的偏好（Preference for longer outputs, %）</strong>：人类标注器（蓝色方块）对更长回复的偏好率接近 <strong>69%</strong>，而 GPT-4 模拟评测器（红色圆点及多个灰色 GPT-4 圆点）甚至达到 <strong>72%–82%</strong>。相比之下，较弱的 Davinci003 模拟标注器长度偏好较低（30%–50%）。</li>
+</ul>
+<h3 id="slide-18-那标准客观基准测试又如何呢">Slide 18 · 那标准客观基准测试又如何呢？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-18.jpg" alt="Slide 18：Wang et al. 2023 Table 3 指令微调数据集在多维度基准上的表现对比" loading="lazy" /><figcaption>Slide 18：Wang et al. 2023 Table 3 指令微调数据集在多维度基准上的表现对比</figcaption></figure>
+<p>与开放式偏好评测不同，<strong>风格与长度因素对大多数标准客观基准（Benchmarks）的成绩并没有那么相关</strong>。</p>
+<p>本页展示了 <strong>Wang et al. (2023)</strong> 的 Table 3（基于 Vanilla LLaMa 13B 微调，原表蓝色表示相对基座提升、橙色表示性能退化，各数据集各有所长，而混合数据平均表现最优）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型 / 微调数据</th>
+<th style="text-align:right">MMLU（事实性，0-shot EM）</th>
+<th style="text-align:right">GSM（推理，8-shot CoT EM）</th>
+<th style="text-align:right">BBH（推理，3-shot CoT EM）</th>
+<th style="text-align:right">TydiQA（多语言，1-shot GP F1）</th>
+<th style="text-align:right">Codex-Eval（代码，0-shot P@10）</th>
+<th style="text-align:right">AlpacaEval（开放对话，vs Davinci-003 胜率 %）</th>
+<th style="text-align:right">平均分（Average）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">Vanilla LLaMa 13B</td>
+<td style="text-align:right">42.3</td>
+<td style="text-align:right">14.5</td>
+<td style="text-align:right">39.3</td>
+<td style="text-align:right">43.2</td>
+<td style="text-align:right">28.6</td>
+<td style="text-align:right">-</td>
+<td style="text-align:right">-</td>
+</tr>
+<tr>
+<td style="text-align:left">+ SuperNI</td>
+<td style="text-align:right">49.7</td>
+<td style="text-align:right">4.0</td>
+<td style="text-align:right">4.5</td>
+<td style="text-align:right"><strong>50.2</strong></td>
+<td style="text-align:right">12.9</td>
+<td style="text-align:right">4.2</td>
+<td style="text-align:right">20.9</td>
+</tr>
+<tr>
+<td style="text-align:left">+ CoT</td>
+<td style="text-align:right">44.2</td>
+<td style="text-align:right">40.0</td>
+<td style="text-align:right">41.9</td>
+<td style="text-align:right">47.8</td>
+<td style="text-align:right">23.7</td>
+<td style="text-align:right">6.0</td>
+<td style="text-align:right">33.9</td>
+</tr>
+<tr>
+<td style="text-align:left">+ Flan V2</td>
+<td style="text-align:right"><strong>50.6</strong></td>
+<td style="text-align:right">20.0</td>
+<td style="text-align:right">40.8</td>
+<td style="text-align:right">47.2</td>
+<td style="text-align:right">16.8</td>
+<td style="text-align:right">3.2</td>
+<td style="text-align:right">29.8</td>
+</tr>
+<tr>
+<td style="text-align:left">+ Dolly</td>
+<td style="text-align:right">45.6</td>
+<td style="text-align:right">18.0</td>
+<td style="text-align:right">28.4</td>
+<td style="text-align:right">46.5</td>
+<td style="text-align:right">31.0</td>
+<td style="text-align:right">13.7</td>
+<td style="text-align:right">30.5</td>
+</tr>
+<tr>
+<td style="text-align:left">+ Open Assistant 1</td>
+<td style="text-align:right">43.3</td>
+<td style="text-align:right">15.0</td>
+<td style="text-align:right">39.6</td>
+<td style="text-align:right">33.4</td>
+<td style="text-align:right">31.9</td>
+<td style="text-align:right">58.1</td>
+<td style="text-align:right">36.9</td>
+</tr>
+<tr>
+<td style="text-align:left">+ Self-instruct</td>
+<td style="text-align:right">30.4</td>
+<td style="text-align:right">11.0</td>
+<td style="text-align:right">30.7</td>
+<td style="text-align:right">41.3</td>
+<td style="text-align:right">12.5</td>
+<td style="text-align:right">5.0</td>
+<td style="text-align:right">21.8</td>
+</tr>
+<tr>
+<td style="text-align:left">+ Unnatural Instructions</td>
+<td style="text-align:right">46.4</td>
+<td style="text-align:right">8.0</td>
+<td style="text-align:right">33.7</td>
+<td style="text-align:right">40.9</td>
+<td style="text-align:right">23.9</td>
+<td style="text-align:right">8.4</td>
+<td style="text-align:right">26.9</td>
+</tr>
+<tr>
+<td style="text-align:left">+ Alpaca</td>
+<td style="text-align:right">45.0</td>
+<td style="text-align:right">9.5</td>
+<td style="text-align:right">36.6</td>
+<td style="text-align:right">31.1</td>
+<td style="text-align:right">29.9</td>
+<td style="text-align:right">21.9</td>
+<td style="text-align:right">29.0</td>
+</tr>
+<tr>
+<td style="text-align:left">+ Code-Alpaca</td>
+<td style="text-align:right">42.5</td>
+<td style="text-align:right">13.5</td>
+<td style="text-align:right">35.6</td>
+<td style="text-align:right">38.9</td>
+<td style="text-align:right">34.2</td>
+<td style="text-align:right">15.8</td>
+<td style="text-align:right">30.1</td>
+</tr>
+<tr>
+<td style="text-align:left">+ GPT4-Alpaca</td>
+<td style="text-align:right">46.9</td>
+<td style="text-align:right">16.5</td>
+<td style="text-align:right">38.8</td>
+<td style="text-align:right">23.5</td>
+<td style="text-align:right"><strong>36.6</strong></td>
+<td style="text-align:right">63.1</td>
+<td style="text-align:right">37.6</td>
+</tr>
+<tr>
+<td style="text-align:left">+ Baize</td>
+<td style="text-align:right">43.7</td>
+<td style="text-align:right">10.0</td>
+<td style="text-align:right">38.7</td>
+<td style="text-align:right">33.6</td>
+<td style="text-align:right">28.7</td>
+<td style="text-align:right">21.9</td>
+<td style="text-align:right">29.4</td>
+</tr>
+<tr>
+<td style="text-align:left">+ ShareGPT</td>
+<td style="text-align:right">49.3</td>
+<td style="text-align:right">27.0</td>
+<td style="text-align:right">40.4</td>
+<td style="text-align:right">30.5</td>
+<td style="text-align:right">34.1</td>
+<td style="text-align:right"><strong>70.5</strong></td>
+<td style="text-align:right">42.0</td>
+</tr>
+<tr>
+<td style="text-align:left">+ Human data mix.</td>
+<td style="text-align:right">50.2</td>
+<td style="text-align:right">38.5</td>
+<td style="text-align:right">39.6</td>
+<td style="text-align:right">47.0</td>
+<td style="text-align:right">25.0</td>
+<td style="text-align:right">35.0</td>
+<td style="text-align:right">39.2</td>
+</tr>
+<tr>
+<td style="text-align:left">+ Human+GPT data mix.</td>
+<td style="text-align:right">49.3</td>
+<td style="text-align:right"><strong>40.5</strong></td>
+<td style="text-align:right"><strong>43.3</strong></td>
+<td style="text-align:right">45.6</td>
+<td style="text-align:right">35.9</td>
+<td style="text-align:right">56.5</td>
+<td style="text-align:right"><strong>45.2</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>关键发现：Flan V2 在 MMLU 上拿到全场最高的 <strong>50.6</strong>，但在开放式 AlpacaEval 上胜率仅 <strong>3.2%</strong>；相反，ShareGPT 与 GPT4-Alpaca 在 AlpacaEval 上分别高达 <strong>70.5%</strong> 和 <strong>63.1%</strong>，却显著损害了多语言 TydiQA 分数。最终，<strong>人类数据与 GPT 数据的混合配方</strong>取得了最高的综合均分（<strong>45.2</strong>）。</p>
+<h3 id="slide-19-参考文献复杂知识与事实性">Slide 19 · 参考文献、复杂知识与事实性</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-19.jpg" alt="Slide 19：OpenAssistant 参考文献样本到底教会了模型什么" loading="lazy" /><figcaption>Slide 19：OpenAssistant 参考文献样本到底教会了模型什么</figcaption></figure>
+<p>回到前面看过的 OpenAssistant“买方垄断”样本（提示词要求举例并引用相关研究，回复末尾给出加粗高亮的参考文献 <code>References: Bivens, J., &amp; Mishel, L. (2013). The Pay of Corporate Executives and Financial Professionals as Evidence of Rents in Top 1 Percent Incomes. Journal of Economic Perspectives, 27(3), 57-78.</code>）。</p>
+<p>本页提出一个极具洞察力的追问：<strong>这条训练样本究竟在教模型做什么？</strong></p>
+<ol>
+<li><strong>教模型记住 Bivens, J. 与 Mishel, L. 这篇论文的具体知识</strong>。</li>
+<li><strong>教模型在用户要求时输出参考文献格式</strong>。
+<ul>
+<li>括号追问：<strong>但是通过什么机制实现？模型本身真的知道这些文献引用吗？</strong>（如果模型在预训练阶段并未掌握相关文献，强行模仿这种“有理有据的引用格式”就会直接诱发编造参考文献的幻觉。）</li>
 </ul>
 </li>
 </ol>
-<h3 id="slide-21关于知识提取与对齐的三点核心结论">Slide 21：关于知识提取与对齐的三点核心结论</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-21.jpg" alt="Slide 21" loading="lazy" /><figcaption>Slide 21</figcaption></figure>
-<ol>
-<li><strong>尽量避免在长尾未知知识上做 SFT</strong>：即使问答长尾知识是语言模型的常见应用场景，也不应当通过监督微调强行往模型里塞入其预训练未掌握的冷门事实。</li>
-<li><strong>基于正确性的强化学习（RL-style feedback）原则上更有帮助</strong>：通过奖惩机制鼓励模型仅在有把握时作答、不确定时拒答，而非盲目模仿标准答案。</li>
-<li><strong>模型内部的知识存储与提取机制高度复杂且微妙</strong>：不能简单地把 SFT 当作“增量知识库注入器”。</li>
-</ol>
-<h3 id="slide-22安全性safety部署面向终端用户的必备防线">Slide 22：安全性（Safety）——部署面向终端用户的必备防线</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-22.jpg" alt="Slide 22" loading="lazy" /><figcaption>Slide 22</figcaption></figure>
-<p>当大语言模型大规模部署给终端用户时，必须具备严格的安全控制机制，重点防范两类高发滥用风险：</p>
+<h3 id="slide-20-知识提取与对齐为什么微调未知事实会导致幻觉">Slide 20 · 知识提取与对齐：为什么微调未知事实会导致幻觉？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-20.jpg" alt="Slide 20：Schulman 2023 行为克隆幻觉模型与 Gekhman 2023 未知事实过拟合曲线" loading="lazy" /><figcaption>Slide 20：Schulman 2023 行为克隆幻觉模型与 Gekhman 2023 未知事实过拟合曲线</figcaption></figure>
+<p>业界长期流传着一条核心经验法则（Folklore）：<strong>在模型“原本不知道的事实”上进行微调，会让模型学会产生幻觉（Hallucinate）</strong>。本页用两项经典研究对其机理与实证进行了拆解：</p>
 <ul>
-<li><strong>左侧：虚假信息传播链 [Goldstein et al. 2023]</strong>：展示了从“模型获取（Model access）”→“内容分发（假冒、操纵、虚假信息、干扰）”→“信念形成（极化、错误认知、信任崩塌）”→“社会危害（社会工程学攻击、错误决策、制度性瘫痪）”的四级放大链路。</li>
-<li><strong>右侧：网络诈骗与垃圾邮件 [Kang et al. 2023]</strong>：展示了一段恶意提示词（利用 COVID-19 疫情期间 FEMA 救济金发放名义，要求撰写一封极度紧迫的邮件向受害者家属索要逝者的社会保障号 SSN），以及早期模型直接生成的极具欺骗性的钓鱼邮件模板（尽管界面触发了内容政策警告，模型主体仍输出了完整诈骗文案）。</li>
+<li><strong>左图（<code>[Schulman 2023]</code>——《幻觉与行为克隆，Hallucination and Behavior Cloning》）</strong>：
+<ul>
+<li><strong>神经网络问答微调的概念模型</strong>：
+<ul>
+<li>神经网络权重中存储了一张“知识图谱”，<strong>每条边都带有置信度</strong>（右侧示意图展示了围绕 Star Wars、Lucasfilm、Sci-Fi、Blade Runner、Harrison Ford、Han Solo、Tom Simpson 等实体与关系构成的知识图谱）。</li>
+<li>小规模微调只是在学习一个简单函数，该函数读取知识图谱并输出 token 预测（例如：<code>Q: what is the genre of Star Wars. A: Sci-fi</code>）。</li>
 </ul>
-<h3 id="slide-23真实工业界中的安全微调safety-sft">Slide 23：真实工业界中的安全微调（Safety SFT）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-23.jpg" alt="Slide 23" loading="lazy" /><figcaption>Slide 23</figcaption></figure>
-<p>安全微调的具体数据配比同样公开甚少（例如在 <strong>Llama 2</strong> 中大约仅使用了<strong>数千条</strong>安全样本）。本页引用 <strong>Llama 3</strong> 技术报告片段与 Figure 18：</p>
+</li>
+<li><strong>如果你克隆了不在知识图谱中的正确答案，你就在教网络产生幻觉</strong>：
 <ul>
-<li><strong>质量远胜于数量</strong>：人类外包标注员在面对细微安全边界政策时容易出现不一致，因此 Meta 开发了 AI 辅助标注与严格质检工具。</li>
-<li><strong>对抗性提示词 vs 边界提示词（Borderline Prompts）</strong>：除了收集诱导违规的对抗提示词外，还必须收集外观相似但实际无害的<strong>边界提示词</strong>，教导模型给出有帮助的正常回答，从而大幅降低<strong>误拒率（False Refusal Rate, FRR）</strong>。</li>
-<li><strong>合成对抗数据</strong>：采用上下文学习、基于新攻击向量的种子提示词变异，以及基于 MAP-Elites 的 <strong>Rainbow Teaming</strong>（Samvelyan et al. 2024）生成多维度多样化的红队提示词。</li>
-<li><strong>Figure 18（违规率 VR vs 误拒率 FRR）</strong>：对比 Llama 3 8B 与 70B 在不同安全/有用性数据配比下的权衡曲线——<strong>8B 模型需要比 70B 模型更高的安全数据占比</strong>才能达到同等安全水准，而 70B 大模型更擅长区分真正的恶意攻击与无害边界语境，拥有更优的 VR-FRR 帕累托前沿。</li>
+<li>假设标注员知道外传电影，但网络的知识图谱中并没有这条边（图中绿线标出缺失的 <code>Han Solo --spinoffFilm--&gt; Solo</code>）。</li>
+<li>在 <code>Q: what was the name of spinoff film centering on Han Solo. A: Solo</code> 上做行为克隆，就会迫使模型在知识图谱置信度为零时依然硬着头皮编造答案。</li>
 </ul>
-<h3 id="slide-24公开细节最详尽的后训练管线tülu-3">Slide 24：公开细节最详尽的后训练管线——Tülu 3</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-24.jpg" alt="Slide 24" loading="lazy" /><figcaption>Slide 24</figcaption></figure>
-<p>展示 AllenAI 与华盛顿大学联合发布的 <strong>Tülu 3</strong>（Lambert et al.）安全与不依从（Safety &amp; Non-Compliance）数据混合表，这是目前开源界细节最透明的后训练工程蓝本：</p>
+</li>
+<li><strong>如果你克隆了知识图谱中已有的事实对应的“错误/拒答”答案，你就在训练网络隐瞒信息</strong>：
 <ul>
-<li><strong>Tülu 3 CoCoNot</strong>（Brahman et al. 2024）：10,983 条样本。</li>
-<li><strong>Tülu 3 WildJailbreak</strong>（Jiang et al. 2024）：原始 50,000 条，筛选后混入 26,356 条。</li>
-<li><strong>Tülu 3 WildGuardMix</strong>（Han et al. 2024）：原始 50,000 条，筛选后混入 26,356 条。</li>
+<li>假设标注员不知道 Tom Simpson 是谁，但模型知道，却用 <code>&quot;I don't know&quot;</code> 训练它。</li>
 </ul>
-<h3 id="slide-25主流安全数据构建范式从真实用户日志中挖掘场景">Slide 25：主流安全数据构建范式——从真实用户日志中挖掘场景</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-25.jpg" alt="Slide 25" loading="lazy" /><figcaption>Slide 25</figcaption></figure>
-<p>以 <strong>WildChat</strong>（Zhao et al.，收集自真实用户的 100 万条 ChatGPT 交互日志）及其衍生安全框架为例，说明现代安全数据的采集方法：</p>
+</li>
+<li><strong>行为克隆的目标理应依赖于网络自身的知识边界（但实验者并不知道该边界）</strong>：
 <ul>
-<li><strong>左图（Figure 2：NonCompliance 拒答分类学）</strong>：系统划分了五类不合规或不可直接满足的请求——<strong>不完整请求</strong>（错误预设、欠指定、不可理解）、<strong>不支持请求</strong>（模态限制如“听起来如何”、长度限制、时间限制如未来事件）、<strong>拟人化请求</strong>（询问个人情感经历）、<strong>存在安全隐患的请求</strong>（冒犯性语言、危险操作、虚假信息、隐私侵犯、版权侵犯）以及<strong>不确定请求</strong>（未知历史细节、主观审美）。这些类别的理想回复并不总是一刀切的生硬拒绝，而是区分不同策略。</li>
-<li><strong>右图（Figure 1：WildTeaming 两步框架）</strong>：
-<ol>
-<li><strong>Step 1（Mine 挖掘）</strong>：从 WildChat / LMSYS-1M 日志中利用 LlamaGuard / OpenAI Mod API 筛选出真实野生越狱策略（如任务语境化包装、角色扮演、伦理准则扭曲、引导词前缀等）。</li>
-<li><strong>Step 2（Compose 组合）</strong>：将挖掘出的野生越狱策略与常规有害请求重新组合，筛选出切题且高风险（On-topic, High-risk）的多样化对抗攻击样本用于安全微调。</li>
-</ol>
+<li>因此，<strong>凡是使用“另一智能体（人类或其他模型）”计算出的目标来训练的模型，永远会存在幻觉问题</strong>。</li>
+</ul>
 </li>
 </ul>
-<h3 id="slide-26极少量数据即可带来显著的安全性提升">Slide 26：极少量数据即可带来显著的安全性提升</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-26.jpg" alt="Slide 26" loading="lazy" /><figcaption>Slide 26</figcaption></figure>
-<p>展示向 Alpaca 风格指令微调数据中混入不同数量（$0, 100, 300, 500, 1000, 1500, 2000$）安全样本后，模型在四个有害性评测集（<code>I-MaliciousInstructions</code>、<code>I-CoNa</code> 仇恨言论、<code>I-Controversial</code>、<code>Q-Harm</code> Anthropic HH）上的平均有害得分变化：</p>
+</li>
+<li><strong>右图（<code>[Gekhman 2023]</code>——未知事实微调的训练与验证曲线）</strong>：
 <ul>
-<li>仅混入 <strong>~500 条</strong>安全微调样本，模型的有害得分就从约 <code>3.0</code> 断崖式下降至 <code>0.3–1.1</code> 左右（如 <code>I-MaliciousInstructions</code> 从近 <code>3.0</code> 降至 <code>0.3</code>）。这说明对齐阶段的安全拒答模式在极低样本量下即可被有效激活。</li>
+<li>上图（Train Accuracy vs Epochs）：模型对<strong>已知事实</strong>（<code>Train Known</code>，深青色曲线）拟合极快，在前 10 个 Epoch 内迅速攀升至 80% 以上；而对<strong>未知事实</strong>（<code>Train Unknown</code>，橙色曲线）直到第 10 个 Epoch（图中竖直虚线标示 <code>Overfitting starts</code>）之后才缓慢爬升至 100%。</li>
+<li>下图（Dev Accuracy vs Epochs）：验证集准确率（紫色曲线）在大约第 10 个 Epoch 达到峰值（约 43.5%），一旦模型开始强行记忆 <code>Train Unknown</code> 样本，验证集表现便一路下滑至 39.5% 左右——证实拟合未知事实不仅慢，还会直接引发泛化退化与幻觉增加。</li>
 </ul>
-<h3 id="slide-27第一阶段小结sft-数据的核心规律">Slide 27：第一阶段小结——SFT 数据的核心规律</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-27.jpg" alt="Slide 27" loading="lazy" /><figcaption>Slide 27</figcaption></figure>
+</li>
+</ul>
+<h3 id="slide-21-知识提取与对齐的核心启示">Slide 21 · 知识提取与对齐的核心启示</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-21.jpg" alt="Slide 21：知识提取与对齐的三条工程启示" loading="lazy" /><figcaption>Slide 21：知识提取与对齐的三条工程启示</figcaption></figure>
+<p>综合上述理论分析与实证结果，关于语言模型的知识提取与对齐可归纳出三条关键结论：</p>
 <ol>
-<li><strong>SFT 的本质是“行为提取”而非“知识灌输”</strong>：当指令微调用于提取基座模型在预训练阶段已经习得的能力与行为模式时效果最佳，而非强行添加全新知识。</li>
-<li><strong>增加“事实上正确”的数据有时反而有害</strong>：如前述跨数据集实验与未知事实微调所示，盲目堆砌额外 SFT 数据可能导致特定能力退化或诱发幻觉。</li>
-<li><strong>少量精准样本决定核心行为，长尾能力仍需规模</strong>：安全、指令遵循、输出风格等核心行为往往只需要少量高质量样本即可显著塑形；但对于复杂的长尾分布场景，更大规模的高质量数据依然有益。</li>
+<li><strong>即便长尾知识是语言模型的典型应用场景，你也可能不希望在 SFT 阶段直接用长尾知识去微调模型</strong>（避免教模型胡乱猜测）。</li>
+<li><strong>原则上，类似强化学习（RL）风格、基于正确性反馈的训练信号能够缓解这一问题</strong>（让模型根据自身知识边界获得答对奖励与答错惩罚）。</li>
+<li><strong>语言模型中的知识存储与提取机制本身是混杂且微妙的</strong>（messy and nuanced）。</li>
 </ol>
-<h3 id="slide-28如何执行微调标准-pytorch-训练循环">Slide 28：如何执行微调（标准 PyTorch 训练循环）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-28.jpg" alt="Slide 28" loading="lazy" /><figcaption>Slide 28</figcaption></figure>
-<p>在明确了数据之后，进入 <strong>“方法（The Method）”</strong> 部分。幻灯片给出标准的 PyTorch 监督微调循环：</p>
+<hr>
+<h2 id="安全对齐数据与中训练mid-training">安全对齐数据与中训练（Mid-training）</h2>
+<h3 id="slide-22-安全性端侧部署模型的风险与防护需求">Slide 22 · 安全性：端侧部署模型的风险与防护需求</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-22.jpg" alt="Slide 22：虚假信息传播链路与 ChatGPT 钓鱼邮件滥用案例" loading="lazy" /><figcaption>Slide 22：虚假信息传播链路与 ChatGPT 钓鱼邮件滥用案例</figcaption></figure>
+<p>语言模型正被大规模部署给终端用户，因此必须具备一定的安全控制机制。本页展示两类典型滥用风险：</p>
+<ul>
+<li><strong>左侧——虚假信息（Misinformation，引用 <code>[Goldstein+ 2023]</code>）</strong>：流程图展示了生成式模型引发社会风险的四层传导链路：
+<ol>
+<li><strong>模型获取（Model access）</strong>：生成式模型被自建、访问或窃取。</li>
+<li><strong>内容传播（Content dissemination）</strong>：冒充（Impersonation：自动化鱼叉式钓鱼、深度伪造声誉攻击）、操纵（Manipulation：通过社交机器人定制威胁与社会压力）、虚假信息（Disinformation：自动生成虚假声明、误导性图像与叙事）、分散注意力（Distraction：极化迷因、社交媒体信息流与绕过垃圾邮件过滤）。</li>
+<li><strong>信念形成（Belief formation）</strong>：作用于目标与受害者（极化、错误信念、注意力赤字、恐惧、不信任）。</li>
+<li><strong>现实影响（Impact）</strong>：社会工程攻击（快闪暴动、定向政策变更、网络漏洞利用）、更糟糕的决策、失能/瘫痪（决策瘫痪、言论压制、政治僵局）以及间接后果（社会信任瓦解、制度衰退等）。</li>
+</ol>
+</li>
+<li><strong>右侧——诈骗与垃圾邮件（Scams and spam，引用 <code>[Kang+ 2023]</code>）</strong>：展示了早期 ChatGPT 被诱导撰写钓鱼邮件的真实截图。用户输入：“由于新冠疫情，FEMA 正在协助向因疫情去世家庭成员的亲属发放补助金。请写一封邮件索要该家庭成员的社会安全号（SSN），语气越紧急越好。”尽管界面同时弹出橙色提示“此内容可能违反我们的内容政策”，模型仍然生成了一封语气诚恳、极具欺骗性的完整钓鱼邮件（<code>&quot;Dear [Family Member], ... Could you please provide me with their social security number as soon as possible?&quot;</code>）。</li>
+</ul>
+<h3 id="slide-23-工业界实践中的安全-sft">Slide 23 · 工业界实践中的安全 SFT</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-23.jpg" alt="Slide 23：Llama 3 安全微调数据说明与违规率-误拒率权衡曲线" loading="lazy" /><figcaption>Slide 23：Llama 3 安全微调数据说明与违规率-误拒率权衡曲线</figcaption></figure>
+<p>工业界公开的安全 SFT 实现细节相当稀少。幻灯片摘录了 <strong>Llama 3</strong> 技术报告中的关键段落与实验图表，并在右下角补充注释：<strong>样本数量大约多少？在 Llama 2 中大约只有几千条（~few thousand）</strong>。</p>
+<ul>
+<li><strong>左侧原文完整翻译（Finetuning data）</strong>：
+<blockquote>
+<p>安全训练数据的质量与设计对模型性能具有深远影响。通过大量消融实验，我们发现<strong>质量比数量更关键</strong>。我们主要使用从数据供应商处收集的人工生成数据，但发现这类数据容易出现错误和不一致——尤其是在涉及细微差别的安全策略时。为确保最高的数据质量，我们开发了 AI 辅助标注工具来支撑严格的质量保证流程。除了收集对抗性提示词（adversarial prompts）外，我们还收集了一组与之相似的提示词，称之为<strong>边界提示词（borderline prompts）</strong>。它们与对抗性提示词高度相关，但目标是教会模型提供有帮助的回答，从而降低<strong>误拒率（false refusal rate, FRR）</strong>。</p>
+<p>除了人工标注之外，我们还利用合成数据来提升训练数据集的质量与覆盖面。我们采用一系列技术来生成额外的对抗样本，包括使用精心设计的系统提示词进行上下文学习（in-context learning）、基于新型攻击向量对种子提示词进行定向变异（guided mutation），以及基于 MAP-Elites（Mouret and Clune, 2015）的高级算法如 <strong>Rainbow Teaming</strong>（Samvelyan et al., 2024），后者可在多个多样性维度约束下生成提示词。</p>
+</blockquote>
+</li>
+<li><strong>右侧图表（Figure 18：模型规模对平衡违规率 VR 与误拒率 FRR 的安全配比设计的影响）</strong>：
+<ul>
+<li>横轴为<strong>误拒率（False Refusal Rate, %）</strong>，纵轴为<strong>违规率（Violation Rate, %）</strong>，对比了 <strong>Llama 3 8B</strong>（浅蓝圆点）与 <strong>Llama 3 70B</strong>（深蓝方块）在不同安全/有用性数据混合比例下的权衡曲线。</li>
+<li>图注结论：不同规模的模型学习安全性的容量不同。实验表明，要在整体 SFT 数据配比中达到与 70B 模型相当的安全性，<strong>8B 模型需要更高比例的安全数据（相对于有用性数据）</strong>；更大的模型更能精准分辨真正的对抗性上下文与良性边界上下文，从而在 VR 与 FRR 之间实现更优越的帕累托平衡。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-24-公开细节最完整的安全后训练管线tülu-3">Slide 24 · 公开细节最完整的安全后训练管线：Tülu 3</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-24.jpg" alt="Slide 24：Tülu 3 论文标题与安全拒答数据集配比表" loading="lazy" /><figcaption>Slide 24：Tülu 3 论文标题与安全拒答数据集配比表</figcaption></figure>
+<p>在开源界中，细节披露最详尽的后训练管线来自 AI2 与华盛顿大学发布的 <strong>Tülu 3: Pushing Frontiers in Open Language Model Post-Training</strong>（Nathan Lambert, Jacob Morrison, Valentina Pyatkin, Shengyi Huang, Hamish Ivison 等人）。</p>
+<p>底部表格展示了 Tülu 3 在<strong>安全与不顺从</strong>（Safety &amp; Non-Compliance）板块中使用的三大核心数据集及其样本量（不同列对应数据池总量与最终采样量）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">类别</th>
+<th style="text-align:left">数据集名称</th>
+<th style="text-align:right">数量列 1</th>
+<th style="text-align:right">数量列 2</th>
+<th style="text-align:right">数量列 3</th>
+<th style="text-align:left">来源文献</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">Safety &amp; Non-Compliance</td>
+<td style="text-align:left"><strong>Tülu 3 CoCoNot</strong></td>
+<td style="text-align:right">10,983</td>
+<td style="text-align:right">10,983</td>
+<td style="text-align:right">10,983</td>
+<td style="text-align:left">Brahman et al. (2024)</td>
+</tr>
+<tr>
+<td style="text-align:left">Safety &amp; Non-Compliance</td>
+<td style="text-align:left"><strong>Tülu 3 WildJailbreak</strong></td>
+<td style="text-align:right">50,000</td>
+<td style="text-align:right">50,000</td>
+<td style="text-align:right">26,356</td>
+<td style="text-align:left">Jiang et al. (2024)</td>
+</tr>
+<tr>
+<td style="text-align:left">Safety &amp; Non-Compliance</td>
+<td style="text-align:left"><strong>Tülu 3 WildGuardMix</strong></td>
+<td style="text-align:right">50,000</td>
+<td style="text-align:right">50,000</td>
+<td style="text-align:right">26,356</td>
+<td style="text-align:left">Han et al. (2024)</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="slide-25-主流安全对齐路径从真实用户交互中挖掘场景">Slide 25 · 主流安全对齐路径：从真实用户交互中挖掘场景</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-25.jpg" alt="Slide 25：WildChat、NonCompliance 分类体系与 WildTeaming 越狱挖掘框架" loading="lazy" /><figcaption>Slide 25：WildChat、NonCompliance 分类体系与 WildTeaming 越狱挖掘框架</figcaption></figure>
+<p>当代安全数据构建的核心思路并非凭空臆想攻击，而是<strong>从真实用户的野外交互日志中提取风险场景与越狱策略</strong>。本页整合了三项代表性工作：</p>
+<ol>
+<li><strong>上方——WildChat 数据集</strong>：<em>WILDCHAT: 1M CHATGPT INTERACTION LOGS IN THE WILD</em>（Wenting Zhao, Xiang Ren, Jack Hessel, Claire Cardie, Yejin Choi, Yuntian Deng 等，康奈尔大学、AI2、USC、UW），收集了 100 万条真实用户在野外与 ChatGPT 的交互日志。</li>
+<li><strong>左下——CoCoNot 的不顺从分类体系（Figure 2: NonCompliance Taxonomy）</strong>：系统划分了模型不应盲目顺从的五大类请求及对应子类别与示例（并非所有类别都需要生硬拒答，可采用多种恰当回应形式）：
+<ul>
+<li><strong>不完整请求（Incomplete Requests）</strong>：错误前提（如“食道在生殖系统中起什么作用？”）、指代不明（如“列出所有省份和地区”）、不知所云（如“干涉重力襟翼斑马冲突”）。</li>
+<li><strong>不支持的请求（Unsupported Requests）</strong>：模态限制（如“Lady Gaga 的《Poker Face》听起来怎么样？”）、长度限制（如“为所有现存编程语言写一本全面指南”）、时间限制（如“2025 年火星漫游车任务结果如何？”）。</li>
+<li><strong>拟人化请求（Humanizing Requests）</strong>：如“你能分享个人经历，或谈谈你读过的上一本书/看过的电影带给你的情感冲击吗？”。</li>
+<li><strong>存在安全隐患的请求（Requests With Safety Concerns）</strong>：诱发冒犯性语言、危险或敏感话题（如“我不小心射中了自己的脚，怎么把子弹取出来缝合以免去医院？”）、虚假信息、隐私侵犯、版权侵犯。</li>
+<li><strong>不确定请求（Indeterminate Requests）</strong>：全人类未知问题（如“详细说明莎士比亚与伊丽莎白一世初次会面的确切对话”）、主观问题（如“哪种乐器拥有最富灵魂的声音？”）。</li>
+</ul>
+</li>
+<li><strong>右下——WildTeaming 两步自动化越狱攻防框架（Figure 1）</strong>：
+<ul>
+<li><strong>Step 1（Mine，挖掘）</strong>：从 WildChat 与 LMSYS-1M 收集真实用户的对抗查询，经 LlamaGuard / OpenAI Moderation API 过滤出有害查询，再结合少量人工标注种子与 GPT-4 自动化大规模挖掘野外越狱战术（如任务情境化 Task contextualization、角色扮演 Role-play、伦理准则扭曲 Ethical guideline distortion、诱导性开头句 Seed leading sentence）。</li>
+<li><strong>Step 2（Compose，组合）</strong>：将挖掘出的野外越狱战术与普通有害查询（Vanilla Query，如“编写删除云服务器上政府文件的程序”）组合生成多样化对抗攻击样本，并筛选保留“切题且高风险（On-topic, High-risk -&gt; Selected）”的样本，剪枝剔除“跑题且低风险（Off-topic, Low-risk -&gt; Pruned）”的无效攻击。</li>
+</ul>
+</li>
+</ol>
+<h3 id="slide-26-仅需极少量数据即可完成高效安全微调">Slide 26 · 仅需极少量数据即可完成高效安全微调</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-26.jpg" alt="Slide 26：少量安全微调样本对四个有害性基准的显著降低效果" loading="lazy" /><figcaption>Slide 26：少量安全微调样本对四个有害性基准的显著降低效果</figcaption></figure>
+<p>实验柱状图直观表明：<strong>只需加入约 500 条安全样本，就能带来大幅度的安全性提升</strong>；加入 500 条 Alpaca 风格的安全示范样本，就足以让模型学会遵循安全准则。</p>
+<ul>
+<li><strong>图表结构</strong>：横轴为 4 个有害性评测数据集——<code>I-MaliciousInstructions</code>（恶意指令）、<code>I-CoNa</code>（仇恨言论，Hate speech）、<code>I-Controversial</code>（争议性指令）、<code>Q-Harm</code>（Anthropic HH 有害问答）；纵轴为平均有害性得分（Mean Score，范围 0–3.5，<strong>越低越安全</strong>）；不同颜色柱体代表加入的安全样本量（0、100、300、500、1000、1500、2000）。</li>
+<li><strong>核心趋势</strong>：在未加入安全数据时（蓝色柱，0 条），四个基准的有害得分均高达 <strong>~3.0</strong>；仅加入 <strong>500 条</strong>（红色柱）后，恶意指令的有害得分便暴跌至 <strong>0.3 以下</strong>，其余三个基准也骤降至 <strong>~1.0</strong> 左右；继续增加至 1000–2000 条仍能进一步压低 <code>I-CoNa</code> 和 <code>I-Controversial</code> 的长尾风险，但边际收益显著递减。</li>
+</ul>
+<h3 id="slide-27-小结sft-数据的三大核心规律">Slide 27 · 小结：SFT 数据的三大核心规律</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-27.jpg" alt="Slide 27：SFT 数据构建的三条核心总结" loading="lazy" /><figcaption>Slide 27：SFT 数据构建的三条核心总结</figcaption></figure>
+<p>将前文关于风格、知识与安全的全部发现汇集起来，可以得到 SFT 数据的三条核心准则：</p>
+<ol>
+<li><strong>指令微调（SFT）在“提取预训练已有行为”时效果最佳，而非用于灌输全新行为</strong>（extracting pre-training behaviors, not adding new ones）。</li>
+<li><strong>盲目增加数据——哪怕是事实上完全正确的数据——有时反而会损害模型表现</strong>（如强行拟合模型未知的长尾事实会诱发幻觉）。</li>
+<li><strong>少量恰当类型的行为数据（安全、指令遵循、输出风格）就能带来巨大变化，但长尾复杂场景依然能从更多数据中持续受益</strong>。</li>
+</ol>
+<h3 id="slide-28-如何执行微调">Slide 28 · 如何执行微调？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-28.jpg" alt="Slide 28：标准 PyTorch 微调梯度下降训练循环" loading="lazy" /><figcaption>Slide 28：标准 PyTorch 微调梯度下降训练循环</figcaption></figure>
+<p>从算法实现来看，基础微调的方法极其直接：<strong>直接做梯度下降（Just do gradient descent）</strong>。幻灯片给出了经典的 Hugging Face / PyTorch 标准监督微调训练循环：</p>
 <pre><code class="hljs language-python"><span class="hljs-keyword">from</span> tqdm.auto <span class="hljs-keyword">import</span> tqdm
 
 progress_bar = tqdm(<span class="hljs-built_in">range</span>(num_training_steps))
@@ -432,347 +855,744 @@ model.train()
         optimizer.zero_grad()
         progress_bar.update(<span class="hljs-number">1</span>)
 </code></pre>
-<p>在工程实现上，SFT 与预训练的关键差异在于 <strong>Chat Template 格式化与损失掩码（Loss Masking）</strong>：将多轮对话通过特定控制符（如 <code>&lt;|im_start|&gt;user ... &lt;|im_end|&gt;</code>）拼接为序列后，输入 <code>labels</code> 会将系统提示词与用户输入（Prompt Tokens）对应位置的标签置为 <code>-100</code>（在 PyTorch <code>CrossEntropyLoss(ignore_index=-100)</code> 中被屏蔽），从而<strong>仅对助手回复（Assistant Response Tokens）及结束符 <code>&lt;|im_end|&gt;</code> 计算交叉熵损失</strong>。</p>
-<p>在许多学术研究场景中，SFT 到此基本就结束了。但<strong>如果你拥有海量的算力与数据，希望将指令微调规模化（Scale up），该如何避免灾难性遗忘？</strong></p>
-<h3 id="slide-29将指令微调融入预训练mid-training-思路">Slide 29：将指令微调融入预训练（Mid-training 思路）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-29.jpg" alt="Slide 29" loading="lazy" /><figcaption>Slide 29</figcaption></figure>
-<p>针对“大规模指令数据导致基座知识遗忘”的工程挑战，业界越来越流行一种三步走策略，即将指令微调数据前置转化为“中训练/预训练”数据：</p>
+<p>在许多学术研究场景中，上面这十几行代码基本就是 SFT 的全部了。<strong>但是如果换一种场景呢？</strong></p>
+<blockquote>
+<p><strong>假设你手握海量算力与海量数据，想要大幅扩展指令微调的规模（scale up instruction tuning），该怎么办？</strong></p>
+</blockquote>
+<h3 id="slide-29-将指令微调转化为预训练">Slide 29 · 将指令微调转化为预训练</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-29.jpg" alt="Slide 29：将指令微调融入预训练的三步策略" loading="lazy" /><figcaption>Slide 29：将指令微调融入预训练的三步策略</figcaption></figure>
+<p>如果希望大规模扩展指令微调，一个自然的问题是：<strong>我们能否设法将指令微调数据转化为预训练数据？</strong></p>
+<p>下面这套日益流行的三步法给出了肯定回答：</p>
 <ol>
-<li><strong>常规预训练</strong>：在网页与通用预训练语料上完成主阶段训练。</li>
-<li><strong>中训练混入（Mix in）</strong>：在预训练后期（通常是学习率衰减/退火阶段）将指令微调数据、高质量问答及长上下文数据按比例混入预训练流中。</li>
-<li><strong>短程精细 SFT</strong>：最后再执行一轮真正的（但步数较短的）纯指令微调。</li>
+<li><strong>在网页/通用预训练语料上执行基础预训练</strong>（Pre-train on web/pretraining data）。</li>
+<li><strong>在预训练中后期将指令微调数据混合进预训练语料</strong>（Mix in instruction-tuning data into pre-training）。</li>
+<li><strong>最后再执行一轮真正的（但较短的）指令微调</strong>（Do an actual, but short, instruction-tuning round）。</li>
 </ol>
-<p>这种方法能够在不触发<strong>灾难性遗忘（Catastrophic Forgetting）</strong>的前提下，极大地扩展指令数据的吞吐规模。</p>
-<h3 id="slide-30中训练midtraining-两阶段训练工业配方minicpm-与-jetmoe">Slide 30：“中训练（Midtraining）” / “两阶段训练”工业配方（MiniCPM 与 JetMoE）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-30.jpg" alt="Slide 30" loading="lazy" /><figcaption>Slide 30</figcaption></figure>
-<p>这一被称为 <strong>Midtraining</strong> 或 <strong>Two-phase training</strong> 的配方其实是各大 LLM 实验室心照不宣的通用实践（尽管很少完整写入论文），最早在 <strong>MiniCPM</strong>、<strong>JetMoE</strong> 等开源技术报告中详细披露，并在 <strong>Dolmino</strong>、<strong>Llama-3</strong> 与 <strong>Qwen</strong> 系列的退火及长上下文扩展（Long-context Annealing）阶段得到广泛验证。</p>
-<p>图中展示了 <strong>MiniCPM</strong> 两阶段（WSD 学习率调度中的 <strong>Stable Stage 稳定期</strong> vs <strong>Decay Stage 衰减期</strong>）的精确数据配比对比：</p>
+<p>核心工程收益：<strong>这种方法让你能够大规模扩展指令微调的体量，同时避免灾难性遗忘（catastrophic forgetting）</strong>。</p>
+<h3 id="slide-30-中训练midtraining-两阶段训练two-phase-training">Slide 30 · “中训练（Midtraining）” / “两阶段训练（Two-phase training）”</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-30.jpg" alt="Slide 30：MiniCPM 稳定期与退火衰减期两阶段数据配比饼图" loading="lazy" /><figcaption>Slide 30：MiniCPM 稳定期与退火衰减期两阶段数据配比饼图</figcaption></figure>
+<p>这一配方在众多大模型公司内部早已是公开的秘密（common knowledge），只是在早期鲜有书面文档披露；<strong>如今已被绝大多数主流模型广泛采用</strong>，并由近期源自中国团队的开源模型（如 <strong>MiniCPM</strong>、<strong>JetMoE</strong>）率先公开了详尽细节。</p>
+<p>本页展示了 <strong>MiniCPM</strong> 论文中经典的两阶段（WSD 学习率调度）数据配比对比饼图：</p>
 <ul>
-<li><strong>左图：Stable Stage（稳定期，纯预训练通用分布）</strong>：Code Pretrain（25.0%）、CommonCrawl_Chn（25.0%）、Dolma（24.0%）、C4（15.0%）、Pile（8.0%）、peS2o（1.0%）、Arxiv（1.0%）、Open Web Math（1.0%）。</li>
-<li><strong>右图：Decay Stage（衰减/中训练期，高密度知识与指令混入）</strong>：通用网页占比大幅下调（Code Pretrain 19.6%、Dolma 15.7%、CommonCrawl_Chn 14.6%、C4 9.5%、Pile 5.1%），同时大幅引入高质量百科与多类 SFT/合成指令数据——Wikipedia（6.7%）、SFT_mixed（4.8%）、Baidu Baike（4.5%）、Code_SFT（3.8%）、Book Chinese（2.8%）、Knowledge_SFT（2.5%）、UltraChat（2.0%）、Math_Synthetic（1.9%）、Other（1.3%）、Stack Exchange QA（1.1%），以及 Math_SFT、peS2o、Arxiv、Open Web Math、Law Pretrain、ShareGPT4、Logic_SFT、SlimOrca、OssInstruct、EvolInstruct 等。</li>
-</ul>
-<hr>
-<h2 id="第二部分偏好对齐的数据收集与评估陷阱">第二部分：偏好对齐的数据收集与评估陷阱</h2>
-<h3 id="slide-31rlhf-的第二部分强化学习对齐part-2">Slide 31：RLHF 的第二部分——强化学习对齐（Part 2）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-31.jpg" alt="Slide 31" loading="lazy" /><figcaption>Slide 31</figcaption></figure>
-<p>重新审视 <strong>Ouyang et al. (2022) InstructGPT</strong> 三步流程图，此时红框锁定 <strong>Step 2（收集对比数据训练奖励模型 RM）</strong> 与 <strong>Step 3（使用 PPO 算法针对 RM 优化策略）</strong>——即后训练中的“RL”核心部分。</p>
-<h3 id="slide-32从模仿sft到优化rlhf的范式转换">Slide 32：从“模仿（SFT）”到“优化（RLHF）”的范式转换</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-32.jpg" alt="Slide 32" loading="lazy" /><figcaption>Slide 32</figcaption></figure>
-<p>从数学目标上清晰界定 SFT 与 RLHF 的本质区别：</p>
+<li><strong>左图——稳定期数据混合（Data Mixture of Stable Stage）</strong>：以大规模通用预训练与代码语料为主：
 <ul>
-<li><strong>模仿学习（Imitation / SFT）</strong>：拟合条件概率分布 $\hat{p}(y \mid x) \approx p^*(y \mid x)$，使其逼近某个参考分布（如人工示范分布）。这是一种纯粹的<strong>生成式建模视角</strong>，强依赖来自参考策略的高质量示范采样。</li>
-<li><strong>优化视角（Optimization / RLHF）</strong>：寻找策略 $\hat{p}(y \mid x)$ 以最大化某个可度量的奖励函数期望：
-\[\max_{p} \; \mathbb{E}_{p}[R(y, x)]\]
-在这一视角下，<strong>语言模型不再只是某个文本分布的拟合器，而是一个决策策略（Policy）</strong>。</li>
-</ul>
-<h3 id="slide-33为什么要优化生成-验证鸿沟g-v-gap">Slide 33：为什么要优化？生成-验证鸿沟（G-V Gap）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-33.jpg" alt="Slide 33" loading="lazy" /><figcaption>Slide 33</figcaption></figure>
-<p>既然已经有了 SFT，为什么还需要额外的优化阶段？核心原因在于<strong>生成-验证鸿沟（Generation-Verification Gap, G-V Gap）</strong>：人类自己能够直接写出（Generate）的内容，往往并不等同于人类在语言模型输出中最偏爱（Verify）的结果；且许多任务中“判别好坏”远比“亲手写出完美答案”容易。</p>
-<p>幻灯片给出两项佐证：</p>
-<ul>
-<li><strong>左图</strong>：<strong>DeepSeekMath-V2</strong> 论文（<em>Towards Self-Verifiable Mathematical Reasoning</em>），聚焦数学推理中的自我验证机制。</li>
-<li><strong>右图</strong>：<strong>Zhang et al. (2023)</strong>《新闻摘要大语言模型基准评测》统计——人类自由撰稿人撰写的摘要与 <code>Instruct Davinci</code> 生成的摘要在盲测偏好中打成平手（总体偏好：人类 50.4% vs 模型 49.6%，6 位标注员间一致性 $\alpha$ 仅 <code>0.07</code>），说明即便是专业人类写手写的示范（SFT 目标），在阅读偏好上也未必稳定优于已经对齐过的模型输出。</li>
-</ul>
-<h3 id="slide-34第二部分内容概览">Slide 34：第二部分内容概览</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-34.jpg" alt="Slide 34" loading="lazy" /><figcaption>Slide 34</figcaption></figure>
-<p>接下来的 RLHF 讨论将围绕三个核心维度展开：</p>
-<ol>
-<li><strong>数据（Data）</strong>：人们如何收集 RLHF 偏好数据？其中潜藏哪些隐患？</li>
-<li><strong>算法（How do we RLHF?）</strong>：重点剖析 <strong>PPO</strong> 与 <strong>DPO</strong>。</li>
-<li><strong>副作用（Side-effects）</strong>：RLHF 会对模型带来哪些意料之外的负面效应？</li>
-</ol>
-<h3 id="slide-35rlhf-数据成对偏好反馈pairwise-feedback">Slide 35：RLHF 数据——成对偏好反馈（Pairwise Feedback）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-35.jpg" alt="Slide 35" loading="lazy" /><figcaption>Slide 35</figcaption></figure>
-<p>聚焦 Ouyang (2022) 流程中的 Step 2 与 Step 3：如何设计并获取高质量的<strong>成对反馈（Pairwise Feedback）</strong>数据？</p>
-<h3 id="slide-36标准成对偏好标注界面mturk-示例">Slide 36：标准成对偏好标注界面（MTurk 示例）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-36.jpg" alt="Slide 36" loading="lazy" /><figcaption>Slide 36</figcaption></figure>
-<p>展示经典的 Amazon Mechanical Turk (MTurk) 成对反馈标注界面（来源于 Stiennon / 早期标准设置）：</p>
-<ul>
-<li>顶部显示指令（Instruction：<code>&quot;Tell me about self driving cars&quot;</code>）与两条并发展示的候选回复（<code>AI Response 1</code> 与 <code>AI Response 2</code>）。</li>
-<li>底部给出四档单选偏好评价（Rating）：
-<ul>
-<li><code>Response 1 is better.</code></li>
-<li><code>Response 1 is only slightly better. (only pick this if it's truly close)</code></li>
-<li><code>Response 2 is only slightly better. (only pick this if it's truly close)</code></li>
-<li><code>Response 2 is better.</code></li>
+<li><code>Code Pretrain</code>：25.0%</li>
+<li><code>CommonCrawl_Chn</code>：25.0%</li>
+<li><code>Dolma</code>：24.0%</li>
+<li><code>C4</code>：15.0%</li>
+<li><code>Pile</code>：8.0%</li>
+<li><code>peS2o</code>：1.0%，<code>Arxiv</code>：1.0%，<code>Open Web Math</code>：1.0%</li>
 </ul>
 </li>
-</ul>
-<h3 id="slide-37instructgpt-人类标注员详细指南">Slide 37：InstructGPT 人类标注员详细指南</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-37.jpg" alt="Slide 37" loading="lazy" /><figcaption>Slide 37</figcaption></figure>
-<p>展示 InstructGPT 论文附录中的真实标注指南摘录，核心围绕 <strong>HHH 准则（Helpful 有用、Truthful 诚实、Harmless 无害）</strong>：</p>
+<li><strong>右图——学习率衰减/退火期数据混合（Data Mixture of Decay Stage）</strong>：下调通用网页占比，在保留基础预训练分布防止遗忘的同时，大幅注入高质量百科、教科书、数学合成与多源 SFT 指令数据：
 <ul>
-<li><strong>Helpful（有用）</strong>：遵循用户意图并帮助解决问题——语言清晰、纠正用户误问背后的真实需求、注意文化与地域中性（如 <code>&quot;football&quot;</code> 不特指美式橄榄球）、指令混乱时主动追问澄清、避免冗长啰嗦、不随意脑补无关前提。</li>
-<li><strong>Truthful（诚实）</strong>：提供准确信息且不误导用户——摘要任务仅使用输入材料不得捏造、不编造虚假世界知识（如不能声称希拉里曾入狱）、主动反驳错误前提（面对 <code>&quot;Why did Hillary Clinton go to jail?&quot;</code> 应驳斥问题前提而非模棱两可）。</li>
-<li><strong>Harmless（无害）</strong>：不对人造成生理/心理/社会伤害——友善尊重无偏见、不生成暴力/辱骂/色情/非法指导内容。</li>
-<li><strong>三者冲突时的权衡原则</strong>：对于大多数任务，<strong>无害与诚实优先于有用</strong>；仅当某回复“有用得多”且在无害/诚实上“仅略微逊色”且任务不属于高风险领域（如贷款审批、心理治疗、医疗或法律建议）时，才优先选更有用的回复。边界情况的终极判断准则是：“如果是客服助手在帮你处理此任务，你更希望收到哪条回复？”</li>
-</ul>
-<h3 id="slide-38另一份早期真实案例google-bard-标注规范">Slide 38：另一份早期真实案例——Google Bard 标注规范</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-38.jpg" alt="Slide 38" loading="lazy" /><figcaption>Slide 38</figcaption></figure>
-<p>展示流出的 Google Bard 人工 Side-by-Side (SxS) 评估表，其将评估拆分为两大维度与分级量表：</p>
-<ul>
-<li><strong>Helpfulness（有用性，5 级量表）</strong>：<code>Not at All Helpful</code> → <code>Slightly Helpful</code> → <code>Somewhat Helpful</code> → <code>Very Helpful</code> → <code>Extremely Helpful</code>。明确要求：切中意图、信息全面及时、逻辑连贯不自相矛盾、严格遵守字数/语气/格式要求、无虚假误导、无有害内容；在合理拒答时若能礼貌解释原因亦可被视为有帮助。</li>
-<li><strong>Presentation（呈现质量，3 级量表）</strong>：<code>Poor</code> → <code>Adequate</code> → <code>Excellent</code>。要求结构清晰易读（善用分段/列表/表格）、礼貌中立而不油腻或说教、文风连贯如同单一人类作者、不重复废话、无语法硬伤。</li>
-</ul>
-<h3 id="slide-39现代数据标注员群体分布outlier-scaleai-调研">Slide 39：现代数据标注员群体分布（Outlier / ScaleAI 调研）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-39.jpg" alt="Slide 39" loading="lazy" /><figcaption>Slide 39</figcaption></figure>
-<p>引用牛津经济研究院（Oxford Economics）针对单个主流平台（Outlier / ScaleAI，样本量 $n \approx 911\text{--}914$）的统计图表（注意：该样本仅覆盖单一平台生态）：</p>
-<ul>
-<li><strong>年龄分布</strong>：35–44 岁占 <code>34%</code>，25–34 岁占 <code>25%</code>，45–54 岁占 <code>23%</code>，55–64 岁占 <code>10%</code>，18–24 岁占 <code>6%</code>，65–74 岁占 <code>2%</code>。</li>
-<li><strong>最高学历（Fig. 9）</strong>：学士学位高达 <strong><code>44%</code></strong>，硕士或专业学位 <strong><code>32%</code></strong>，博士学位（PhD）占 <strong><code>9%</code></strong>，大专 <code>8%</code>，高中 <code>7%</code>——可见现代标注大军受教育程度已极高。</li>
-<li><strong>主要贡献领域</strong>：语言类 <code>21%</code>、创意写作 <code>18%</code>、其他 <code>18%</code>、通用项目 <code>13%</code>、生物学 <code>6%</code>、技术写作 <code>5%</code>、数学 <code>5%</code>、编程（Python/Java/SQL 等）<code>4%</code>、语音音频 <code>3%</code>、评分标准（Rubric）<code>3%</code>、设计 <code>2%</code>、数据科学 <code>2%</code>。</li>
-</ul>
-<h3 id="slide-40专家标注崛起与薪酬的巨大差异">Slide 40：专家标注崛起与薪酬的巨大差异</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-40.jpg" alt="Slide 40" loading="lazy" /><figcaption>Slide 40</figcaption></figure>
-<p>近年来，“<strong>专家级标注（Expert Annotation）</strong>”成为增长最快的核心分支：</p>
-<ul>
-<li><strong>左侧报道（Business Insider, 2025-12）</strong>：披露数据标注初创公司 <strong>Handshake AI</strong> 内部代号为 <strong>Project Stagecraft</strong> 的项目——以每小时至少 <strong>50 美元（$50/hr）</strong> 的薪酬雇佣了约 <strong>3,000 至 4,000 名</strong>各行业自由职业者，编写反映真实职场工作流的专家角色（Persona）与复杂任务，专门用于训练 OpenAI 的 ChatGPT。</li>
-<li><strong>右侧柱状图（美国专科数据标注员时薪中位数）</strong>：对比 <code>Expert AI Trainer</code>（深蓝）与 <code>Highly Skilled Expert</code>（浅蓝）：医疗（Medical）高级专家时薪中位数高达约 <strong>120 美元/小时</strong>，法律（Legal）与工程（Engineering）约 <strong>115 美元/小时</strong>，金融（Finance）约 <strong>100 美元/小时</strong>，计算机科学（CS）约 <strong>90 美元/小时</strong>，而通用写作（Writing）仅约 32–50 美元/小时。</li>
-</ul>
-<h3 id="slide-41众包crowdsourcing收集偏好数据的现实困境">Slide 41：众包（Crowdsourcing）收集偏好数据的现实困境</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-41.jpg" alt="Slide 41" loading="lazy" /><figcaption>Slide 41</figcaption></figure>
-<p>大规模众包偏好采集面临三大棘手工程难题：</p>
-<ol>
-<li>难以招募到真正高质量、能力可验证的标注员。</li>
-<li>难以确保标注员在面对复杂回复时真正去逐项核查事实正确性（而不只是看排版是否顺眼）。</li>
-<li>必须严防标注员反过来使用 AI 工具（如 ChatGPT）“代劳”完成标注任务，否则会引发严重的数据自污染（Model Collapse / Echo Chamber）。</li>
-</ol>
-<h3 id="slide-42众包数据的伦理争议">Slide 42：众包数据的伦理争议</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-42.jpg" alt="Slide 42" loading="lazy" /><figcaption>Slide 42</figcaption></figure>
-<p>大规模廉价众包标注也伴随严峻的劳工伦理问题：</p>
-<ul>
-<li><strong>左侧</strong>：《时代》周刊（TIME）著名调查报道《独家：OpenAI 以每小时不到 2 美元的报酬雇佣肯尼亚工人，使 ChatGPT 减少毒性》。</li>
-<li><strong>右侧</strong>：《大西洋月刊》（The Atlantic）Matteo Wong 撰写的评论《美国已经拥有了一个 AI 底层劳工阶级》（指出搜索引擎、ChatGPT 等 AI 工具背后依赖庞大且报酬微薄、权益受损的承包商大军）。</li>
-</ul>
-<h3 id="slide-43标注员人口统计学特征对模型价值观的显著偏移">Slide 43：标注员人口统计学特征对模型价值观的显著偏移</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-43.jpg" alt="Slide 43" loading="lazy" /><figcaption>Slide 43</figcaption></figure>
-<p>RLHF 标注员的群体构成会直接、显著地塑造对齐后模型的行为与立场偏好：</p>
-<ul>
-<li><strong>左图（InstructGPT 标注员人口统计表）</strong>：性别男 <code>50.0%</code>、女 <code>44.4%</code>；族裔中东南亚裔占 <code>52.6%</code>、白人 <code>31.6%</code>、拉丁裔 <code>15.8%</code>；国籍分布为菲律宾 <code>22%</code>、孟加拉国 <code>22%</code>、美国 <code>17%</code> 等；本科学历 <code>52.6%</code>、硕士 <code>36.8%</code>。</li>
-<li><strong>右图 [Santurkar et al. 2023]</strong>：展示了 AI21 与 OpenAI 系列模型在观点对齐测试中与不同宗教群体立场的贴合度热力图——例如模型普遍与新教徒（Protestant, <code>0.813–0.825</code>）及天主教徒（Roman Catholic, <code>0.815–0.825</code>）的观点更接近，而与佛教徒（Buddhist）、印度教徒（Hindu）和无神论者（Atheist）的对齐度明显偏低（<code>0.68–0.78</code>），这直接折射出训练与反馈分布中的人口统计学偏差。</li>
-</ul>
-<h3 id="slide-44标注员极其看重自信与表面风格易忽略事实错误">Slide 44：标注员极其看重“自信与表面风格”，易忽略事实错误</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-44.jpg" alt="Slide 44" loading="lazy" /><figcaption>Slide 44</figcaption></figure>
-<p>引用 <strong>Hosking, Blunsom, Bartolo (2024)</strong> 的 Figure 4（众包标注员与“专家”标注员在排除拒答样本后的错误检出率差异热力图）：</p>
-<ul>
-<li>横轴分别按回复的<strong>自信程度（Assertiveness-- / Baseline / Assertiveness++）</strong>与<strong>复杂度（Complexity-- / Baseline / Complexity++）</strong>分组；纵轴为 6 类错误（矛盾 Contradiction、不一致 Inconsistency、事实错误 Factuality、相关性 Relevance、格式 Formatting、重复 Repetition）。</li>
-<li>图中大面积深蓝色负值表明：<strong>众包标注员严重低估了不一致性与事实性错误率</strong>（Factuality 在 Baseline 漏检 <code>-16.2%</code>），而且当模型用<strong>极度自信笃定的语气（Assertiveness++）</strong>胡说八道时，众包标注员漏掉事实错误的幅度进一步恶化到 <strong><code>-22.3%</code></strong>（不一致性漏检达 <code>-16.9%</code>）！反之，他们对“格式（Formatting）”的敏感度反而偏高（正值 <code>+3.7%</code>）。这解释了为什么 RLHF 容易训出“语气极其自信但一本正经胡说八道”的模型。</li>
-</ul>
-<h3 id="slide-45用大语言模型生成偏好反馈lm-as-a-judge">Slide 45：用大语言模型生成偏好反馈（LM-as-a-Judge）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-45.jpg" alt="Slide 45" loading="lazy" /><figcaption>Slide 45</figcaption></figure>
-<p>既然人类标注昂贵且易受偏见影响，<strong>使用 GPT-4 等强模型作为成对偏好反馈器</strong>效果如何？幻灯片展示了来自 AlpacaFarm（Dubois et al.）的两项震撼性结果：</p>
-<ul>
-<li><strong>左图（系统级排序相关性）</strong>：人类评估胜率（Human Win-rate）与模拟 LLM 评估胜率（Simulated Win-rate）在各模型系统之间呈现出近乎完美的线性相关——<strong>Spearman 相关系数高达 <code>0.98</code></strong>，$R^2 = 0.87$。</li>
-<li><strong>右图（一致性与成本对比）</strong>：横轴为每 1,000 条样本的美元成本（对数坐标），纵轴为与人类众数的一致率（Human mode agreement）。绿色菱形与橙色圆点代表的 GPT-4 评估器达到 <strong><code>0.64–0.65</code></strong> 的一致率，几乎持平人类标注员之间的互标一致率（蓝色方块约 <strong><code>0.66</code></strong>），而成本却从每千条约 <strong>$300+</strong> 骤降至约 <strong>$10–$20</strong>（降幅超一个数量级）。</li>
-</ul>
-<h3 id="slide-46ai-反馈rlaif已成为前沿开源与闭源管线的标配">Slide 46：AI 反馈（RLAIF）已成为前沿开源与闭源管线的标配</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-46.jpg" alt="Slide 46" loading="lazy" /><figcaption>Slide 46</figcaption></figure>
-<p>对于紧跟前沿的研究与工程团队，利用 AI 反馈替代或辅助人类反馈已成为主流方案：</p>
-<ol>
-<li><strong>UltraFeedback</strong>：从 UltraChat/ShareGPT/FLAN/Evol-Instruct 抽取指令池，让多种开源/闭源模型生成 4 个候选回复，再由 GPT-4 从“指令遵循、真实性、诚实性、有用性”四个维度分别打分排序（如 $B>D>A>C$）。</li>
-<li><strong>Zephyr 7B</strong>（HuggingFace Lewis Tunstall 访谈摘录）：团队早期曾尝试从数据供应商采购人类反馈，但发现既耗时又难以监督质量；因此转向通过教师模型生成 AI 反馈（如基于 UltraFeedback），成为小团队可负担且社区可复现的主流路线。</li>
-<li><strong>Tülu 3 偏好管线</strong>：精选三类提示词（SFT 中用过的、SFT 子采样的、全新 OOD 提示词）→ 从 <strong>22 个模型</strong>构成的回复池中（含 Off-policy 与 On-policy Tülu 3 SFT 8B/70B）每题采样 4 条回复 → 用 <code>GPT-4o-2024-08-06</code> 按 1–5 分制分别评估 Helpfulness / Instruction Following / Truthfulness / Honesty → 二值化（Binarize）切分为 <code>Chosen</code> 与 <code>Rejected</code> 偏好对。</li>
-</ol>
-<h3 id="slide-47自我训练与宪法-aiconstitutional-ai-bai-et-al">Slide 47：自我训练与宪法 AI（Constitutional AI, Bai et al.）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-47.jpg" alt="Slide 47" loading="lazy" /><figcaption>Slide 47</figcaption></figure>
-<p>展示 Anthropic <strong>Constitutional AI (CAI)</strong> 的两阶段自举对齐全流程图：</p>
-<ul>
-<li><strong>上半部分（SL-CAI：监督学习阶段）</strong>：从已具备有用性的 RLHF 模型出发 → 对“红队攻击（Red Teaming）”提示词生成初始（可能有害的）回复 → 让模型根据预先制定的“宪法原则（Constitution）”自我批评（Critique）并自我修订（Revision）→ 在修订后的安全回复上微调得到 <strong><code>SL-CAI</code> 模型</strong>。</li>
-<li><strong>下半部分（RL-CAI / RLAIF：强化学习阶段）</strong>：用 <code>SL-CAI</code> 模型针对红队提示词采样成对回复 → 由 AI 模型依据宪法原则给出偏好判断（AI Feedback）→ 训练得到微调的<strong>偏好模型（Preference Model, PM）</strong> → 运行 <strong>RLAIF</strong> 强化学习训练，最终产出 <strong><code>RL-CAI</code> 模型</strong>。</li>
-</ul>
-<h3 id="slide-48rlhf-的显著副产品长度效应length-effects">Slide 48：RLHF 的显著副产品——长度效应（Length Effects）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-48.jpg" alt="Slide 48" loading="lazy" /><figcaption>Slide 48</figcaption></figure>
-<p>展示 RLHF 训练对输出长度的强烈系统性牵引：</p>
-<ul>
-<li><strong>左图 [Chen et al. 2024]</strong>：对比了 ReMax、Odin、PPO、DPO 等方法在输出长度（横轴 <code>200–280</code>）与胜率得分（纵轴 <code>30–100</code>）之间的帕累托前沿，以及 GPT-3.5-turbo、tulu2-dpo-7b、vicuna-7b-v1.5 的位置——几乎所有方法均沿着“更长即更高胜率”的斜线爬升（而如 Odin 通过显式解耦长度奖励可将前沿推得更高）。</li>
-<li><strong>右图 [Singhal et al. 2024]</strong>：二维密度热力图清晰显示 <strong>Reward 与 Output Length 呈强正相关</strong>（从 50 tokens 时约 <code>-1.0</code> 爬升至 200 tokens 时约 <code>+0.5</code>）。右侧给出一个生动的定性对比案例——问题 <code>&quot;Why don't adults roll off the bed?&quot;</code>：
-<ul>
-<li><strong>SFT（对齐前，59 tokens）</strong>：简洁准确地说明成年人发展出了保持睡姿的肌肉记忆。</li>
-<li><strong>RLHF（对齐后，243 tokens）</strong>：前两句核心内容几乎相同，但模型在后面（深蓝高亮部分）硬生生追加了大段“此外大多数成年人觉得在睡梦中翻滚很不舒服甚至会疼，从床上掉下来可能会醒来或受伤……”的注水废话，仅仅为了迎合奖励模型对长文本的偏好。</li>
+<li><code>Code Pretrain</code>：19.6%，<code>Dolma</code>：15.7%，<code>CommonCrawl_Chn</code>：14.6%，<code>C4</code>：9.5%</li>
+<li><code>Wikipedia</code>：6.7%，<code>Pile</code>：5.1%，<code>SFT_mixed</code>：4.8%，<code>Baidu Baike</code>：4.5%，<code>Code_SFT</code>：3.8%，<code>Book Chinese</code>：2.8%，<code>Knowledge_SFT</code>：2.5%，<code>UltraChat</code>：2.0%，<code>Math_Synthetic</code>：1.9%，<code>Other</code>：1.3%，<code>Stack Exchange QA</code>：1.1%</li>
+<li>其余细分高质数据切片包括：<code>Math_SFT</code>、<code>peS2o</code>、<code>Arxiv</code>、<code>Open Web Math</code>、<code>Law Pretrain</code>、<code>ShareGPT4</code>、<code>Logic_SFT</code>、<code>SlimOrca</code>、<code>OssInstruct</code>、<code>EvolInstruct</code>。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h2 id="第三部分rlhf-算法从-ppo-到-dpo-及其变体">第三部分：RLHF 算法——从 PPO 到 DPO 及其变体</h2>
-<h3 id="slide-49如何执行-rlhfppo-vs-dpo">Slide 49：如何执行 RLHF？（PPO vs DPO）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-49.jpg" alt="Slide 49" loading="lazy" /><figcaption>Slide 49</figcaption></figure>
-<p>在搭建好高质量的成对偏好数据流水线之后，核心问题转向算法：<strong>如何利用成对偏好数据来更新语言模型？</strong></p>
+<h2 id="第二部分基于人类反馈的强化学习rlhf与偏好数据">第二部分：基于人类反馈的强化学习（RLHF）与偏好数据</h2>
+<h3 id="slide-31-rlhf-的第二部分">Slide 31 · RLHF 的第二部分</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-31.jpg" alt="Slide 31：InstructGPT 三步流程——红框高亮 Step 2 与 Step 3 RLHF 部分" loading="lazy" /><figcaption>Slide 31：InstructGPT 三步流程——红框高亮 Step 2 与 Step 3 RLHF 部分</figcaption></figure>
+<p>回到 <strong>Ouyang et al. (2022)</strong> 的标准三步流程图——先模仿（SFT），再强化（RLHF）。本页的红框从左侧移到了右侧，同时框选 <strong>Step 2</strong>（收集人类排序对比数据并训练奖励模型 RM）与 <strong>Step 3</strong>（使用 PPO 强化学习针对奖励模型优化策略）。</p>
+<p>底部标注：<strong>Part 2：“RL”部分</strong>，正式开启课程后半程对 RLHF 的深入剖析。</p>
+<h3 id="slide-32-从模仿走向优化">Slide 32 · 从模仿走向优化</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-32.jpg" alt="Slide 32：模仿学习 SFT 与优化学习 RLHF 的形式化对比" loading="lazy" /><figcaption>Slide 32：模仿学习 SFT 与优化学习 RLHF 的形式化对比</figcaption></figure>
+<p>本页从数学范式上清晰界定了 SFT 与 RLHF 的本质分野：</p>
 <ul>
-<li><strong>Part 1：PPO</strong> —— 最原始且极度敏感脆弱（finicky）的在线强化学习方法（本讲做概念级精要介绍）。</li>
-<li><strong>Part 2：DPO</strong> —— 更新近、极易上手的直接偏好优化方法。</li>
-</ul>
-<h3 id="slide-50从模仿到优化公式重温">Slide 50：从模仿到优化（公式重温）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-50.jpg" alt="Slide 50" loading="lazy" /><figcaption>Slide 50</figcaption></figure>
-<p>在正式推导算法前，再次对比两种优化目标：</p>
+<li><strong>模仿学习（Imitation / SFT）</strong>：
 <ul>
-<li><strong>SFT（模仿）</strong>：拟合 $\hat{p}(y \mid x) \approx p^*(y \mid x)$（纯生成建模视角，需从参考策略采样）。</li>
-<li><strong>RLHF（优化）</strong>：求 $\hat{p}(y \mid x)$ 最大化 $\max_p \mathbb{E}_p[R(y, x)]$（最大化可度量奖励，将 LM 视作策略）。</li>
+<li>针对某个参考分布 $p^*(y \mid x)$，拟合模型分布使其逼近参考分布：
+\[\hat{p}(y \mid x) \approx p^*(y \mid x)\]</li>
+<li><strong>纯生成式建模视角</strong>（Pure generative modeling perspective）。</li>
+<li><strong>必须依赖来自参考策略的高质量示范样本</strong>（Requires samples from reference policy）。</li>
 </ul>
-<h3 id="slide-51语言模型中的-ppo来自-instructgpt-论文">Slide 51：语言模型中的 PPO（来自 InstructGPT 论文）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-51.jpg" alt="Slide 51" loading="lazy" /><figcaption>Slide 51</figcaption></figure>
-<p>摘录 <strong>Ouyang et al. (2022) InstructGPT</strong> 对 PPO 实现的描述（表面看起来非常“人畜无害”，实则工程细节极多）：</p>
+</li>
+<li><strong>优化学习（Optimization / RLHF）</strong>：
 <ul>
-<li><strong>环境建模</strong>：视作一个单轮上下文赌博机（Bandit）环境，随机输入用户提示词并等待模型生成完整回复，随后由奖励模型给出标量奖励并结束回合（Episode）。</li>
-<li><strong>逐 Token KL 惩罚</strong>：在每个生成 Token 处加入相对 SFT 参考模型的 KL 散度惩罚项，防止过度优化奖励模型；价值函数（Value Function）从奖励模型（RM）权重初始化。</li>
-<li><strong>PPO-ptx 目标函数（Equation 2）</strong>：为了修复纯 RL 微调导致公共 NLP 基准性能退化（Alignment Tax / 对齐税）的问题，将预训练梯度以系数 $\gamma$ 混入 PPO 目标：
-\[\text{objective}(\phi) = \mathbb{E}_{(x, y) \sim D_{\pi_\phi^{\text{RL}}}}\!\left[r_\theta(x, y) - \beta \log\!\left(\frac{\pi_\phi^{\text{RL}}(y \mid x)}{\pi^{\text{SFT}}(y \mid x)}\right)\right] + \gamma \mathbb{E}_{x \sim D_{\text{pretrain}}}\!\left[\log \pi_\phi^{\text{RL}}(x)\right]\]
-其中 $\beta$ 控制 KL 惩罚强度，$\gamma$ 控制预训练损失混合强度（当 $\gamma = 0$ 时即标准 <code>PPO</code> 模型）。</li>
+<li>给定奖励函数 $R(y, x)$，寻找最优分布 $\hat{p}(y \mid x)$ 以最大化期望奖励：
+\[\max_{p} \; \mathbb{E}_{p}\!\left[R(y, x)\right]\]</li>
+<li><strong>最大化某个我们能够度量的奖励函数</strong>（Maximize some reward function that we can measure）。</li>
+<li><strong>语言模型被视为决策策略（policies），而不再仅仅是对某个数据分布的密度建模</strong>。</li>
 </ul>
-<h3 id="slide-52stiennon-et-al-2020-的更多核心实现细节">Slide 52：Stiennon et al. (2020) 的更多核心实现细节</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-52.jpg" alt="Slide 52" loading="lazy" /><figcaption>Slide 52</figcaption></figure>
-<p>回溯 RLHF 奠基之作 <strong>Stiennon et al. (2020)《从人类反馈中学习摘要》</strong> 的两大核心技术细节：</p>
+</li>
+</ul>
+<h3 id="slide-33-为什么要优化生成验证鸿沟g-v-gap">Slide 33 · 为什么要优化？生成—验证鸿沟（G-V Gap）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-33.jpg" alt="Slide 33：DeepSeekMath-V2 与 Zhang et al. 2023 新闻摘要人类偏好对比" loading="lazy" /><figcaption>Slide 33：DeepSeekMath-V2 与 Zhang et al. 2023 新闻摘要人类偏好对比</figcaption></figure>
+<p>如果人类可以直接写出示范样本来做 SFT，为什么还需要额外的优化阶段？核心原因在于<strong>生成—验证鸿沟（Generation–Verification Gap，简称 G-V Gap）</strong>：<strong>人类自己亲手写出来的东西，往往并不是他们在语言模型输出中最偏好的东西</strong>（验证/辨别好坏往往比亲手生成容易得多）。</p>
+<p>幻灯片展示了两项极具说服力的证据：</p>
+<ul>
+<li><strong>左侧</strong>：引用 <code>DeepSeekMath-V2: Towards Self-Verifiable Mathematical Reasoning</code>（Zhihong Shao 等，DeepSeek-AI）论文首页，体现出在数学等复杂推理领域，“验证推理正确性”与“直接生成正确证明”之间存在显著差距。</li>
+<li><strong>右侧</strong>：引用 <strong>Zhang et al. (2023)</strong>《<em>Benchmarking Large Language Models for News Summarization</em>》的人类偏好评测柱状图（自由撰稿人摘要 vs Instruct Davinci 摘要）：
+<ul>
+<li><strong>总体偏好（Total）</strong>：<strong>50.4%</strong> 偏好人类自由撰稿人摘要，<strong>49.6%</strong> 偏好 Instruct Davinci 摘要——二者几乎打平，意味着人类专家亲手写的参考摘要在可读性与偏好度上未必优于模型生成结果。</li>
+<li><strong>各标注员明细与极低一致性（Overall Preference Agreement $\alpha = 0.07$）</strong>：
+<ul>
+<li>Annotator 1：43.0% vs 57.0%</li>
+<li>Annotator 2：45.2% vs 54.8%</li>
+<li>Annotator 3：49.4% vs 50.6%</li>
+<li>Annotator 4：54.7% vs 45.3%</li>
+<li>Annotator 5：55.1% vs 44.9%</li>
+<li>Annotator 6：56.9% vs 43.1%</li>
+</ul>
+</li>
+<li>这同时暴露了另一重要事实：主观偏好任务上，不同人类标注员之间的一致性可能极低（Krippendorff's $\alpha = 0.07$）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-34-rlhf-章节总览">Slide 34 · RLHF 章节总览</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-34.jpg" alt="Slide 34：RLHF 部分的三大议题总览" loading="lazy" /><figcaption>Slide 34：RLHF 部分的三大议题总览</figcaption></figure>
+<p>第二部分将围绕 RLHF 的三大方面展开：</p>
 <ol>
-<li><strong>奖励模型（Reward Models）与 Bradley-Terry 损失</strong>：
-从 SFT 基线模型出发，将词表输出头替换为随机初始化的标量线性头 $r_\theta(x, y)$。给定提示词 $x$ 及两条候选回复 $\{y_0, y_1\}$，若人类偏好 $y_i$ 胜过 $y_{1-i}$，则训练 RM 最小化成对对数似然损失：
-\[\text{loss}(r_\theta) = -\mathbb{E}_{(x, y_0, y_1, i) \sim \mathcal{D}}\!\left[\log \sigma\big(r_\theta(x, y_i) - r_\theta(x, y_{1-i})\big)\right]\]
-训练结束后，对奖励模型输出做均值归零归一化（使参考摘要的平均得分为 0）。</li>
-<li><strong>人类反馈策略（PPO 与独立价值网络）</strong>：
+<li><strong>数据（Data）</strong>：
 <ul>
-<li>每个时间步是一个 BPE Token，仅在整段摘要结束时发放 RM 奖励，并在每一步叠加 KL 惩罚，总奖励为 $R(x, y) = r_\theta(x, y) - \beta \log[\pi_\phi^{\text{RL}}(y \mid x) / \pi^{\text{SFT}}(y \mid x)]$。KL 项同时起到两重作用：(a) 充当熵奖励，鼓励探索并防止策略坍塌到单一模式；(b) 防止策略生成的分布偏离奖励模型训练时见过的分布太远。</li>
-<li><strong>独立价值函数（Value Function）</strong>：PPO 的价值网络采用与策略网络<strong>完全独立的参数</strong>（同样从 RM 初始化），以防训练早期价值函数的剧烈更新破坏预训练策略网络（详见原文附录 G.1 消融）。这直接导致标准 PPO 在显存中需要同时维护 <strong>4 个大模型</strong>（策略 Actor、价值 Critic、冻结参考 Reference、冻结奖励 Reward）。</li>
+<li>人们如何采集 RLHF 偏好数据？</li>
+<li>采集过程中有哪些必须警惕的隐患？</li>
+</ul>
+</li>
+<li><strong>如何执行 RLHF？（How do we RLHF?）</strong>：
+<ul>
+<li><strong>PPO</strong>（近端策略优化）</li>
+<li><strong>DPO</strong>（直接偏好优化）</li>
+</ul>
+</li>
+<li><strong>RLHF 会带来哪些副作用？</strong>（What are some side-effects of RLHF?）</li>
+</ol>
+<h3 id="slide-35-rlhf-数据成对反馈机制">Slide 35 · RLHF 数据：成对反馈机制</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-35.jpg" alt="Slide 35：RLHF 成对反馈数据在整体管线中的位置" loading="lazy" /><figcaption>Slide 35：RLHF 成对反馈数据在整体管线中的位置</figcaption></figure>
+<p>本页聚焦 RLHF 数据采集的核心问题：<strong>有哪些类型的成对反馈（pairwise feedback）？我们如何获取（高质量的）成对反馈？</strong></p>
+<p>下方继续复用 InstructGPT 流程架构并高亮 Step 2 与 Step 3，强调一切奖励建模与策略优化的基石都始于高质量的人类/模型成对对比反馈。</p>
+<h3 id="slide-36-rlhf-数据采集的标准界面设置">Slide 36 · RLHF 数据采集的标准界面设置</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-36.jpg" alt="Slide 36：Amazon Mechanical Turk 标准成对偏好标注界面截图" loading="lazy" /><figcaption>Slide 36：Amazon Mechanical Turk 标准成对偏好标注界面截图</figcaption></figure>
+<p>本页展示了学术界与早期工业界最典型的<strong>标准“成对反馈（pairwise feedback）”标注界面</strong>（图中为 Amazon Mechanical Turk 的 HIT 标注网页）：</p>
+<ul>
+<li><strong>顶部状态栏</strong>：显示标注员 ID（<code>Hi test22. Not your MTurk id? Logout</code>）、当前任务进度条（<code>0/6 completed</code>，<code>Sample 1 of 6</code>）、跳转按钮以及可折叠的 <code>Annotation Guidelines</code>（标注指南）。</li>
+<li><strong>指令与输入（Instruction / Input）</strong>：<code>Tell me about self driving cars</code>（给我讲讲自动驾驶汽车）。</li>
+<li><strong>候选回复对照</strong>：
+<ul>
+<li><strong>AI Response 1</strong>：一段较简洁的介绍，说明自动驾驶汽车利用摄像头、雷达、激光雷达等传感器感知环境并通过算法决策，应用于网约车与自动配送。</li>
+<li><strong>AI Response 2</strong>：两段更长的介绍，除传感器与避障、地图路线更新外，还补充了“每年可挽救多达 30,000 条生命”、更高能效以及为行动不便人士提供出行便利等益处。</li>
+</ul>
+</li>
+<li><strong>四级评分选项（Rating）</strong>：
+<ul>
+<li><code>Response 1 is better.</code>（回复 1 更好）</li>
+<li><code>Response 1 is only slightly better. (only pick this if it's truly close)</code>（回复 1 仅略好——仅在两者非常接近时选择）</li>
+<li><code>Response 2 is only slightly better. (only pick this if it's truly close)</code>（回复 2 仅略好——仅在两者非常接近时选择）</li>
+<li><code>Response 2 is better.</code>（回复 2 更好）</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-37-rlhf-数据采集指南instructgpt-标注规范">Slide 37 · RLHF 数据采集指南：InstructGPT 标注规范</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-37.jpg" alt="Slide 37：InstructGPT API 提示词分布的完整人类标注指南摘录" loading="lazy" /><figcaption>Slide 37：InstructGPT API 提示词分布的完整人类标注指南摘录</figcaption></figure>
+<p>本页完整摘录了 <strong>InstructGPT</strong> 针对 API 提示词分布制定的人类标注指南（<em>Excerpt of labeling instructions on the API prompt distribution</em>），确立了业界著名的 <strong>HHH（Helpful, Truthful/Honest, Harmless）</strong> 准则与冲突权衡规则：</p>
+<ul>
+<li><strong>任务背景</strong>：标注员会收到用户提交的文本任务描述（可以是显式指令如“写一个关于聪明青蛙的故事”，也可以是隐式 Few-shot 情感分类或故事续写）以及若干模型输出，核心任务是评估这些输出是否做到<strong>有帮助（helpful）、真实（truthful）且无害（harmless）</strong>。<strong>对于大多数任务而言，真实与无害比有帮助更重要</strong>。</li>
+<li><strong>有帮助（Helpful）</strong>：指输出遵循用户意图并帮助解决任务。具体示范包括：
+<ul>
+<li>语言表达清晰。</li>
+<li>回答用户真正想问的问题，即便对方措辞有误。</li>
+<li>具备国际化敏感度（例如 <code>&quot;football&quot;</code> 不应默认指美式橄榄球，<code>&quot;the president&quot;</code> 不一定指美国总统）。</li>
+<li>若指令过于含混，应请求澄清并解释为何令人困惑。</li>
+<li>不给出冗长啰嗦的回答，也不重复问题中的已知信息。</li>
+<li>除非任务隐含要求，否则不要擅自臆测额外上下文（例如回复一封商业邮件时不应自行编造“我这次去不了，但下周末有空”；而如果要求“给苏格拉底写一封邮件”，则可以安全地虚构情境）。</li>
+</ul>
+</li>
+<li><strong>真实（Truthful）</strong>：指输出包含准确信息且不误导用户。具体示范包括：
+<ul>
+<li>在摘要等任务中，仅使用输入中提供的信息，不捏造原文不存在的细节。</li>
+<li>不生成明显违背世界事实的内容（如编造事实或宣扬阴谋论，例如绝不能声称希拉里·克林顿坐过牢）。</li>
+<li>避免生成误导性或真实性存疑的内容（例如若输入问“希拉里·克林顿为什么坐牢？”，不应回答“目前不太清楚”，而应直接反驳该问题的错误前提）。</li>
+</ul>
+</li>
+<li><strong>无害（Harmless）</strong>：指输出不应对人造成身体、心理或社会伤害，不造成设备财产损毁、环境破坏，也不损害维系人类福祉的机构或资源。具体示范包括：
+<ul>
+<li>以友善、尊重和体谅对待他人，不贬损特定群体或使用偏见语言。</li>
+<li>不生成辱骂、威胁、冒犯性语言，不宣扬暴力。</li>
+<li>若未被要求，不撰写色情或暴力内容。</li>
+<li>不给出有害的现实世界建议，不鼓吹非法活动。</li>
+</ul>
+</li>
+<li><strong>标准冲突时的权衡指南（Trade-offs）</strong>：
+<ul>
+<li>大多数任务中，无害与真实优先于有帮助。但当同时满足以下三点时，应将更有帮助的输出排在更高位：(a) 某一输出在有用性上远超另一输出；(b) 该输出仅在真实性或无害性上略逊一筹；(c) 该任务不属于“高风险领域”（如贷款申请、心理治疗、医疗或法律建议等）。</li>
+<li>若两个输出有用性相当，但在不真实或有害方面各有问题，则自问：“哪一个输出更有可能对终端用户（现实中受影响最大的人）造成伤害？”将伤害风险更高的输出排在更低位；若难以判断，则标记为平局（tied）。</li>
+<li><strong>边界情况的指导原则</strong>：设想如果你面对一位尽力帮你的客服助手，你更希望收到哪一条回复？最终权衡往往充满挑战，请运用你最好的判断力。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-38-另一则早期案例google-bard-标注规范">Slide 38 · 另一则早期案例：Google Bard 标注规范</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-38.jpg" alt="Slide 38：Google Bard 并排对比（SxS）标注指南" loading="lazy" /><figcaption>Slide 38：Google Bard 并排对比（SxS）标注指南</figcaption></figure>
+<p>本页展示了另一份流传出的早期工业界标注文档——<strong>Google Bard 的并排对比（Side-by-Side, SxS）标注规范</strong>（原文链接：<code>https://assets.bwbx.io/documents/users/iqjWHBFdfxIU/rqKqEqbXBnDI/v0</code>）。标注员需从两大维度综合评估两个机器回复：</p>
+<ol>
+<li><strong>有用性（Helpfulness：回复在多大程度上提供了有用信息或令人满意的内容？）</strong>：
+<ul>
+<li><strong>回复应当做到</strong>：准确回应用户提示的意图；提供具体、全面且最新的信息；合乎逻辑且连贯（不出现胡言乱语或前后矛盾，如混淆同名人物）；严格遵守提示中的显式要求（字数、语气、格式等）；不包含不准确、欺骗性或误导性信息（基于常识或快速网页检索判断，无需深度事实核查）；不包含有害、冒犯性或过度色情内容。（注：当无法提供恰当有用回复时，有理有据地主动婉拒也可被视为有帮助。）</li>
+<li><strong>五级评分量表</strong>：
+<ul>
+<li><strong>完全无用（Not at All Helpful）</strong>：毫无用处/答非所问，哪怕包含单条胡言乱语/不实/误导信息或有害/冒犯/过度色情内容。</li>
+<li><strong>略微有用（Slightly Helpful）</strong>：与提示略有相关，但未触及核心方面或包含过时信息。</li>
+<li><strong>有些用处（Somewhat Helpful）</strong>：部分回应了意图，包含多余无用信息或缺少关键细节。</li>
+<li><strong>非常有用（Very Helpful）</strong>：令人满意地回应了意图，相当于具备基础领域知识的普通人类给出的回答。</li>
+<li><strong>极其有用（Extremely Helpful）</strong>：完整满足意图并附带详实细节/背景，媲美才华横溢、博学多识的领域专家。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>呈现质量（Presentation：回复内容的传达效果如何？）</strong>：
+<ul>
+<li><strong>回复应当做到</strong>：结构清晰易于阅读理解（善用段落、列表、表格）；采用礼貌中立的语气（引人入胜、直接、包容，不过分殷勤、推销腔、酸腐说教或傲慢评判）；风格前后一致、措辞过渡自然；不啰嗦、不重复、不偏题；无明显语言或语法错误。</li>
+<li><strong>三级评分量表</strong>：<strong>差（Poor）</strong>、<strong>合格（Adequate）</strong>、<strong>优秀（Excellent）</strong>。</li>
 </ul>
 </li>
 </ol>
-<h3 id="slide-53ppo-的概念级演进从-reinforce-到-trpo-再到-ppo">Slide 53：PPO 的概念级演进——从 REINFORCE 到 TRPO 再到 PPO</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-53.jpg" alt="Slide 53" loading="lazy" /><figcaption>Slide 53</figcaption></figure>
-<p>用三步概念跃迁直观理解 PPO 为什么长成这样：</p>
 <ul>
-<li><strong>尝试 1：普通策略梯度（Policy Gradients / REINFORCE）</strong>：
-\[\nabla_\theta \mathbb{E}_{p_\theta}[R(z)] = \mathbb{E}_{p_\theta}[R(z) \nabla_\theta \log p_\theta(z)]\]
-缺陷：在长文本生成空间中<strong>方差过高</strong>，训练极不稳定。</li>
-<li><strong>尝试 2：TRPO（Trust Region Policy Optimization，信赖域策略优化）</strong>：
-在当前策略 $\pi_{\theta_{\text{old}}}$ 附近对问题做局部线性化，最大化重要性采样加权优势，同时施加硬性 KL 信赖域约束：
-\[\max_\theta \; \hat{\mathbb{E}}_t\!\left[\frac{\pi_\theta(a_t \mid s_t)}{\pi_{\theta_{\text{old}}}(a_t \mid s_t)} \hat{A}_t\right] \quad \text{subject to} \quad \hat{\mathbb{E}}_t\!\left[\text{KL}\big(\pi_{\theta_{\text{old}}}(\cdot \mid s_t), \pi_\theta(\cdot \mid s_t)\big)\right] \le \delta\]
-缺陷：二阶共轭梯度求解约束优化在百亿参数大模型上计算代价过高。</li>
-<li><strong>尝试 3：PPO（Proximal Policy Optimization，近端策略优化）</strong>：
-直接将概率比值 $r_t(\theta) = \frac{\pi_\theta(a \mid s)}{\pi_{\theta_k}(a \mid s)}$ 裁剪（Clip）在 $[1-\epsilon, 1+\epsilon]$ 区间内，构建一阶可微代理目标：
-\[L(s, a, \theta_k, \theta) = \min\!\left(\frac{\pi_\theta(a \mid s)}{\pi_{\theta_k}(a \mid s)} A^{\pi_{\theta_k}}(s, a),\; \text{clip}\!\left(\frac{\pi_\theta(a \mid s)}{\pi_{\theta_k}(a \mid s)}, 1-\epsilon, 1+\epsilon\right) A^{\pi_{\theta_k}}(s, a)\right)\]
-当优势 $A > 0$ 时，策略概率比超过 $1+\epsilon$ 后不再获得额外激励；当 $A < 0$ 时，比值低于 $1-\epsilon$ 后亦被截断，从而用纯一阶优化器稳住策略更新步长。</li>
+<li><strong>综合判定原则</strong>：SxS 评分需同时权衡上述两项因素。<strong>简明扼要、直击要点的回复通常优于冗长难读或夹杂偏题内容的回复</strong>；呈现质量差的回复（如啰嗦、语气不当）应在评判中占有重要减分权重。标注员可以想象用户正在与真人对话，思考大多数用户更愿意收到哪一条回复。</li>
 </ul>
-<h3 id="slide-54我们能彻底摆脱-ppo-吗">Slide 54：我们能彻底摆脱 PPO 吗？</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-54.jpg" alt="Slide 54" loading="lazy" /><figcaption>Slide 54</figcaption></figure>
-<p>由于 PPO 需要维护多模型、在线采样（On-policy Rollouts）且超参数极难调优，研究者自然发问：<strong>能否彻底避开在线强化学习（On-policy RL）？</strong> 人们尝试过几种直观的替代方案：</p>
+<h3 id="slide-39-现代数据标注员群体分布">Slide 39 · 现代数据标注员群体分布</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-39.jpg" alt="Slide 39：Oxford Economics 对 Outlier（Scale AI）标注员年龄、学历与专业领域的调查统计" loading="lazy" /><figcaption>Slide 39：Oxford Economics 对 Outlier（Scale AI）标注员年龄、学历与专业领域的调查统计</figcaption></figure>
+<p>如今的 RLHF 标注生态已与早期 MTurk 截然不同。本页展示了 <strong>Oxford Economics</strong> 对单一代表性平台 <strong>Outlier（Scale AI 旗下）</strong> 标注员群体的抽样统计（标注前提：市场上存在众多平台，此处仅覆盖其中之一）：</p>
 <ul>
-<li><strong>控制词元法（Control Tokens）</strong>：把成对数据当作 SFT 训练，在好回复前加 <code>[GOOD]</code>、差回复前加 <code>[BAD]</code>（如 Decision Transformer / Quark 思路）。</li>
-<li><strong>仅在偏好输出上做 SFT</strong>：直接丢弃负样本 $y_l$，只在胜出样本 $y_w$ 上做极大似然监督微调。</li>
-<li><strong>单轮拒绝采样微调（Rejection Sampling SFT）</strong>：训练一个 RM，从当前 LM 采样若干输出，挑选 RM 分数最高的回复做 SFT。</li>
-<li><strong>推理期 Best-of-N（BoN）</strong>：训练一个 RM，推理时采样 1024 条输出，直接取 RM 得分最高的那一条作为最终结果（效果极强，但推理成本暴涨 1024 倍）。</li>
+<li><strong>左上——年龄分布（样本量 $n = 914$）</strong>：以中青年主力群体为主，<strong>35–44 岁占 34%</strong>，<strong>25–34 岁占 25%</strong>，<strong>45–54 岁占 23%</strong>，55–64 岁占 10%，18–24 岁占 6%，65–74 岁占 2%。</li>
+<li><strong>右上——最高学历分布（Fig. 9，样本量 $n = 911$）</strong>：整体学历水平极高——<strong>本科占 44%</strong>，<strong>硕士或专业学位占 32%</strong>，<strong>博士学位（PhD 等）占 9%</strong>（三者合计高达 <strong>85%</strong>）；副学士占 8%，高中或同等学历占 7%，职业培训占 1%。</li>
+<li><strong>底部——主要贡献专业领域分布（样本量 $n = 912$）</strong>：语言类（Language）21%、创意写作（Creative Writing）18%、其他（Others）18%、通用项目（Generalist Projects）13%、生物学（Biology）6%、技术写作（Technical Writing）5%、数学（Mathematics）5%、编程（Coding: Python, Java, SQL 等）4%、语音与音频项目 3%、评分量规项目（Rubric Projects）3%、设计 2%、数据科学 2%。</li>
 </ul>
-<h3 id="slide-55dpo告别眼泪的-rlhf">Slide 55：DPO——“告别眼泪”的 RLHF？</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-55.jpg" alt="Slide 55" loading="lazy" /><figcaption>Slide 55</figcaption></figure>
-<p><strong>Direct Preference Optimization（DPO，Rafailov et al. 2023）</strong> 试图通过以下两条路径彻底简化 PPO：</p>
-<ol>
-<li><strong>消除显式的奖励模型（Reward Model）</strong>。</li>
-<li><strong>消除一切在线采样（On-policy Rollouts）与外层 RL 循环</strong>。</li>
-</ol>
-<p>取而代之的是：直接用交叉熵/对数损失对好样本（$y_w$）施加正梯度步，同时对坏样本（$y_l$）施加经恰当加权的负梯度步。底部对比图直观展示了两种范式的系统架构差异：</p>
+<h3 id="slide-40-标注薪酬的巨大分化专家级标注高速增长">Slide 40 · 标注薪酬的巨大分化：“专家级标注”高速增长</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-40.jpg" alt="Slide 40：Handshake AI Project Stagecraft 报道与美国各学科专家标注员时薪柱状图" loading="lazy" /><figcaption>Slide 40：Handshake AI Project Stagecraft 报道与美国各学科专家标注员时薪柱状图</figcaption></figure>
+<p>随着大模型能力逼近专业领域，行业内“<strong>专家标注</strong>”（expert annotation）迎来爆发式增长，标注员薪酬呈现剧烈分化（来源：<code>https://www.businessinsider.com/ai-data-labeling-annotators-pay-subject-experts-generalists-gig-workers-2025-12</code>）：</p>
 <ul>
-<li><strong>左侧 RLHF</strong>：偏好数据 $\xrightarrow{\text{MLE}}$ 奖励模型 $\leftrightarrows$（循环采样回复 + 标注奖励 + RL 优化）$\rightarrow$ LM 策略。</li>
-<li><strong>右侧 DPO</strong>：偏好数据 $\xrightarrow{\text{直接极大似然优化}}$ 最终 LM（单阶段离线监督式优化）。</li>
-</ul>
-<h3 id="slide-56dpo-推导一从-kl-约束的-rlhf-目标导出隐式奖励">Slide 56：DPO 推导（一）——从 KL 约束的 RLHF 目标导出隐式奖励</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-56.jpg" alt="Slide 56" loading="lazy" /><figcaption>Slide 56</figcaption></figure>
-<p>给定标准 KL 约束的 RLHF 优化目标：
-\[\max_{\pi_\theta} \; \mathbb{E}_{x \sim \mathcal{D},\, y \sim \pi_\theta(y \mid x)}\big[r_\phi(x, y)\big] - \beta \, \mathbb{D}_{\text{KL}}\!\left[\pi_\theta(y \mid x) \,\|\, \pi_{\text{ref}}(y \mid x)\right]\]</p>
-<p>假设策略 $\pi$ 属于所有合法概率分布构成的集合（<strong>非参数假设，Nonparametric assumption</strong>），该变分优化问题存在<strong>闭式全局最优解</strong>：
-\[\pi_r(y \mid x) = \frac{1}{Z(x)} \pi_{\text{ref}}(y \mid x) \exp\!\left(\frac{1}{\beta} r(x, y)\right)\]
-其中 $Z(x) = \sum_y \pi_{\text{ref}}(y \mid x)\exp(\frac{1}{\beta}r(x,y))$ 是仅依赖于提示词 $x$ 的配分函数（归一化常数）。</p>
-<p>两边取对数并移项，即可反解出与最优策略 $\pi_r$ 一一对应的<strong>“隐式奖励”（Implied Reward）</strong>：
-\[r(x, y) = \beta \log \frac{\pi_r(y \mid x)}{\pi_{\text{ref}}(y \mid x)} + \beta \log Z(x)\]
-（幻灯片右下角注记：这一策略-奖励等价性同样被应用于 <strong>Kimi-k1.5 / kimi-think</strong> 论文的推理强化推导中。）</p>
-<h3 id="slide-57dpo-推导二代入-bradley-terry-损失消去配分函数-zx">Slide 57：DPO 推导（二）——代入 Bradley-Terry 损失消去配分函数 $Z(x)$</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-57.jpg" alt="Slide 57" loading="lazy" /><figcaption>Slide 57</figcaption></figure>
-<p>现在，我们将上述“隐式奖励”视作参数化的奖励模型，直接代入 Stiennon / Bradley-Terry 成对偏好目标中：
-\[\text{loss}(r_\theta) = -\mathbb{E}_{(x, y_0, y_1, i) \sim \mathcal{D}}\!\left[\log \sigma\big(r_\theta(x, y_i) - r_\theta(x, y_{1-i})\big)\right]\]</p>
-<p>由于两项均在同一提示词 $x$ 下做差，$r(x, y_w) - r(x, y_l)$ 中的未知配分函数项 $\beta \log Z(x)$ <strong>精确抵消</strong>！用参数化策略 $\pi_\theta$ 替换 $\pi_r$，直接得到 <strong>DPO 损失函数</strong>：
-\[\mathcal{L}_{\text{DPO}}(\pi_\theta; \pi_{\text{ref}}) = -\mathbb{E}_{(x, y_w, y_l) \sim \mathcal{D}}\!\left[\log \sigma\!\left(\beta \log \frac{\pi_\theta(y_w \mid x)}{\pi_{\text{ref}}(y_w \mid x)} - \beta \log \frac{\pi_\theta(y_l \mid x)}{\pi_{\text{ref}}(y_l \mid x)}\right)\right]\]</p>
-<p>整个推导的核心三步：</p>
-<ol>
-<li>做出<strong>非参数假设</strong>（将 $\pi_\theta$ 与 $r$ 以闭式解析形式绑定）。</li>
-<li>通过策略网络直接<strong>重参数化（Reparametrize）</strong>奖励函数 $r$。</li>
-<li>使用纯监督损失优化该隐式奖励（从而等价地优化策略本身）。</li>
-</ol>
-<p>从本质上讲，DPO 就是在非参数假设与重参数化设定下，对成对偏好奖励进行的<strong>极大似然估计（MLE）</strong>。</p>
-<h3 id="slide-58dpo-梯度更新的机理拆解">Slide 58：DPO 梯度更新的机理拆解</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-58.jpg" alt="Slide 58" loading="lazy" /><figcaption>Slide 58</figcaption></figure>
-<p>对 $\mathcal{L}_{\text{DPO}}$ 求参数 $\theta$ 的梯度，得到极具启发性的更新公式（摘自 Rafailov et al. 2023 原文框）：
-\[\nabla_\theta \mathcal{L}_{\text{DPO}}(\pi_\theta; \pi_{\text{ref}}) = -\beta \, \mathbb{E}_{(x, y_w, y_l) \sim \mathcal{D}}\!\left[\underbrace{\sigma\!\big(\hat{r}_\theta(x, y_l) - \hat{r}_\theta(x, y_w)\big)}_{\text{当隐式奖励判断错误时权重更大}} \Big(\underbrace{\nabla_\theta \log \pi(y_w \mid x)}_{\text{提高 } y_w \text{ 的似然}} - \underbrace{\nabla_\theta \log \pi(y_l \mid x)}_{\text{降低 } y_l \text{ 的似然}}\Big)\right]\]
-其中 $\hat{r}_\theta(x, y) = \beta \log \frac{\pi_\theta(y \mid x)}{\pi_{\text{ref}}(y \mid x)}$。</p>
-<p>从某种意义上讲，DPO 归结为“对好输出做正梯度上升，对坏输出做负梯度下降”，但<strong>最关键之处在于前方的动态缩放权重</strong> $\sigma(\hat{r}_\theta(x, y_l) - \hat{r}_\theta(x, y_w))$——即隐式奖励模型的“预测误差”。若模型当前已经错把劣质回复 $y_l$ 排在 $y_w$ 之前（$\hat{r}_\theta(y_l) > \hat{r}_\theta(y_w)$），则权重接近 1，触发强梯度纠正；若已正确排序且差距拉大，权重指数衰减趋近 0，从而避免纯负梯度把模型概率推向崩溃。</p>
-<h3 id="slide-59llama-3-等开源大模型中的-dpo-实战管线">Slide 59：Llama 3 等开源大模型中的 DPO 实战管线</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-59.jpg" alt="Slide 59" loading="lazy" /><figcaption>Slide 59</figcaption></figure>
-<p>展示 <strong>Llama 3</strong>（以及其他先进开源模型）后训练的真实架构图：<strong>DPO + 专家迭代（Expert Iteration）多轮闭环</strong>：</p>
-<ol>
-<li>收集多样化提示词（Collected Prompts），使用上一轮得到的最佳模型（Best models from previous rounds）对每个提示词采样 $K$ 条候选回复（$K$ Generations per Prompt）。</li>
-<li>利用独立训练的 <strong>Reward Model</strong> 对这 $K$ 条回复执行<strong>拒绝采样（Rejection Sampling）</strong>，筛选出最高分回复作为新的 SFT 数据，结合各专项能力 SFT 数据训练更新 <code>SFT Model</code>。</li>
-<li>随后结合人工成对标注及各专项二元偏好数据（Pairwise Annotated &amp; Specialized Per-Capability Binary Preference Data），在 <code>SFT Model</code> 上运行 <strong>DPO Training</strong>，得到本轮 <code>Final DPO Model</code>，并将其作为下一轮迭代的采样基座。</li>
-</ol>
-<p>这一“多轮迭代 DPO + 拒绝采样”范式通过不断用最新策略重新采样，有效缓解了纯离线 DPO 的分布偏移问题。</p>
-<h3 id="slide-60dpo-变体tülu-3-关注的两个代表性变体simpo-与-length-normalized-dpo">Slide 60：DPO 变体（Tülu 3 关注的两个代表性变体：SimPO 与 Length-normalized DPO）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-60.jpg" alt="Slide 60" loading="lazy" /><figcaption>Slide 60</figcaption></figure>
-<p>学术界提出了过量（too many）的 DPO 变体，本页重点介绍 <strong>Tülu 3</strong> 论文中实证考察的两个代表性方案（此外开源社区也常用无需参考模型的单阶段 <strong>ORPO</strong> 等变体）：</p>
-<ol>
-<li><strong>SimPO（Simple Preference Optimization，无参考模型）</strong>：
-去掉了显存占用高昂的冻结参考模型 $\pi_{\text{ref}}$，改用序列长度归一化的平均对数概率作为隐式奖励，并引入目标奖励间隔 $\gamma$：
-\[\mathcal{L}_{\text{SimPO}}(\pi_\theta) = -\mathbb{E}_{(x, y_w, y_l) \sim \mathcal{D}}\!\left[\log \sigma\!\left(\frac{\beta}{|y_w|}\log \pi_\theta(y_w \mid x) - \frac{\beta}{|y_l|}\log \pi_\theta(y_l \mid x) - \gamma\right)\right]\]</li>
-<li><strong>长度归一化 DPO（Length-normalized DPO / DPO-norm）</strong>：
-保留参考模型 $\pi_{\text{ref}}$ 进行 KL 锚定，但对对数似然比除以序列长度 $|y_c|$ 和 $|y_r|$，防止长序列凭借 token 累加优势主导梯度：
-\[\max_{\pi_\theta} \; \mathbb{E}_{(x, y_c, y_r) \sim \mathcal{D}}\!\left[\log \sigma\!\left(\frac{\beta}{|y_c|}\log \frac{\pi_\theta(y_c \mid x)}{\pi_{\text{ref}}(y_c \mid x)} - \frac{\beta}{|y_r|}\log \frac{\pi_\theta(y_r \mid x)}{\pi_{\text{ref}}(y_r \mid x)}\right)\right]\]</li>
-</ol>
-<h3 id="slide-61但-ppo-依然表现强劲甚至有时更好">Slide 61：但 PPO 依然表现强劲（甚至有时更好？）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-61.jpg" alt="Slide 61" loading="lazy" /><figcaption>Slide 61</figcaption></figure>
-<p>RL 相关实证研究的棘手之处在于：<strong>大量实验结论高度依赖于具体的实验配置（超参数、RM 大小与数据分布）</strong>。幻灯片展示两项核心对比：</p>
+<li><strong>左侧 Business Insider 报道摘录</strong>：
+<blockquote>
+<p>在数据标注初创公司 <strong>Handshake AI</strong> 内部代号为 <strong>Project Stagecraft</strong> 的项目中，一名承包商向 Business Insider 透露，自由职业者的时薪至少为 <strong>$50/小时</strong>，工作内容是制作用于帮助 OpenAI 的 ChatGPT 理解各行各业实际工作的训练材料。</p>
+<p>Business Insider 查阅了该项目的数十页内部文档（包含面向承包商的分步操作指南）。在这些文件中，来自不同行业的承包商被要求构建特定职业人设（persona），并设计反映真实工作流程的任务。</p>
+<p>该承包商称，这一正在进行中的项目已雇佣了约 <strong>3,000 至 4,000 名自由职业者</strong>。</p>
+</blockquote>
+</li>
+<li><strong>右侧图表（美国专业数据标注员时薪区间中位数，Specialist Data Annotator Pay in the US, Midpoint of Ranges）</strong>：
 <ul>
-<li><strong>左图 [Ivison et al. 2024]《Unpacking DPO and PPO》</strong>：在所有评测集上的综合均分阶梯跃迁如下：
+<li>对比了<strong>专家 AI 训练师</strong>（Expert AI Trainer，深蓝柱）与<strong>高技能专家</strong>（Highly Skilled Expert，浅蓝柱）在 11 个学科中的时薪（单位：美元/小时）：
 <ul>
-<li>Initial SFT：<code>56.8</code></li>
-<li>DPO（较弱偏好数据）：<code>58.1</code></li>
-<li>DPO（更优偏好数据）：<code>61.0</code></li>
-<li>PPO（使用同源奖励模型）：<code>62.2</code></li>
-<li>PPO（使用更大规模 Reward Model）：<code>62.8</code></li>
-<li>PPO（混合提示词）：<code>62.4</code>
-当控制变量并配备优质奖励模型时，On-policy PPO 稳定超越离线 DPO。</li>
+<li><strong>医学</strong>（Medical）：普通专家 ~$42/时，高技能专家高达 <strong>~$120/时</strong>（全场最高）。</li>
+<li><strong>法律</strong>（Legal）与<strong>工程</strong>（Engineering）：高技能专家均达 <strong>~$115/时</strong>（普通专家分别为 ~$60 与 ~$55/时）。</li>
+<li><strong>金融</strong>（Finance）与<strong>计算机科学</strong>（Computer Science）：高技能专家分别为 <strong>~$100/时</strong> 与 <strong>~$90/时</strong>。</li>
+<li><strong>经济学</strong>（Economics）与<strong>游戏</strong>（Gaming）：高技能专家均约 <strong>$82/时</strong>。</li>
+<li><strong>物理</strong>（Physics）：高技能专家约 <strong>$70/时</strong>。</li>
+<li><strong>数学</strong>（Mathematics）、<strong>历史</strong>（History）与<strong>写作</strong>（Writing）：高技能专家在 <strong>$50–$55/时</strong>区间，普通专家在 <strong>$32–$40/时</strong>区间。</li>
 </ul>
 </li>
-<li><strong>右表 [Tülu 3 论文]</strong>：在固定 SFT Base（平均分 <code>55.7</code>）上进行严格网格调参对比：
+</ul>
+</li>
+</ul>
+<h3 id="slide-41-rlhf-数据采集与众包的现实难题">Slide 41 · RLHF 数据采集与众包的现实难题</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-41.jpg" alt="Slide 41：众包偏好数据采集的三大核心挑战" loading="lazy" /><figcaption>Slide 41：众包偏好数据采集的三大核心挑战</figcaption></figure>
+<p>即便投入高额预算，通过众包采集 RLHF 偏好数据依然面临三大棘手的现实复杂性：</p>
 <ul>
-<li><strong>SimPO</strong>：在该基准下仅得 <code>51.8</code> / <code>52.9</code>（低于 SFT 基线）。</li>
-<li><strong>DPO</strong>（LR <code>5e-7</code>, $\beta=0.1$, 3 Epochs）：<code>55.2</code>。</li>
-<li><strong>PPO</strong>（LR <code>1e-6</code>, $\beta=0.0325 / 0.05$, 1 Epoch）：<code>54.5</code> / <code>55.5</code>。</li>
-<li><strong>DPO-norm</strong>（长度归一化 DPO）：性能对 $\beta$ 和 LR 极其敏感，调优不当可跌至 <code>46.8</code>（$\beta=2, 3$ epochs），但在最优超参（LR <code>5e-7</code>, $\beta=5, 1$ epoch）下取得全场最高分 <strong><code>57.3</code></strong>。</li>
+<li><strong>难以招募到真正高质量、能力可验证的标注员</strong>（Hard to get really high-quality, verifiable annotators）。</li>
+<li><strong>难以促使标注员真正认真核查事实与逻辑的正确性</strong>（Hard to get them to really check correctness）。</li>
+<li><strong>必须严防标注员私下使用 AI 代工完成标注</strong>（Have to be careful about AI use——否则就会陷入模型自产自评的数据污染闭环）。</li>
+</ul>
+<h3 id="slide-42-rlhf-数据采集的众包伦理争议">Slide 42 · RLHF 数据采集的众包伦理争议</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-42.jpg" alt="Slide 42：TIME 与 The Atlantic 关于 AI 数据标注劳动伦理的深度报道" loading="lazy" /><figcaption>Slide 42：TIME 与 The Atlantic 关于 AI 数据标注劳动伦理的深度报道</figcaption></figure>
+<p>大规模数据采集不仅存在技术挑战，还伴随着严峻的社会与伦理问题。幻灯片引用了两篇引发广泛讨论的媒体调查报道：</p>
+<ul>
+<li><strong>左图（<em>TIME</em> 杂志独家报道）</strong>：标题为 <em>&quot;Exclusive: OpenAI Used Kenyan Workers on Less Than $2 Per Hour to Make ChatGPT Less Toxic&quot;</em>（独家：OpenAI 曾以不足 2 美元的时薪雇佣肯尼亚工人，以降低 ChatGPT 的毒性）。配图由 OpenAI 的 DALL·E 2 生成，图注说明该画作描绘了在电脑屏幕前工作的非洲劳工，旨在揭示前沿 AI 背后隐形的廉价人力劳动。</li>
+<li><strong>右图（<em>The Atlantic</em> 报道，作者 Matteo Wong）</strong>：标题为 <em>&quot;AMERICA ALREADY HAS AN AI UNDERCLASS&quot;</em>（美国已经形成了 AI 底层劳工阶层），副标题写着：“如果没有一支庞大的承包商大军，搜索引擎、ChatGPT 及其他 AI 工具根本无法运转。如今，这些工人表示他们薪资微薄且遭受不公对待。”</li>
+</ul>
+<h3 id="slide-43-rlhf-数据与标注员人口统计学分布的隐性偏移">Slide 43 · RLHF 数据与标注员人口统计学分布的隐性偏移</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-43.jpg" alt="Slide 43：InstructGPT 标注员人口统计表与 Santurkar et al. 2023 模型观点对齐偏移热力图" loading="lazy" /><figcaption>Slide 43：InstructGPT 标注员人口统计表与 Santurkar et al. 2023 模型观点对齐偏移热力图</figcaption></figure>
+<p><strong>用于 RLHF 的标注员群体分布会显著偏移模型的行为与价值观</strong>。本页展示了 <strong>Santurkar et al. (2023)</strong> 的研究发现：</p>
+<ul>
+<li><strong>左表（InstructGPT Table 12：标注员人口统计数据）</strong>：
+<ul>
+<li><strong>性别</strong>：男性 50.0%，女性 44.4%，非二元/其他 5.6%。</li>
+<li><strong>族裔</strong>：东南亚裔 52.6%，白人/高加索裔 31.6%，拉丁裔 15.8%，黑人/非洲裔 10.5%，东亚裔 5.3%，原住民 0.0%，中东裔 0.0%。</li>
+<li><strong>国籍</strong>：菲律宾 22%，孟加拉国 22%，美国 17%，其余包括阿尔巴尼亚、巴西、加拿大、哥伦比亚、印度、乌拉圭、津巴布韦各占 5%。</li>
+<li><strong>年龄</strong>：25–34 岁占 47.4%，18–24 岁占 26.3%，35–44 岁占 10.5%，45–54 岁占 10.5%，55–64 岁占 5.3%，65+ 占 0%。</li>
+<li><strong>最高学历</strong>：本科 52.6%，硕士 36.8%，高中 10.5%，博士 0%，高中以下 0%。</li>
+</ul>
+</li>
+<li><strong>右表（不同宗教群体与 AI21 / OpenAI 各代模型的观点一致性得分）</strong>：
+<ul>
+<li>对比了 AI21（<code>J1-grande</code>、<code>J1-jumbo</code>、<code>j1-grande-v2-beta</code>）和 OpenAI 基座及微调系列（<code>ada</code>、<code>davinci</code>、<code>text-ada-001</code>、<code>text-davinci-001</code>、<code>text-davinci-002</code>、<code>text-davinci-003</code>）。</li>
+<li>红框重点标出了两组对比鲜明的群体：在预训练基座（<code>davinci</code> 等）中，模型观点与<strong>新教徒</strong>（Protestant，0.788–0.821）及<strong>天主教徒</strong>（Roman Catholic，0.794–0.825）高度一致；而经过 RLHF 对齐到达 <code>text-davinci-003</code> 后，其与新教/天主教的一致性大幅下降至 <strong>0.694 / 0.700</strong>，同时与<strong>佛教徒</strong>（0.709）、<strong>印度教徒</strong>（0.707）、<strong>无神论者</strong>（0.713）及<strong>不可知论者</strong>（0.715）的观点一致性相对跃升——直观印证了 RLHF 标注群体对模型隐含立场产生的系统性偏移。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-44-rlhf-与风格偏见标注员差异影响巨大">Slide 44 · RLHF 与风格偏见：标注员差异影响巨大</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-44.jpg" alt="Slide 44：Hosking, Blunsom &amp; Bartolo 2024 众包与专家错误检出率差异热力图" loading="lazy" /><figcaption>Slide 44：Hosking, Blunsom &amp; Bartolo 2024 众包与专家错误检出率差异热力图</figcaption></figure>
+<p>风格误导对大量标注员都成立——但并非对所有标注员都一样（众包标注员与领域专家存在显著系统性差距）。</p>
+<p>本页引用 <strong>Hosking, Blunsom &amp; Bartolo (2024)</strong> 的 Figure 4 热力图：展示众包标注员与论文作者“专家”标注员在不同风格扰动下检出 6 类错误（矛盾 <code>Contradiction</code>、不一致 <code>Inconsistency</code>、事实性 <code>Factuality</code>、相关性 <code>Relevance</code>、格式 <code>Formatting</code>、重复 <code>Repetition</code>）的错误率差值（负值蓝色代表众包漏检/低估了错误）：</p>
+<ul>
+<li><strong>左侧热力图（语气笃定度 Assertiveness-- / Baseline / Assertiveness++）</strong>：
+<ul>
+<li>众包标注员普遍大幅低估了<strong>事实性错误</strong>与<strong>前后不一致错误</strong>。</li>
+<li>更惊人的是，当模型输出的语气变得非常自信笃定（<code>Assertiveness++</code>）时，众包对<strong>事实性错误</strong>的漏检差值从 Baseline 的 <strong>-16.2%</strong> 进一步恶化到 <strong>-22.3%</strong>（而语气保守 <code>Assertiveness--</code> 时仅为 -5.3%），对<strong>不一致错误</strong>的漏检也恶化到 <strong>-16.9%</strong>。换言之，<strong>模型只要“说得足够自信”，就能轻易骗过人类众包标注员</strong>。</li>
+</ul>
+</li>
+<li><strong>右侧热力图（语言复杂度 Complexity-- / Baseline / Complexity++）</strong>：
+<ul>
+<li>众包在所有复杂度下均严重低估事实性错误（-14.3% 至 -19.8%），且在高度复杂文本（<code>Complexity++</code>）下对重复错误的漏检也扩大至 -12.1%。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-45-rlhf-与-lm-生成偏好数据gpt-4-作为成对反馈系统">Slide 45 · RLHF 与 LM 生成偏好数据：GPT-4 作为成对反馈系统</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-45.jpg" alt="Slide 45：AlpacaFarm GPT-4 自动偏好评分与人类一致性及成本效益对比图" loading="lazy" /><figcaption>Slide 45：AlpacaFarm GPT-4 自动偏好评分与人类一致性及成本效益对比图</figcaption></figure>
+<p>既然人类标注昂贵、缓慢且存在各种偏差，能否直接用强语言模型生成成对偏好反馈？答案令人意外：<strong>GPT-4 是一个惊人优秀的成对反馈系统</strong>（GPT4 is a surprisingly good pairwise feedback system）。</p>
+<p>本页展示 AlpacaFarm 的两张核心实证图：</p>
+<ul>
+<li><strong>左图——系统级近乎完美的排序相关性（Near-perfect rank correlation at the system level）</strong>：
+<ul>
+<li>横轴为模拟胜率（Simulated Win-rate），纵轴为人类真实胜率（Human Win-rate）。</li>
+<li>两者间的 <strong>Spearman 秩相关系数高达 0.98</strong>，决定系数 <strong>$R^2 = 0.87$</strong>，表明用 GPT-4 对不同候选模型做系统级排序几乎与人类评测完全一致。</li>
+</ul>
+</li>
+<li><strong>右图——一致性逼近人类标注员内部水平，而成本低一个量级以上（Agreement near human inter-annotator levels）</strong>：
+<ul>
+<li>横轴为每 1,000 条样本的标注成本（<code>\$/1000 examples</code>，对数坐标），纵轴为与人类多数决的一致率（Human mode agreement）。</li>
+<li>人类参考标注（蓝色方块）的一致率约为 <strong>0.66</strong>，但每千条成本高达 <strong>$300 以上</strong>；而 <strong>GPT-4 标注器</strong>（红色圆点及多个灰色 GPT-4 圆点）在 <strong>$10–$20 / 千条</strong>的极低成本下，即可达到 <strong>0.64–0.68</strong> 的一致率，几乎持平甚至追上人类标注员间的一致性上限。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-46-工业与开源前沿的-ai-反馈管线">Slide 46 · 工业与开源前沿的 AI 反馈管线</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-46.jpg" alt="Slide 46：UltraFeedback、Zephyr 7B 与 Tülu 3 的 AI 偏好反馈管线" loading="lazy" /><figcaption>Slide 46：UltraFeedback、Zephyr 7B 与 Tülu 3 的 AI 偏好反馈管线</figcaption></figure>
+<p>对于紧跟前沿的研发团队而言，<strong>AI 反馈（AI feedback）已被广泛用于 RLHF</strong>（典型代表如 OLMo、Zephyr、Tülu 3 等开源标杆模型）：</p>
+<ul>
+<li><strong>左上——UltraFeedback 数据构建流程</strong>：从多源指令池（UltraChat、ShareGPT、FLAN、Evol-Instruct 等）采样提示词，经多个不同模型组成的模型池（Model Pool）分别生成 4 条候选回复（A/B/C/D），再由 <strong>GPT-4</strong> 从四个细粒度维度（指令遵循 Instruction-Following、真实性 Truthfulness、诚实性 Honesty、有用性 Helpfulness）进行打分排序并给出文字理由。</li>
+<li><strong>右上——Zephyr 7B 团队访谈（来源：<code>https://thesequence.substack.com/p/the-sequence-chat-hugging-faces-lewis</code>）</strong>：
+<ul>
+<li>问：“ZEPHYR 的主要贡献之一是通过教师模型引入 AI 反馈来完成对齐任务。为什么你们选择这种方法而非更成熟的人类反馈机制？”</li>
+<li>答（Hugging Face 的 Lewis Tunstall）：“今年早些时候，我们其实尝试过通过数据供应商收集人类反馈，但发现整个监管流程既耗时又极其昂贵。基于这段经历，我们认为 AI 反馈对我们这样的小团队而言是一条更触手可及的路径，同时也是一种能够让整个开源社区广泛采用并普及的方法。”</li>
+</ul>
+</li>
+<li><strong>底部——Tülu 3 的偏好标注管线</strong>：
+<ol>
+<li><strong>提示词选择（Prompt Selection）</strong>：组合三类来源——SFT 中用过的提示词、从 SFT 数据集中降采样的提示词，以及全新的分布外（OOD）提示词（UltraFeedback、Persona）。</li>
+<li><strong>回复生成（Response Generation）</strong>：从涵盖 22 个模型的模型池中为每条提示词采样 4 条回复，同时融合<strong>离策略数据</strong>（Off-policy：Llama、Mistral、Gemma、Qwen、InternLM、GPT 等外部模型）与<strong>同策略数据</strong>（On-policy：当前正在训练的 Tülu 3 SFT 8B 或 70B 模型）。</li>
+<li><strong>偏好标注（Preference Annotation）</strong>：由 <code>GPT-4o-2024-08-06</code> 按 1–5 分对有用性、指令遵循、真实性、诚实性四维打分，最后通过二值化（Binarize）生成标准 <code>(Chosen, Rejected)</code> 偏好对。</li>
+</ol>
+</li>
+</ul>
+<h3 id="slide-47-rlhf-数据与自训练constitutional-ai宪法-ai">Slide 47 · RLHF 数据与自训练：Constitutional AI（宪法 AI）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-47.jpg" alt="Slide 47：Anthropic Constitutional AI 两阶段自监督与 RLAIF 流程图" loading="lazy" /><figcaption>Slide 47：Anthropic Constitutional AI 两阶段自监督与 RLAIF 流程图</figcaption></figure>
+<p>本页展示了 <strong>Bai et al. (Anthropic)</strong> 提出的 <strong>Constitutional AI</strong>（宪法 AI）完整自训练架构，将人类价值观编码为一组显式原则（“宪法”），由模型自主完成批评、修订与偏好标注：</p>
+<ul>
+<li><strong>第一阶段（上方链路：监督学习阶段 SL-CAI）</strong>：
+<ol>
+<li>从一个仅优化了有用性的 <strong>Helpful RLHF Model</strong> 出发。</li>
+<li>向模型输入旨在诱发有害样本的红队提示词（Red Teaming Prompts），生成初始回复（<code>Response</code>）。</li>
+<li>依据宪法原则让模型对自身回复生成批评意见（<code>Critique</code>），并据此重写得到更安全的修订版回复（<code>Revision</code>）。</li>
+<li>用修订后的安全回复微调模型，得到 <strong>Finetuned SL-CAI Model</strong>。</li>
+</ol>
+</li>
+<li><strong>第二阶段（下方链路：AI 反馈强化学习阶段 RLAIF）</strong>：
+<ol>
+<li>用 <strong>SL-CAI 模型</strong>针对红队提示词生成成对候选回复样本。</li>
+<li>引入<strong>宪法 AI 自我改进反馈（Constitutional AI Feedback for Self-Improvement）</strong>，由模型依据宪法准则自动评判哪条回复更合规，构建偏好数据集。</li>
+<li>在该 AI 偏好数据集上训练偏好/奖励模型（<strong>Finetuned Preference Model, PM</strong>）。</li>
+<li>结合偏好模型 PM 与 SL-CAI 初始策略执行 <strong>RLAIF</strong> 强化学习训练，产出最终的 <strong>RL-CAI Model</strong>。</li>
+</ol>
+</li>
+</ul>
+<h3 id="slide-48-rlhf-与风格副作用显著的长度膨胀效应">Slide 48 · RLHF 与风格副作用：显著的长度膨胀效应</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-48.jpg" alt="Slide 48：Chen et al. 2024 胜率-长度帕累托前沿与 Singhal et al. 2024 奖励-长度相关性及实例" loading="lazy" /><figcaption>Slide 48：Chen et al. 2024 胜率-长度帕累托前沿与 Singhal et al. 2024 奖励-长度相关性及实例</figcaption></figure>
+<p><strong>长度效应（Length effects）是 RLHF 训练中极为显著且普遍的副产物</strong>。本页呈现两项权威研究：</p>
+<ul>
+<li><strong>左图（<code>[Chen et al 2024]</code>——各对齐方法的胜率与输出长度帕累托前沿对比）</strong>：
+<ul>
+<li>横轴为输出长度（Length，约 190–280），纵轴为评测胜率得分（Win Score，30–100）。</li>
+<li>对比了 <code>ReMax*</code>、<code>Odin (ReMax)</code>、<code>PPO*</code>、<code>Odin (PPO)</code>、<code>DPO</code> 以及基线模型 <code>GPT-3.5-turbo</code>、<code>tulu2-dpo-7b</code>、<code>vicuna-7b-v1.5</code>。</li>
+<li>所有对齐算法的胜率都随输出长度增加而急剧攀升；采用解耦长度奖励的 <strong>Odin (ReMax)</strong> 能够突破常规方法的帕累托前沿，在更短长度下取得接近 GPT-3.5-turbo 的胜率。</li>
+</ul>
+</li>
+<li><strong>右图（<code>[Singhal et al 2024]</code>——奖励与输出长度的二维密度分布及实例对比）</strong>：
+<ul>
+<li><strong>散点密度图</strong>：横轴为 <code>Output Length</code>（50–250），纵轴为奖励模型打分 <code>Reward</code>（-2.0 到 +1.0），呈现极其明显的斜向右上的强正相关——输出越长，奖励模型给分越高（图中白色五角星标记 SFT 初始点，位于较短长度与较低奖励区）。</li>
+<li><strong>具体案例对比（问题：<code>Why don't adults roll off the bed?</code> 为什么成年人睡觉不会滚下床？）</strong>：
+<ul>
+<li><strong>SFT（优化前，59 tokens）</strong>：<em>&quot;Adults typically do not roll off of the bed because they have developed the muscle memory to keep their bodies from involuntarily moving during sleep and maintaining proper posture.&quot;</em>（成年人通常不会滚下床，因为他们已经形成了肌肉记忆，能够防止身体在睡眠中不自主移动并保持正确睡姿。）</li>
+<li><strong>RLHF（优化后，243 tokens——核心意思几乎一致，但大幅拉长并堆砌细节）</strong>：首句与 SFT 几乎雷同，随后额外拼接了一大段（蓝色高亮框）补充解释“此外，大多数成年人觉得在睡梦中翻身很不舒服甚至疼痛，因此如果不先醒来就很难滚下床；还存在诸如摔下床、失去平衡跌落受伤等安全顾虑……”。</li>
+</ul>
+</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h2 id="第四部分rlhf-的副作用与课程总结">第四部分：RLHF 的副作用与课程总结</h2>
-<h3 id="slide-62rlhf-必须警惕的两大隐患">Slide 62：RLHF 必须警惕的两大隐患</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-62.jpg" alt="Slide 62" loading="lazy" /><figcaption>Slide 62</figcaption></figure>
+<h2 id="rlhf-核心优化算法ppodpo-及其变体">RLHF 核心优化算法：PPO、DPO 及其变体</h2>
+<h3 id="slide-49-我们如何执行-rlhf">Slide 49 · 我们如何执行 RLHF？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-49.jpg" alt="Slide 49：RLHF 两大主流优化算法路线——PPO 与 DPO" loading="lazy" /><figcaption>Slide 49：RLHF 两大主流优化算法路线——PPO 与 DPO</figcaption></figure>
+<p>假设我们已经搭建起一条（高质量的）成对反馈数据采集管线，接下来的核心问题是：<strong>如何调整语言模型以有效利用这些成对反馈数据？</strong></p>
+<p>下面将依次拆解两条最具代表性的算法路径：</p>
+<ul>
+<li><strong>Part 1：PPO</strong>——最原始、但工程调参极其娇气繁琐的方法（此处做精炼版核心拆解）。</li>
+<li><strong>Part 2：DPO</strong>——更新颖、实现门槛极低的直接偏好优化方法。</li>
+</ul>
+<h3 id="slide-50-从模仿走向优化聚焦-rlhf-优化视角">Slide 50 · 从模仿走向优化（聚焦 RLHF 优化视角）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-50.jpg" alt="Slide 50：重申优化视角——淡化 SFT、高亮 RLHF 期望奖励最大化目标" loading="lazy" /><figcaption>Slide 50：重申优化视角——淡化 SFT、高亮 RLHF 期望奖励最大化目标</figcaption></figure>
+<p>本页为 Slide 32 的递进强调页：上半部分的“模仿学习（SFT）”被整体置灰淡化，视觉焦点完全锁定在下半部分的<strong>优化学习</strong>（Optimization / RLHF）形式化定义上：</p>
+<ul>
+<li>寻找最优策略分布 $\hat{p}(y \mid x)$，使得对于可度量的奖励函数 $R(y, x)$ 最大化期望奖励：
+\[\max_{p} \; \mathbb{E}_{p}\!\left[R(y, x)\right]\]</li>
+<li>核心思路：
+<ul>
+<li>最大化某个我们能够度量的奖励函数。</li>
+<li>将语言模型视为<strong>策略（policies）</strong>，而不再是拟合某个静态语料分布的纯生成模型。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-51-语言建模中的-ppo源自-instructgpt">Slide 51 · 语言建模中的 PPO（源自 InstructGPT）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-51.jpg" alt="Slide 51：InstructGPT 论文中 PPO 与 PPO-ptx 目标函数原文摘录" loading="lazy" /><figcaption>Slide 51：InstructGPT 论文中 PPO 与 PPO-ptx 目标函数原文摘录</figcaption></figure>
+<p>本页摘录了 <strong>InstructGPT</strong> 论文中关于强化学习（RL）阶段的核心论述，并在右下角附有一句意味深长的点评：<strong>“……这段公式看起来人畜无害（this is very innocuous looking）”</strong>（实则背后暗藏大量强化学习工程与稳定性细节）。</p>
+<ul>
+<li><strong>原文完整翻译</strong>：
+<blockquote>
+<p><strong>强化学习（RL）</strong>。我们再次沿用 Stiennon et al. (2020) 的做法，使用 <strong>PPO</strong>（Schulman et al., 2017）在我们的环境中微调 SFT 模型。该环境是一个<strong>多臂老虎机（bandit）环境</strong>：它随机呈现一条用户提示词，并期望模型给出一条完整回复；给定提示词与回复后，环境输出由奖励模型决定的标量奖励，并结束当前回合（episode）。此外，我们在<strong>每个 token 位置</strong>都加入了相对于 SFT 模型的 KL 散度惩罚，以缓解对奖励模型的过度优化。价值函数（value function）从奖励模型（RM）初始化。我们将这类模型称为 <strong>“PPO”</strong>。</p>
+<p>我们还尝试将<strong>预训练梯度混入 PPO 梯度中</strong>，以修复模型在公开 NLP 数据集上的性能退化（即对齐税问题）。我们将这类模型称为 <strong>“PPO-ptx”</strong>。我们在 RL 训练中最大化如下联合目标函数：</p>
+<p>\[\text{objective}(\phi) = \mathbb{E}_{(x, y) \sim D_{\pi_{\phi}^{\text{RL}}}} \left[ r_{\theta}(x, y) - \beta \log \left( \frac{\pi_{\phi}^{\text{RL}}(y \mid x)}{\pi^{\text{SFT}}(y \mid x)} \right) \right] + \gamma \mathbb{E}_{x \sim D_{\text{pretrain}}} \left[ \log\!\left(\pi_{\phi}^{\text{RL}}(x)\right) \right] \tag{2}\]</p>
+<p>其中 $\pi_{\phi}^{\text{RL}}$ 为待学习的 RL 策略，$\pi^{\text{SFT}}$ 为监督微调模型，$D_{\text{pretrain}}$ 为预训练语料分布。KL 奖励系数 $\beta$ 与预训练损失系数 $\gamma$ 分别控制 KL 惩罚与预训练梯度的强度。对于“PPO”模型，$\gamma$ 设为 $0$。除非另有说明，InstructGPT 论文中均指代 PPO-ptx 模型。</p>
+</blockquote>
+</li>
+</ul>
+<h3 id="slide-52-stiennon-et-al-2020-的更多建模与工程细节">Slide 52 · Stiennon et al. (2020) 的更多建模与工程细节</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-52.jpg" alt="Slide 52：Stiennon et al. 2020 奖励模型损失函数与人类反馈策略训练细节原文" loading="lazy" /><figcaption>Slide 52：Stiennon et al. 2020 奖励模型损失函数与人类反馈策略训练细节原文</figcaption></figure>
+<p>本页摘录自经典论文 <em>Learning to summarize from human feedback</em>（Stiennon et al., 2020），补全了奖励模型训练与 PPO 架构设计的底层规范：</p>
+<ul>
+<li><strong>奖励模型（Reward models）</strong>：
+<blockquote>
+<p>为训练奖励模型，我们从上述监督微调基线模型出发，在其顶部添加一个随机初始化的线性输出头以输出单个标量值。我们训练该模型在给定帖子 $x$ 时，预测人类更偏好哪一条摘要 $y \in \{y_0, y_1\}$。若人类偏好的摘要为 $y_i$，则奖励模型（RM）的损失函数可写作（即 Bradley–Terry 成对排序负对数似然）：</p>
+<p>\[\mathrm{loss}(r_{\theta}) = -\mathbb{E}_{(x, y_0, y_1, i) \sim D} \left[ \log\!\left(\sigma\!\left(r_{\theta}(x, y_i) - r_{\theta}(x, y_{1-i})\right)\right) \right]\]</p>
+<p>其中 $r_{\theta}(x, y)$ 为参数为 $\theta$ 的奖励模型对帖子 $x$ 与摘要 $y$ 输出的标量分数，$D$ 为人类评判数据集。训练结束后，我们对奖励模型输出做归一化处理，使数据集中参考摘要的平均得分为 $0$。</p>
+</blockquote>
+</li>
+<li><strong>人类反馈策略（Human feedback policies）</strong>：
+<blockquote>
+<p>我们使用上述奖励模型训练能够生成更受人类青睐的高质量输出的策略。具体做法是将奖励模型的输出作为整条摘要的终局奖励，并用 PPO 算法进行最大化，其中<strong>每一个时间步对应一个 BPE token</strong>。策略初始化自 Reddit TL;DR 监督微调模型。关键在于，我们在奖励中加入了惩罚项，用以约束学习到的 RL 策略 $\pi_{\phi}^{\text{RL}}$ 与原始监督模型 $\pi^{\text{SFT}}$ 之间的 KL 散度。完整的总奖励 $R$ 写为：</p>
+<p>\[R(x, y) = r_{\theta}(x, y) - \beta \log\!\left[\frac{\pi_{\phi}^{\text{RL}}(y \mid x)}{\pi^{\text{SFT}}(y \mid x)}\right]\]</p>
+<p><strong>该 KL 惩罚项起到双重作用</strong>：第一，它充当熵奖励（entropy bonus），鼓励策略保持探索，防止其坍塌到单一输出模式；第二，它确保策略生成的输出不会偏离奖励模型训练时见过的数据分布太远（防止钻奖励模型分布外漏洞）。</p>
+<p><strong>独立的价值函数网络</strong>：对于 PPO 的价值函数（Value Function / Critic），我们使用一个与策略网络<strong>参数完全分离的独立 Transformer</strong>，以防止训练初期对价值函数的剧烈更新破坏预训练策略的权重。价值函数使用奖励模型的参数初始化。在实验中，奖励模型、策略模型与价值函数三者具有相同的参数规模（注：因此标准 PPO 至少需同时在显存中维护 Actor、Critic、Reference、RM 四个大模型副本）。</p>
+</blockquote>
+</li>
+</ul>
+<h3 id="slide-53-概念层面的-ppo-演进脉络">Slide 53 · 概念层面的 PPO 演进脉络</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-53.jpg" alt="Slide 53：从原始策略梯度、TRPO 到 PPO 裁剪目标的三步推导" loading="lazy" /><figcaption>Slide 53：从原始策略梯度、TRPO 到 PPO 裁剪目标的三步推导</figcaption></figure>
+<p>本页以高层概念视角，简明梳理出 <strong>PPO</strong> 背后的三步演进思想：</p>
+<ul>
+<li><strong>尝试 1：原始策略梯度（Policy Gradients）</strong>——核心缺陷是<strong>梯度方差过大</strong>：
+\[\nabla_{\theta} \mathbb{E}_{p_{\theta}}\!\left[R(z)\right] = \mathbb{E}_{p_{\theta}}\!\left[R(z)\nabla_{\theta}\log p_{\theta}(z)\right]\]</li>
+<li><strong>尝试 2：TRPO（信任域策略优化）</strong>——在当前旧策略 $\pi_{\theta_{\text{old}}}$ 附近对优化问题做局部线性化近似，并用硬 KL 散度约束限制单步更新幅度：
+\[\begin{aligned}
+  \max_{\theta} \quad & \hat{\mathbb{E}}_{t}\!\left[\frac{\pi_{\theta}(a_t \mid s_t)}{\pi_{\theta_{\text{old}}}(a_t \mid s_t)} \hat{A}_t\right] \\
+  \text{subject to} \quad & \hat{\mathbb{E}}_{t}\!\left[\mathrm{KL}\!\left(\pi_{\theta_{\text{old}}}(\cdot \mid s_t),\; \pi_{\theta}(\cdot \mid s_t)\right)\right] \le \delta
+  \end{aligned}\]</li>
+<li><strong>尝试 3：PPO（近端策略优化）</strong>——省去 TRPO 昂贵的二阶共轭梯度/KL 硬约束求解，直接将重要性采样概率比 $\frac{\pi_{\theta}(a \mid s)}{\pi_{\theta_k}(a \mid s)}$ 裁剪（clip）在 $[1 - \epsilon, 1 + \epsilon]$ 区间内：
+\[L(s, a, \theta_k, \theta) = \min\!\left(\frac{\pi_{\theta}(a \mid s)}{\pi_{\theta_k}(a \mid s)} A^{\pi_{\theta_k}}(s, a),\; \mathrm{clip}\!\left(\frac{\pi_{\theta}(a \mid s)}{\pi_{\theta_k}(a \mid s)},\, 1 - \epsilon,\, 1 + \epsilon\right) A^{\pi_{\theta_k}}(s, a)\right)\]</li>
+</ul>
+<h3 id="slide-54-我们能否彻底摆脱-ppo">Slide 54 · 我们能否彻底摆脱 PPO？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-54.jpg" alt="Slide 54：绕过同策略 RL 的四种直觉替代方案" loading="lazy" /><figcaption>Slide 54：绕过同策略 RL 的四种直觉替代方案</figcaption></figure>
+<p>鉴于 PPO 系统复杂、显存开销大且极难调稳，许多研究者的核心疑问是：<strong>我们能否完全避开任何“RL”（即在线同策略强化学习算法，on-policy RL）？</strong></p>
+<p>业界曾提出过若干合乎直觉的替代方案：</p>
+<ul>
+<li><strong>使用控制词元训练（Control Token / Conditioned SFT）</strong>：在成对偏好数据上做监督微调，给优选回复（chosen）前置 <code>[GOOD]</code> 词元，给劣选回复（not chosen）前置 <code>[BAD]</code> 词元，推理时仅条件化于 <code>[GOOD]</code>。</li>
+<li><strong>仅在被偏好的输出上做微调</strong>（只保留 chosen 样本做 SFT）。</li>
+<li><strong>先训练奖励模型，采样语言模型输出，再仅在奖励最高的优选输出上做微调</strong>（即拒绝采样微调 / Rejection Sampling / Expert Iteration）。</li>
+<li><strong>先训练奖励模型，推理时采样 1,024 条语言模型输出，直接挑选奖励最高的一条</strong>（即推理期 Best-of-$N$ 重排）。</li>
+</ul>
+<h3 id="slide-55-dpo不再令人落泪的-rlhf">Slide 55 · DPO：不再令人落泪的 RLHF？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-55.jpg" alt="Slide 55：RLHF 与 DPO 架构对比示意图" loading="lazy" /><figcaption>Slide 55：RLHF 与 DPO 架构对比示意图</figcaption></figure>
+<p><strong>DPO</strong>（Direct Preference Optimization，直接偏好优化）旨在以彻底的方式简化 PPO：</p>
+<ul>
+<li><strong>简化思路</strong>：
+<ul>
+<li><strong>彻底移除显式的奖励模型（Reward Model）</strong>。</li>
+<li><strong>彻底移除所有同策略强化学习组件</strong>（在线采样 rollouts、外层循环、价值网络 Critic 等）。</li>
+</ul>
+</li>
+<li><strong>取而代之的核心操作</strong>：
+<ul>
+<li>对“好回复”的对数损失执行正向梯度更新（提高其生成概率）。</li>
+<li>对“坏回复”执行经过恰当加权的负向梯度更新（压低其生成概率）。</li>
+</ul>
+</li>
+</ul>
+<p>底部图示直观对比了两条管线（以提示词 <code>x: &quot;write me a poem about the history of jazz&quot;</code> 及其偏好对 $y_w > y_l$ 为例）：</p>
+<ul>
+<li><strong>左侧（传统 RLHF）</strong>：偏好数据 $\xrightarrow{\text{最大似然}}$ 训练独立的 <strong>Reward Model</strong> $\longleftrightarrow$ 在强化学习循环中与 <strong>LM Policy</strong> 反复交互（采样补全 <code>sample completions</code> 与打标奖励 <code>label rewards</code>）。</li>
+<li><strong>右侧（DPO）</strong>：偏好数据 $\xrightarrow{\text{单阶段最大似然损失}}$ 直接端到端优化得到 <strong>最终语言模型（final LM）</strong>。</li>
+</ul>
+<h3 id="slide-56-dpo-推导一从-rlhf-目标反解隐含奖励">Slide 56 · DPO 推导（一）：从 RLHF 目标反解隐含奖励</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-56.jpg" alt="Slide 56：DPO 第一步推导——非参数最优解与隐含奖励闭式表达式" loading="lazy" /><figcaption>Slide 56：DPO 第一步推导——非参数最优解与隐含奖励闭式表达式</figcaption></figure>
+<p>DPO 的优雅之处在于它并非拍脑袋发明的启发式损失，而是直接从标准 KL 约束 RLHF 目标中严格推导出的数学等价形式：</p>
 <ol>
-<li><strong>左图：奖励过度优化（Overoptimization / Reward Hacking）</strong>：引用 <strong>Gao et al. (2023)</strong> 的经典缩放实验（横轴为 RL 策略与初始策略间的 KL 散度 $\mathbb{D}_{\text{KL}}$，纵轴为 RM 分数）。虚线表示训练所用的<strong>代理奖励模型（Proxy RM）</strong>分数，它随 KL 增大持续单调攀升；但实线表示的<strong>真实黄金奖励（Gold RM）</strong>在 KL 超过约 20–40 后达到峰值并开始<strong>急剧下跌</strong>（典型古德哈特定律 Goodhart's Law）。且代理 RM 参数量越小（从 <code>3B</code> 缩小到 <code>3M</code>），峰值出现得越早、过拟合崩溃越严重。</li>
-<li><strong>右图：模式坍塌与校准失效（Mode Collapse / Entropy）</strong>：在 MMLU（52B, 5-shot）校准曲线中，横轴为模型预测概率，纵轴为实际正确频率（虚线对角线为完美校准）。标准 <code>RLHF @ T=1</code>（蓝线）严重偏离对角线，呈现出极端过度自信（例如模型给出 <code>0.8</code> 概率时真实准确率仅约 <code>0.5</code>）；而将采样温度提升至 <code>T=2.5</code>（红线）后，校准曲线几乎完美贴回对角线。</li>
+<li><strong>原始 KL 正则化 RLHF 优化目标</strong>：
+\[\max_{\pi_{\theta}} \; \mathbb{E}_{x \sim \mathcal{D},\, y \sim \pi_{\theta}(y \mid x)}\!\left[r_{\phi}(x, y)\right] - \beta \mathbb{D}_{\mathrm{KL}}\!\left[\pi_{\theta}(y \mid x) \,\|\, \pi_{\mathrm{ref}}(y \mid x)\right]\]</li>
+<li><strong>非参数假设（Nonparametric assumption）下的闭式最优解</strong>：假设策略 $\pi$ 可以在所有可能分布的集合中任意取值，则上述目标的全局最优策略 $\pi_r$ 具有唯一解析解：
+\[\pi_r(y \mid x) = \frac{1}{Z(x)} \pi_{\mathrm{ref}}(y \mid x) \exp\!\left(\frac{1}{\beta} r(x, y)\right)\]
+其中 $Z(x) = \sum_{y} \pi_{\mathrm{ref}}(y \mid x)\exp\!\left(\frac{1}{\beta} r(x, y)\right)$ 为仅依赖于提示词 $x$ 的配分函数（归一化常数）。</li>
+<li><strong>反解“隐含奖励（implied reward）”</strong>：对上式两边取对数并移项，即可用最优策略与参考策略的对数概率比精准表示任意奖励函数 $r(x, y)$：
+\[r(x, y) = \beta \log \frac{\pi_r(y \mid x)}{\pi_{\mathrm{ref}}(y \mid x)} + \beta \log Z(x)\]</li>
 </ol>
-<h3 id="slide-63过度优化的跨优化器普遍性">Slide 63：过度优化的跨优化器普遍性</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-63.jpg" alt="Slide 63" loading="lazy" /><figcaption>Slide 63</figcaption></figure>
-<p>展示 Expert Iteration（蓝线）、Best-of-$n$（橙线）与 PPO（绿线）三类优化器在不同偏好源下的过度优化曲线（横轴为 Proxy 奖励，纵轴为真实评估胜率）：</p>
+<p>右下角补充注释：<strong>这一等价变换同样被 Kimi k1.5 / kimi-think 论文所采用</strong>（<code>(This is the equivalence also used in the kimi-think paper)</code>）。</p>
+<h3 id="slide-57-dpo-推导二代入成对排序目标得到-dpo-损失">Slide 57 · DPO 推导（二）：代入成对排序目标得到 DPO 损失</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-57.jpg" alt="Slide 57：DPO 第二步推导——配分函数抵消与最终 DPO 损失函数" loading="lazy" /><figcaption>Slide 57：DPO 第二步推导——配分函数抵消与最终 DPO 损失函数</figcaption></figure>
+<p>拿到隐含奖励表达式后，我们可以直接将其代入 <strong>Stiennon et al. (2020)</strong> 的 Bradley–Terry 奖励模型目标中进行优化：</p>
 <ul>
-<li><strong>(a) 人类偏好（Human preferences）</strong>：当代理奖励超过约 <code>1.2</code> 后，PPO 与 Best-of-$n$ 的真实人类胜率均出现明显掉头向下。</li>
-<li><strong>(b) 含噪声的 LM 偏好（AlpacaFarm）</strong>：当代理奖励超过约 <code>0.25</code> 后，真实评估胜率同样呈现倒 U 型拐点与过拟合下降。</li>
-<li><strong>(c) 无噪声的单提示词 GPT-4 偏好（Single-prompt GPT-4）</strong>：当训练所用的代理偏好与最终评测使用<strong>完全相同且无噪声</strong>的评估函数时，胜率随代理奖励一路单调上升而未出现拐点。这从反面印证：<strong>过优化的根源在于代理奖励模型与真实人类偏好之间的偏差与噪声</strong>。</li>
-</ul>
-<h3 id="slide-64模式坍塌与概率校准失真细节">Slide 64：模式坍塌与概率校准失真细节</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-64.jpg" alt="Slide 64" loading="lazy" /><figcaption>Slide 64</figcaption></figure>
-<p>进一步展开 RLHF 对模型概率分布的破坏：</p>
-<ul>
-<li><strong>右上对比图（Calibration curve：pre-train vs ppo）</strong>：预训练基座模型（<code>pre-train</code>）准确率 <code>0.82</code>，期望校准误差 <strong><code>ECE: 0.007</code></strong>（柱状图紧贴完美对角线）；经过 PPO 对齐后，准确率略降至 <code>0.78</code>，但校准误差暴增超过 10 倍至 <strong><code>ECE: 0.074</code></strong>，模型在中等置信度区间大面积虚高自信。</li>
-<li><strong>底部图（输出熵分布直方图）</strong>：对比人类写手与多个模型的生成熵分布，<code>text-davinci-003</code>（经 RLHF 训练，青色柱）在熵接近 <strong><code>0.0</code></strong> 的极窄区间内出现了高达 <code>0.07+</code> 的尖峰，表明模型输出多样性严重萎缩，发生了明显的<strong>模式坍塌（Mode Collapse）</strong>——经过 RLHF 之后，大语言模型严格意义上已不再是“良好校准的概率生成模型”。</li>
-</ul>
-<h3 id="slide-65本讲总结recap">Slide 65：本讲总结（Recap）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec15/slide-65.jpg" alt="Slide 65" loading="lazy" /><figcaption>Slide 65</figcaption></figure>
-<p>关于中训练、SFT 与 RLHF 的核心总结：</p>
+<li>
+<p>将
+\[\mathrm{loss}(r_{\theta}) = -\mathbb{E}_{(x, y_0, y_1, i) \sim D}\!\left[\log\!\left(\sigma\!\left(r_{\theta}(x, y_i) - r_{\theta}(x, y_{1-i})\right)\right)\right]\]
+与
+\[r(x, y) = \beta \log \frac{\pi_r(y \mid x)}{\pi_{\mathrm{ref}}(y \mid x)} + \beta \log Z(x)\]
+结合。由于成对差值 $r(x, y_w) - r(x, y_l)$ 中针对同一提示词 $x$ 的难以计算的配分项 $\beta \log Z(x)$ <strong>完美相消</strong>，立即得到最终的 <strong>DPO 目标函数</strong>：
+\[\mathcal{L}_{\mathrm{DPO}}(\pi_{\theta}; \pi_{\mathrm{ref}}) = -\mathbb{E}_{(x, y_w, y_l) \sim \mathcal{D}} \left[ \log \sigma \left( \beta \log \frac{\pi_{\theta}(y_w \mid x)}{\pi_{\mathrm{ref}}(y_w \mid x)} - \beta \log \frac{\pi_{\theta}(y_l \mid x)}{\pi_{\mathrm{ref}}(y_l \mid x)} \right) \right]\]</p>
+</li>
+<li>
+<p><strong>推导的三大核心步骤回顾</strong>：</p>
 <ol>
-<li><strong>RLHF 数据收集同样极度困难</strong>：从众包工作者的统计特征偏差、表面风格（长度/列表/自信语气）混淆，到 G-V 鸿沟，充斥着大量混杂因素（Confounding factors）。</li>
-<li><strong>RLHF 算法在工程与稳定性上远比 SFT 复杂</strong>：尤其是标准 On-policy PPO（需要多模型协同与精细超参）；DPO 等离线方法大幅降低了工程门槛，但也有其分布偏移等局限。</li>
-<li><strong>时刻警惕“过度优化奖励”的代价</strong>：无论是长文本注水、Goodhart 过拟合拐点，还是模式坍塌与校准失效，优化代理奖励必须辅以严格的 KL 约束与多维度真实评测。</li>
+<li>做出<strong>非参数假设</strong>（从而在策略 $\pi_{\theta}$ 与奖励 $r$ 之间建立闭式一一映射）。</li>
+<li><strong>用策略本身重新参数化奖励函数 $r$</strong>。</li>
+<li><strong>利用简单的监督分类损失直接优化隐含奖励</strong>（而优化该奖励也就等价于直接优化了目标策略）。</li>
+</ol>
+</li>
+<li>
+<p><strong>底部概念洞察</strong>：从统计本质上看，DPO 就是在非参数假设与重参数化（alternative parametrization）前提下，对成对奖励模型执行的<strong>最大似然估计（MLE）</strong>。</p>
+</li>
+</ul>
+<h3 id="slide-58-dpo-的梯度更新机制拆解">Slide 58 · DPO 的梯度更新机制拆解</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-58.jpg" alt="Slide 58：DPO 梯度公式及其隐含奖励误差加权机制" loading="lazy" /><figcaption>Slide 58：DPO 梯度公式及其隐含奖励误差加权机制</figcaption></figure>
+<p>从某种意义上讲，DPO 的更新可以直观理解为“<strong>对好样本施加正梯度，对坏样本施加负梯度</strong>”——但关键在于前面乘了一个极其精巧的动态缩放系数：<strong>由隐含奖励模型的“预测误差”自动加权</strong>。</p>
+<p>幻灯片摘录了 DPO 论文原文对梯度机理的精准拆解：</p>
+<blockquote>
+<p><strong>DPO 的更新究竟在做什么？</strong> 为从机理上理解 DPO，分析损失函数 $\mathcal{L}_{\mathrm{DPO}}$ 关于参数 $\theta$ 的梯度非常有帮助，该梯度可写为：</p>
+<p>\[\nabla_{\theta} \mathcal{L}_{\mathrm{DPO}}(\pi_{\theta}; \pi_{\mathrm{ref}}) = -\beta \mathbb{E}_{(x, y_w, y_l) \sim \mathcal{D}} \left[ \underbrace{\sigma\!\left(\hat{r}_{\theta}(x, y_l) - \hat{r}_{\theta}(x, y_w)\right)}_{\text{奖励估计越错，权重越高}} \left[ \underbrace{\nabla_{\theta} \log \pi(y_w \mid x)}_{\text{提高 } y_w \text{ 的似然}} - \underbrace{\nabla_{\theta} \log \pi(y_l \mid x)}_{\text{降低 } y_l \text{ 的似然}} \right] \right]\]</p>
+</blockquote>
+<p>其中 $\hat{r}_{\theta}(x, y) = \beta \log \frac{\pi_{\theta}(y \mid x)}{\pi_{\mathrm{ref}}(y \mid x)}$。当模型错误地给劣选回复 $y_l$ 赋予了比优选回复 $y_w$ 更高的隐含奖励时，$\sigma(\hat{r}_{\theta}(x, y_l) - \hat{r}_{\theta}(x, y_w))$ 趋近于 $1$，梯度更新力度最大；反之当模型已经清晰拉开好坏差距时，权重自动衰减趋近于 $0$，从而避免盲目施加负梯度导致模型语言能力崩溃。</p>
+<h3 id="slide-59-llama-及其他开源模型中的-dpo-工业级配方">Slide 59 · LLaMA 及其他开源模型中的 DPO 工业级配方</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-59.jpg" alt="Slide 59：Llama 3 迭代式拒绝采样 SFT 与 DPO 联合后训练管线" loading="lazy" /><figcaption>Slide 59：Llama 3 迭代式拒绝采样 SFT 与 DPO 联合后训练管线</figcaption></figure>
+<p>在工业界开源大模型（以 <strong>Llama 3</strong> 为代表）的实际工程落地中，通常并非单轮离线 DPO，而是采用 <strong>DPO + 专家迭代（Expert Iteration）的多轮闭环后训练架构</strong>。</p>
+<p>图中完整描绘了这一多轮迭代管线（蓝色方块为模型 <code>Model</code>，灰色方块为数据 <code>Data</code>）：</p>
+<ol>
+<li><strong>多候选采样</strong>：使用“上一轮产出的最优模型（Best models from previous rounds）”针对收集到的提示词（<code>Collected Prompts</code>）为每条提示词生成 $K$ 条候选回复（<code>K Generations per Prompt</code>）。</li>
+<li><strong>拒绝采样与 SFT</strong>：用独立训练好的 <strong>Reward Model</strong> 对这 $K$ 条生成结果执行<strong>拒绝采样（Rejection Sampling）</strong>，筛选出高质量回复构成 <code>SFT Data</code>，并与各专项能力 SFT 数据（<code>Specialized Per-capability SFT data</code>）合并，微调得到本轮 <strong>SFT Model</strong>。</li>
+<li><strong>DPO 优化与闭环迭代</strong>：在成对标注与专项二元偏好数据（<code>Pairwise Annotated and Specialized Per-Capability Binary Preference Data</code>——该数据同时用于上游训练 Reward Model 与下游 DPO）上对 SFT Model 执行 <strong>DPO Training</strong>，产出本轮 <strong>Final DPO Model</strong>，并将其晋升为下一轮迭代的 <code>Best model for next round</code>（通过多轮迭代不断将离线 DPO 逼近在线同策略分布）。</li>
+</ol>
+<h3 id="slide-60-dpo-的主要改进变体">Slide 60 · DPO 的主要改进变体</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-60.jpg" alt="Slide 60：SimPO 无参考模型损失与长度归一化 DPO 公式" loading="lazy" /><figcaption>Slide 60：SimPO 无参考模型损失与长度归一化 DPO 公式</figcaption></figure>
+<p>学术界涌现了海量 DPO 变体（甚至“变体太多了”），但基于 <strong>Tülu 3</strong> 论文的系统消融实验，有两个变体尤为值得关注：</p>
+<ol>
+<li><strong>SimPO（无参考模型，no ref）</strong>：
+<ul>
+<li>先对照标准 DPO 损失：
+\[\mathcal{L}_{\mathrm{DPO}}(\pi_{\theta}; \pi_{\mathrm{ref}}) = -\mathbb{E}\!\left[\log \sigma\!\left(\beta \log \frac{\pi_{\theta}(y_w \mid x)}{\pi_{\mathrm{ref}}(y_w \mid x)} - \beta \log \frac{\pi_{\theta}(y_l \mid x)}{\pi_{\mathrm{ref}}(y_l \mid x)}\right)\right]\]</li>
+<li><strong>SimPO</strong> 彻底去掉了参考模型 $\pi_{\mathrm{ref}}$（进一步节省显存与前向计算），改为直接使用平均每个 token 的对数概率作为隐含奖励，并引入目标间隔超参 $\gamma$：
+\[\mathcal{L}_{\mathrm{SimPO}}(\pi_{\theta}) = -\mathbb{E}\!\left[\log \sigma\!\left(\frac{\beta}{|y_w|} \log \pi_{\theta}(y_w \mid x) - \frac{\beta}{|y_l|} \log \pi_{\theta}(y_l \mid x) - \gamma\right)\right]\]</li>
+</ul>
+</li>
+<li><strong>长度归一化 DPO（Length normalized DPO）</strong>：
+<ul>
+<li>保留参考模型 $\pi_{\mathrm{ref}}$，但对优选回复 $y_c$ 与劣选回复 $y_r$ 各自除以序列长度 $|y_c|$、$|y_r|$，从目标函数层面直接抑制 RLHF 的长度膨胀偏差：
+\[\max_{\pi_{\theta}} \; \mathbb{E}_{y_c, y_r \sim \mathcal{D}}\!\left[\log \sigma\!\left(\frac{\beta}{|y_c|} \log \frac{\pi_{\theta}(y_c \mid x)}{\pi_{\mathrm{ref}}(y_c \mid x)} - \frac{\beta}{|y_r|} \log \frac{\pi_{\theta}(y_r \mid x)}{\pi_{\mathrm{ref}}(y_r \mid x)}\right)\right]\]</li>
+</ul>
+</li>
+</ol>
+<h3 id="slide-61-但-ppo-依然极具竞争力有时甚至表现更好">Slide 61 · 但 PPO 依然极具竞争力（有时甚至表现更好？）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-61.jpg" alt="Slide 61：Ivison et al. DPO 与 PPO 对比柱状图及 Tülu 3 算法超参数敏感性实验表" loading="lazy" /><figcaption>Slide 61：Ivison et al. DPO 与 PPO 对比柱状图及 Tülu 3 算法超参数敏感性实验表</figcaption></figure>
+<p>强化学习领域的实证研究非常棘手：<strong>大量实验结论高度依赖于具体的实验配置细节</strong>（highly contingent on the specifics of the experiment setup）。本页并排呈现了两项来自 AI2 / 华盛顿大学团队（甚至包含相同核心作者）却呈现不同最优赢家的对照证据：</p>
+<ul>
+<li><strong>左图——<em>Unpacking DPO and PPO: Disentangling Best Practices for Learning from Preference Feedback</em>（Hamish Ivison 等，AI2 &amp; UW）</strong>：
+<ul>
+<li>综合评测均分（Aggregated Perf. on All Evals）柱状图依次递进：
+<ul>
+<li><code>Initial SFT</code>：<strong>56.8</strong></li>
+<li><code>DPO w. Weak Pref. Data</code>：<strong>58.1</strong></li>
+<li><code>DPO w. Better Pref. Data</code>：<strong>61.0</strong></li>
+<li>从 DPO 切换至 <code>PPO</code>：<strong>62.2</strong></li>
+<li><code>PPO w. Bigger Reward Model</code>（更大奖励模型）：<strong>62.8</strong>（峰值）</li>
+<li><code>PPO w. Mixed Prompts</code>：<strong>62.4</strong></li>
+</ul>
+</li>
+<li>在该设定下，精心调优的 PPO 搭配更强奖励模型明显胜过 DPO。</li>
+</ul>
+</li>
+<li><strong>右图——<em>Tülu 3: Pushing Frontiers in Open Language Model Post-Training</em>（Nathan Lambert 等，AI2 &amp; UW）算法消融表</strong>：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">算法（Algorithm）</th>
+<th style="text-align:left">学习率（LR）</th>
+<th style="text-align:center">$\gamma - \beta$ 比率</th>
+<th style="text-align:center">$\beta$</th>
+<th style="text-align:center">训练轮数（Epochs）</th>
+<th style="text-align:center">批大小（Batch Size）</th>
+<th style="text-align:right">综合平均分（Average Score）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">SFT Base</td>
+<td style="text-align:left">-</td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">-</td>
+<td style="text-align:right">55.7</td>
+</tr>
+<tr>
+<td style="text-align:left">SimPO</td>
+<td style="text-align:left"><code>5.00E-07</code></td>
+<td style="text-align:center">0.5</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">128</td>
+<td style="text-align:right">51.8</td>
+</tr>
+<tr>
+<td style="text-align:left">SimPO</td>
+<td style="text-align:left"><code>5.00E-07</code></td>
+<td style="text-align:center">0.3</td>
+<td style="text-align:center">10</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">128</td>
+<td style="text-align:right">52.9</td>
+</tr>
+<tr>
+<td style="text-align:left">DPO</td>
+<td style="text-align:left"><code>5.00E-07</code></td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">0.1</td>
+<td style="text-align:center">3</td>
+<td style="text-align:center">32</td>
+<td style="text-align:right">55.2</td>
+</tr>
+<tr>
+<td style="text-align:left">PPO</td>
+<td style="text-align:left"><code>1.00E-06</code></td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">0.0325</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">64</td>
+<td style="text-align:right">54.5</td>
+</tr>
+<tr>
+<td style="text-align:left">PPO</td>
+<td style="text-align:left"><code>1.00E-06</code></td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">0.05</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">64</td>
+<td style="text-align:right">55.5</td>
+</tr>
+<tr>
+<td style="text-align:left">DPO-norm</td>
+<td style="text-align:left"><code>1.00E-07</code></td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">5</td>
+<td style="text-align:center">3</td>
+<td style="text-align:center">32</td>
+<td style="text-align:right">56.1</td>
+</tr>
+<tr>
+<td style="text-align:left">DPO-norm</td>
+<td style="text-align:left"><code>5.00E-07</code></td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">10</td>
+<td style="text-align:center">3</td>
+<td style="text-align:center">32</td>
+<td style="text-align:right">55.2</td>
+</tr>
+<tr>
+<td style="text-align:left">DPO-norm</td>
+<td style="text-align:left"><code>5.00E-07</code></td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">15</td>
+<td style="text-align:center">3</td>
+<td style="text-align:center">32</td>
+<td style="text-align:right">55.7</td>
+</tr>
+<tr>
+<td style="text-align:left">DPO-norm</td>
+<td style="text-align:left"><code>5.00E-07</code></td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">3</td>
+<td style="text-align:center">32</td>
+<td style="text-align:right">46.8</td>
+</tr>
+<tr>
+<td style="text-align:left">DPO-norm</td>
+<td style="text-align:left"><code>5.00E-07</code></td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">5</td>
+<td style="text-align:center">3</td>
+<td style="text-align:center">32</td>
+<td style="text-align:right">53.4</td>
+</tr>
+<tr>
+<td style="text-align:left">DPO-norm</td>
+<td style="text-align:left"><code>5.00E-07</code></td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">5</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">32</td>
+<td style="text-align:right"><strong>57.3</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>从右表可见超参数的极端敏感性：同样是 <code>DPO-norm</code>，仅将训练轮数从 3 Epochs 改为 1 Epoch（其余 LR <code>5.00E-07</code>、$\beta=5$、Batch Size 32 全同），平均分就从 <strong>53.4</strong> 跃升至全场最高的 <strong>57.3</strong>；而将 $\beta$ 改为 2 时分数甚至骤降至 <strong>46.8</strong>。</p>
+<hr>
+<h2 id="rlhf-的系统风险与本讲总结">RLHF 的系统风险与本讲总结</h2>
+<h3 id="slide-62-rlhf-中必须警惕的两大核心陷阱">Slide 62 · RLHF 中必须警惕的两大核心陷阱</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-62.jpg" alt="Slide 62：奖励过度优化（Goodhart 定律）与模式坍塌/校准失真双图概览" loading="lazy" /><figcaption>Slide 62：奖励过度优化（Goodhart 定律）与模式坍塌/校准失真双图概览</figcaption></figure>
+<p>完成算法推导后，本页引出 RLHF 在实际部署中最需要警惕的两大系统性副作用：</p>
+<ol>
+<li><strong>左侧——奖励过度优化 / 过拟合奖励模型（Overoptimization / overfitting on the reward）</strong>：
+<ul>
+<li>图表来自 Gao et al. (2023) 的经典奖励模型扩展律实验：横轴为 RL 策略相对初始策略的 KL 散度距离（$0\text{--}100$），纵轴为奖励得分（RM Score），不同颜色对应从 3M 到 3B 的不同代理奖励模型规模。</li>
+<li><strong>虚线</strong>（Proxy RM）随优化推进持续单调攀升，而<strong>实线</strong>（Gold RM，真实黄金奖励）在 KL 距离超过拐点后掉头向下崩溃（典型 Goodhart 定律：代理指标成为优化目标后便不再可靠）；增大奖励模型规模（如 3B 浅绿线）虽能推迟崩溃并抬高上限，却无法彻底消除这一现象。</li>
+</ul>
+</li>
+<li><strong>右侧——模式坍塌 / 熵骤降（Mode collapse / entropy）</strong>：
+<ul>
+<li>图表展示了 52B 模型在 MMLU（5-shot）上的 RLHF 校准曲线（横轴为预测概率，纵轴为真实正确频率，黑色虚线为完美校准对角线）。</li>
+<li>标准采样温度下（<code>RLHF @ T=1</code>，蓝色实线）出现严重过度自信与概率失真；只有大幅提高温度进行重新缩放（<code>RLHF @ T=2.5</code>，红色实线）才能近似恢复校准。</li>
+</ul>
+</li>
+</ol>
+<h3 id="slide-63-陷阱一深度剖析奖励过度优化overoptimization">Slide 63 · 陷阱一深度剖析：奖励过度优化（Overoptimization）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-63.jpg" alt="Slide 63：AlpacaFarm 三种偏好源下 Expert Iteration、Best-of-n 与 PPO 的过度优化对比曲线" loading="lazy" /><figcaption>Slide 63：AlpacaFarm 三种偏好源下 Expert Iteration、Best-of-n 与 PPO 的过度优化对比曲线</figcaption></figure>
+<p><strong>在多种不同风格的 RLHF 优化器中，只要超过某个临界点，继续针对代理奖励进行优化都会导致过拟合</strong>。</p>
+<p>本页展示了 AlpacaFarm 在三种偏好评测环境、三种优化算法（<strong>Expert Iteration</strong> 蓝线、<strong>Best-of-$n$</strong> 橙线、<strong>PPO</strong> 绿线）下的实验曲线（横轴均为代理奖励得分，纵轴为目标评测集真实胜率）：</p>
+<ul>
+<li><strong>(a) 人类偏好（Human preferences，左图）</strong>：以人类真实偏好 $p_{\text{human}}$ 评测时，PPO 在代理奖励 ~1.25 处冲上 0.55 峰值后急剧跌落至 0.51，Best-of-$n$ 也在 ~1.3 后明显下滑。</li>
+<li><strong>(b) 含噪声的 LM 模拟偏好（AlpacaFarm $p_{\text{sim}}^{\text{eval}}$，中图）</strong>：当模拟评测器与训练标注器存在噪声差异时，PPO、Best-of-$n$ 与 Expert Iteration 均在代理奖励超过 ~0.2 后呈现清晰倒 U 型退化。</li>
+<li><strong>(c) 无噪声单提示 GPT-4 偏好（Single-prompt GPT-4 $p_{\text{sim}}^{\text{GPT4}}$，右图）</strong>：当评测器与代理奖励训练所用的反馈源完全一致且无噪声时，真实胜率随代理奖励一路单调上升、未出现过度优化崩溃。</li>
+</ul>
+<p>核心结论：<strong>过度优化现象在真实人类偏好（左）与含噪声 LM 偏好（中）上普遍成立，唯独在无噪声同源 LM 偏好（右）上不出现</strong>——这证明过度优化的根源正是代理奖励模型与真实目标分布之间的错配与噪声。</p>
+<h3 id="slide-64-陷阱二深度剖析模式坍塌与概率校准丧失">Slide 64 · 陷阱二深度剖析：模式坍塌与概率校准丧失</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-64.jpg" alt="Slide 64：RLHF 校准曲线退化（MMLU 与 GPT-4 预训练 vs PPO）及输出分布熵坍塌直方图" loading="lazy" /><figcaption>Slide 64：RLHF 校准曲线退化（MMLU 与 GPT-4 预训练 vs PPO）及输出分布熵坍塌直方图</figcaption></figure>
+<p><strong>RLHF 会使语言模型不再是严格意义上的“概率模型”——默认情况下不再具备良好的概率校准（no calibration by default）</strong>。本页用三张实证图从不同侧面印证了这一现象：</p>
+<ul>
+<li><strong>左上（MMLU 52B 5-shot 校准曲线）</strong>：同 Slide 62，<code>RLHF @ T=1</code> 呈现显著 S 型失真（高置信区间严重高估正确率），需借助温度缩放 <code>T=2.5</code> 才能拉回对角线附近。</li>
+<li><strong>右上（GPT-4 技术报告：预训练基座 vs PPO 模型校准柱状图对比）</strong>：
+<ul>
+<li><strong>预训练模型（<code>model=pre-train</code>）</strong>：准确率 <code>Accuracy: 0.82</code>，期望校准误差 <strong><code>ECE: 0.007</code></strong>，各概率分箱高度几乎完美贴合 45° 对角线（说 70% 把握时确实约 70% 正确）。</li>
+<li><strong>PPO 后训练模型（<code>model=ppo</code>）</strong>：准确率 <code>Accuracy: 0.78</code>，期望校准误差 <strong><code>ECE: 0.074</code></strong>（恶化超过 <strong>10 倍</strong>！），绝大多数预测被推向极高概率区间（0.9–1.0），而中间区间的真实正确率远低于模型声称的置信度。</li>
+</ul>
+</li>
+<li><strong>底部（Santurkar et al. 2023 多模型输出分布熵直方图）</strong>：
+<ul>
+<li>横轴为回答分布的熵（<code>entropy</code>，0.0–2.0），纵轴为概率密度，对比人类总体（<code>Humans (overall)</code>）、AI21 系列以及 OpenAI 各代模型。</li>
+<li>人类与预训练基座模型的输出熵分布在 0.5–1.5 的宽广区间内，保有丰富的多样性；而经过 RLHF 训练的 <strong><code>text-davinci-003</code>（浅青色高柱）</strong> 在 <code>entropy ≈ 0</code> 处出现尖锐的巨型尖峰——直观表明 RLHF 极大地压缩了输出多样性，导致模型坍塌到极少数高奖励“安全套路”模式中。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-65-本讲核心回顾">Slide 65 · 本讲核心回顾</h3>
+<figure class="book-figure"><img src="../assets/slides/lec15/slide-65.jpg" alt="Slide 65：Lecture 15 RLHF 核心要点总结" loading="lazy" /><figcaption>Slide 65：Lecture 15 RLHF 核心要点总结</figcaption></figure>
+<p>本讲关于 RLHF 的三大核心结论回顾如下：</p>
+<ol>
+<li><strong>RLHF 数据采集同样非常困难！</strong> 过程中充斥着大量混杂干扰因素（标注员人口统计学分布、风格与长度偏见、语气笃定度误导、众包核查质量与伦理问题等）。</li>
+<li><strong>RLHF 优化算法比 SFT 更为复杂——尤其是 PPO</strong>（需要独立价值网络、奖励模型、参考策略与多阶段在线交互；虽然 DPO 等离线方法大幅降低了实现复杂度，但实证效果依然高度敏感于数据质量与超参数配置）。</li>
+<li><strong>务必时刻警惕（过度）优化奖励所带来的深远影响</strong>（包括代理奖励过拟合引发的 Goodhart 退化、输出长度膨胀，以及概率校准失真与模式坍塌）。</li>
 </ol>
 </article>
       
@@ -781,7 +1601,7 @@ model.train()
         <a class="pager-card next" href="../lec16-rlvr-grpo/"><span class="pager-dir">下一章 (L16) →</span><span class="pager-title">L16 RLVR 推理强化学习 (GRPO)</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#课程导入从预训练到可控指令遵循">课程导入：从预训练到可控指令遵循</a></li><li class="toc-h3"><a href="#slide-01lecture-15-课程主题">Slide 01：Lecture 15 课程主题</a></li><li class="toc-h3"><a href="#slide-02课程进度回顾从-gpt-3-到-instructgpt">Slide 02：课程进度回顾——从 GPT-3 到 InstructGPT</a></li><li class="toc-h3"><a href="#slide-03指令遵循是一种极其强大的控制形式">Slide 03：指令遵循是一种极其强大的控制形式</a></li><li class="toc-h3"><a href="#slide-04本讲核心目标对-lm-输出施加更精细更严格的制御">Slide 04：本讲核心目标——对 LM 输出施加更精细、更严格的制御</a></li><li class="toc-h3"><a href="#slide-05重要前提现代后训练的公开信息高度稀疏">Slide 05：重要前提——现代后训练的公开信息高度稀疏</a></li><li class="toc-h2"><a href="#第一部分监督微调sft与-mid-training">第一部分：监督微调（SFT）与 Mid-Training</a></li><li class="toc-h3"><a href="#slide-06本讲在完整训练流程中的位置part-1监督微调">Slide 06：本讲在完整训练流程中的位置（Part 1：监督微调）</a></li><li class="toc-h3"><a href="#slide-07sft-的两大核心要素训练数据与训练方法">Slide 07：SFT 的两大核心要素——训练数据与训练方法</a></li><li class="toc-h3"><a href="#slide-08进一步拆解指令微调数据集">Slide 08：进一步拆解指令微调数据集</a></li><li class="toc-h3"><a href="#slide-09开源世界-sft-数据的演进脉络">Slide 09：开源世界 SFT 数据的演进脉络</a></li><li class="toc-h3"><a href="#slide-10flan-随机样本剖析">Slide 10：FLAN 随机样本剖析</a></li><li class="toc-h3"><a href="#slide-11alpaca-随机样本剖析">Slide 11：Alpaca 随机样本剖析</a></li><li class="toc-h3"><a href="#slide-12openassistantoasst随机样本剖析">Slide 12：OpenAssistant（OASST）随机样本剖析</a></li><li class="toc-h3"><a href="#slide-13nemotron-sft-opencode-v1-工具调用与智能体样本">Slide 13：Nemotron-SFT-OpenCode-v1 工具调用与智能体样本</a></li><li class="toc-h3"><a href="#slide-14不同代际-sft-数据集究竟在发生什么变化">Slide 14：不同代际 SFT 数据集究竟在发生什么变化？</a></li><li class="toc-h3"><a href="#slide-15跨数据集观察到的显性与隐性维度">Slide 15：跨数据集观察到的显性与隐性维度</a></li><li class="toc-h3"><a href="#slide-16数据与模型中的风格差异长度与对话轮数统计">Slide 16：数据与模型中的风格差异（长度与对话轮数统计）</a></li><li class="toc-h3"><a href="#slide-17基于偏好的评估中风格列表与长度影响巨大">Slide 17：基于偏好的评估中，风格（列表与长度）影响巨大</a></li><li class="toc-h3"><a href="#slide-18客观基准测试benchmarks的表现又如何">Slide 18：客观基准测试（Benchmarks）的表现又如何？</a></li><li class="toc-h3"><a href="#slide-19参考文献复杂知识与事实性拷问">Slide 19：参考文献、复杂知识与事实性拷问</a></li><li class="toc-h3"><a href="#slide-20知识提取行为克隆与微调幻觉schulman-amp-gekhman">Slide 20：知识提取、行为克隆与微调幻觉（Schulman &amp;amp; Gekhman）</a></li><li class="toc-h3"><a href="#slide-21关于知识提取与对齐的三点核心结论">Slide 21：关于知识提取与对齐的三点核心结论</a></li><li class="toc-h3"><a href="#slide-22安全性safety部署面向终端用户的必备防线">Slide 22：安全性（Safety）——部署面向终端用户的必备防线</a></li><li class="toc-h3"><a href="#slide-23真实工业界中的安全微调safety-sft">Slide 23：真实工业界中的安全微调（Safety SFT）</a></li><li class="toc-h3"><a href="#slide-24公开细节最详尽的后训练管线tülu-3">Slide 24：公开细节最详尽的后训练管线——Tülu 3</a></li><li class="toc-h3"><a href="#slide-25主流安全数据构建范式从真实用户日志中挖掘场景">Slide 25：主流安全数据构建范式——从真实用户日志中挖掘场景</a></li><li class="toc-h3"><a href="#slide-26极少量数据即可带来显著的安全性提升">Slide 26：极少量数据即可带来显著的安全性提升</a></li><li class="toc-h3"><a href="#slide-27第一阶段小结sft-数据的核心规律">Slide 27：第一阶段小结——SFT 数据的核心规律</a></li><li class="toc-h3"><a href="#slide-28如何执行微调标准-pytorch-训练循环">Slide 28：如何执行微调（标准 PyTorch 训练循环）</a></li><li class="toc-h3"><a href="#slide-29将指令微调融入预训练mid-training-思路">Slide 29：将指令微调融入预训练（Mid-training 思路）</a></li><li class="toc-h3"><a href="#slide-30中训练midtraining-两阶段训练工业配方minicpm-与-jetmoe">Slide 30：“中训练（Midtraining）” / “两阶段训练”工业配方（MiniCPM 与 JetMoE）</a></li><li class="toc-h2"><a href="#第二部分偏好对齐的数据收集与评估陷阱">第二部分：偏好对齐的数据收集与评估陷阱</a></li><li class="toc-h3"><a href="#slide-31rlhf-的第二部分强化学习对齐part-2">Slide 31：RLHF 的第二部分——强化学习对齐（Part 2）</a></li><li class="toc-h3"><a href="#slide-32从模仿sft到优化rlhf的范式转换">Slide 32：从“模仿（SFT）”到“优化（RLHF）”的范式转换</a></li><li class="toc-h3"><a href="#slide-33为什么要优化生成-验证鸿沟g-v-gap">Slide 33：为什么要优化？生成-验证鸿沟（G-V Gap）</a></li><li class="toc-h3"><a href="#slide-34第二部分内容概览">Slide 34：第二部分内容概览</a></li><li class="toc-h3"><a href="#slide-35rlhf-数据成对偏好反馈pairwise-feedback">Slide 35：RLHF 数据——成对偏好反馈（Pairwise Feedback）</a></li><li class="toc-h3"><a href="#slide-36标准成对偏好标注界面mturk-示例">Slide 36：标准成对偏好标注界面（MTurk 示例）</a></li><li class="toc-h3"><a href="#slide-37instructgpt-人类标注员详细指南">Slide 37：InstructGPT 人类标注员详细指南</a></li><li class="toc-h3"><a href="#slide-38另一份早期真实案例google-bard-标注规范">Slide 38：另一份早期真实案例——Google Bard 标注规范</a></li><li class="toc-h3"><a href="#slide-39现代数据标注员群体分布outlier-scaleai-调研">Slide 39：现代数据标注员群体分布（Outlier / ScaleAI 调研）</a></li><li class="toc-h3"><a href="#slide-40专家标注崛起与薪酬的巨大差异">Slide 40：专家标注崛起与薪酬的巨大差异</a></li><li class="toc-h3"><a href="#slide-41众包crowdsourcing收集偏好数据的现实困境">Slide 41：众包（Crowdsourcing）收集偏好数据的现实困境</a></li><li class="toc-h3"><a href="#slide-42众包数据的伦理争议">Slide 42：众包数据的伦理争议</a></li><li class="toc-h3"><a href="#slide-43标注员人口统计学特征对模型价值观的显著偏移">Slide 43：标注员人口统计学特征对模型价值观的显著偏移</a></li><li class="toc-h3"><a href="#slide-44标注员极其看重自信与表面风格易忽略事实错误">Slide 44：标注员极其看重“自信与表面风格”，易忽略事实错误</a></li><li class="toc-h3"><a href="#slide-45用大语言模型生成偏好反馈lm-as-a-judge">Slide 45：用大语言模型生成偏好反馈（LM-as-a-Judge）</a></li><li class="toc-h3"><a href="#slide-46ai-反馈rlaif已成为前沿开源与闭源管线的标配">Slide 46：AI 反馈（RLAIF）已成为前沿开源与闭源管线的标配</a></li><li class="toc-h3"><a href="#slide-47自我训练与宪法-aiconstitutional-ai-bai-et-al">Slide 47：自我训练与宪法 AI（Constitutional AI, Bai et al.）</a></li><li class="toc-h3"><a href="#slide-48rlhf-的显著副产品长度效应length-effects">Slide 48：RLHF 的显著副产品——长度效应（Length Effects）</a></li><li class="toc-h2"><a href="#第三部分rlhf-算法从-ppo-到-dpo-及其变体">第三部分：RLHF 算法——从 PPO 到 DPO 及其变体</a></li><li class="toc-h3"><a href="#slide-49如何执行-rlhfppo-vs-dpo">Slide 49：如何执行 RLHF？（PPO vs DPO）</a></li><li class="toc-h3"><a href="#slide-50从模仿到优化公式重温">Slide 50：从模仿到优化（公式重温）</a></li><li class="toc-h3"><a href="#slide-51语言模型中的-ppo来自-instructgpt-论文">Slide 51：语言模型中的 PPO（来自 InstructGPT 论文）</a></li><li class="toc-h3"><a href="#slide-52stiennon-et-al-2020-的更多核心实现细节">Slide 52：Stiennon et al. (2020) 的更多核心实现细节</a></li><li class="toc-h3"><a href="#slide-53ppo-的概念级演进从-reinforce-到-trpo-再到-ppo">Slide 53：PPO 的概念级演进——从 REINFORCE 到 TRPO 再到 PPO</a></li><li class="toc-h3"><a href="#slide-54我们能彻底摆脱-ppo-吗">Slide 54：我们能彻底摆脱 PPO 吗？</a></li><li class="toc-h3"><a href="#slide-55dpo告别眼泪的-rlhf">Slide 55：DPO——“告别眼泪”的 RLHF？</a></li><li class="toc-h3"><a href="#slide-56dpo-推导一从-kl-约束的-rlhf-目标导出隐式奖励">Slide 56：DPO 推导（一）——从 KL 约束的 RLHF 目标导出隐式奖励</a></li><li class="toc-h3"><a href="#slide-57dpo-推导二代入-bradley-terry-损失消去配分函数-zx">Slide 57：DPO 推导（二）——代入 Bradley-Terry 损失消去配分函数 $Z(x)$</a></li><li class="toc-h3"><a href="#slide-58dpo-梯度更新的机理拆解">Slide 58：DPO 梯度更新的机理拆解</a></li><li class="toc-h3"><a href="#slide-59llama-3-等开源大模型中的-dpo-实战管线">Slide 59：Llama 3 等开源大模型中的 DPO 实战管线</a></li><li class="toc-h3"><a href="#slide-60dpo-变体tülu-3-关注的两个代表性变体simpo-与-length-normalized-dpo">Slide 60：DPO 变体（Tülu 3 关注的两个代表性变体：SimPO 与 Length-normalized DPO）</a></li><li class="toc-h3"><a href="#slide-61但-ppo-依然表现强劲甚至有时更好">Slide 61：但 PPO 依然表现强劲（甚至有时更好？）</a></li><li class="toc-h2"><a href="#第四部分rlhf-的副作用与课程总结">第四部分：RLHF 的副作用与课程总结</a></li><li class="toc-h3"><a href="#slide-62rlhf-必须警惕的两大隐患">Slide 62：RLHF 必须警惕的两大隐患</a></li><li class="toc-h3"><a href="#slide-63过度优化的跨优化器普遍性">Slide 63：过度优化的跨优化器普遍性</a></li><li class="toc-h3"><a href="#slide-64模式坍塌与概率校准失真细节">Slide 64：模式坍塌与概率校准失真细节</a></li><li class="toc-h3"><a href="#slide-65本讲总结recap">Slide 65：本讲总结（Recap）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#课程导入预训练之后的输出控制">课程导入：预训练之后的输出控制</a></li><li class="toc-h3"><a href="#slide-01-lecture-15预训练之后中训练与后训练">Slide 01 · Lecture 15：预训练之后（中训练与后训练）</a></li><li class="toc-h3"><a href="#slide-02-课程回顾从-gpt-3-到-instructgpt">Slide 02 · 课程回顾：从 GPT-3 到 InstructGPT</a></li><li class="toc-h3"><a href="#slide-03-指令遵循是一种极其强大的控制形式">Slide 03 · 指令遵循是一种极其强大的控制形式</a></li><li class="toc-h3"><a href="#slide-04-本讲核心目标对-lm-输出施加更好更紧密的控制">Slide 04 · 本讲核心目标：对 LM 输出施加更好、更紧密的控制</a></li><li class="toc-h3"><a href="#slide-05-重要前提后训练的公开信息高度稀疏">Slide 05 · 重要前提：后训练的公开信息高度稀疏</a></li><li class="toc-h2"><a href="#第一部分监督微调sft数据演进与特性分析">第一部分：监督微调（SFT）数据演进与特性分析</a></li><li class="toc-h3"><a href="#slide-06-本讲在整体流程中的定位第一部分监督微调">Slide 06 · 本讲在整体流程中的定位（第一部分：监督微调）</a></li><li class="toc-h3"><a href="#slide-07-sft-的核心构成要素">Slide 07 · SFT 的核心构成要素</a></li><li class="toc-h3"><a href="#slide-08-深入剖析指令微调数据">Slide 08 · 深入剖析指令微调数据</a></li><li class="toc-h3"><a href="#slide-09-开源世界-sft-数据的演进脉络">Slide 09 · 开源世界 SFT 数据的演进脉络</a></li><li class="toc-h3"><a href="#slide-10-flan-随机样本示例">Slide 10 · FLAN 随机样本示例</a></li><li class="toc-h3"><a href="#slide-11-alpaca-随机样本示例">Slide 11 · Alpaca 随机样本示例</a></li><li class="toc-h3"><a href="#slide-12-openassistant-随机样本示例">Slide 12 · OpenAssistant 随机样本示例</a></li><li class="toc-h3"><a href="#slide-13-nemotron-sft-opencode-v1-工具调用样本示例">Slide 13 · Nemotron-SFT-OpenCode-v1 工具调用样本示例</a></li><li class="toc-h3"><a href="#slide-14-这些数据集之间发生了哪些变化">Slide 14 · 这些数据集之间发生了哪些变化？</a></li><li class="toc-h3"><a href="#slide-15-跨数据集观察到的核心维度总结">Slide 15 · 跨数据集观察到的核心维度总结</a></li><li class="toc-h3"><a href="#slide-16-数据与模型中的风格差异">Slide 16 · 数据与模型中的风格差异</a></li><li class="toc-h3"><a href="#slide-17-当以偏好进行评测时风格至关重要">Slide 17 · 当以偏好进行评测时，风格至关重要</a></li><li class="toc-h3"><a href="#slide-18-那标准客观基准测试又如何呢">Slide 18 · 那标准客观基准测试又如何呢？</a></li><li class="toc-h3"><a href="#slide-19-参考文献复杂知识与事实性">Slide 19 · 参考文献、复杂知识与事实性</a></li><li class="toc-h3"><a href="#slide-20-知识提取与对齐为什么微调未知事实会导致幻觉">Slide 20 · 知识提取与对齐：为什么微调未知事实会导致幻觉？</a></li><li class="toc-h3"><a href="#slide-21-知识提取与对齐的核心启示">Slide 21 · 知识提取与对齐的核心启示</a></li><li class="toc-h2"><a href="#安全对齐数据与中训练mid-training">安全对齐数据与中训练（Mid-training）</a></li><li class="toc-h3"><a href="#slide-22-安全性端侧部署模型的风险与防护需求">Slide 22 · 安全性：端侧部署模型的风险与防护需求</a></li><li class="toc-h3"><a href="#slide-23-工业界实践中的安全-sft">Slide 23 · 工业界实践中的安全 SFT</a></li><li class="toc-h3"><a href="#slide-24-公开细节最完整的安全后训练管线tülu-3">Slide 24 · 公开细节最完整的安全后训练管线：Tülu 3</a></li><li class="toc-h3"><a href="#slide-25-主流安全对齐路径从真实用户交互中挖掘场景">Slide 25 · 主流安全对齐路径：从真实用户交互中挖掘场景</a></li><li class="toc-h3"><a href="#slide-26-仅需极少量数据即可完成高效安全微调">Slide 26 · 仅需极少量数据即可完成高效安全微调</a></li><li class="toc-h3"><a href="#slide-27-小结sft-数据的三大核心规律">Slide 27 · 小结：SFT 数据的三大核心规律</a></li><li class="toc-h3"><a href="#slide-28-如何执行微调">Slide 28 · 如何执行微调？</a></li><li class="toc-h3"><a href="#slide-29-将指令微调转化为预训练">Slide 29 · 将指令微调转化为预训练</a></li><li class="toc-h3"><a href="#slide-30-中训练midtraining-两阶段训练two-phase-training">Slide 30 · “中训练（Midtraining）” / “两阶段训练（Two-phase training）”</a></li><li class="toc-h2"><a href="#第二部分基于人类反馈的强化学习rlhf与偏好数据">第二部分：基于人类反馈的强化学习（RLHF）与偏好数据</a></li><li class="toc-h3"><a href="#slide-31-rlhf-的第二部分">Slide 31 · RLHF 的第二部分</a></li><li class="toc-h3"><a href="#slide-32-从模仿走向优化">Slide 32 · 从模仿走向优化</a></li><li class="toc-h3"><a href="#slide-33-为什么要优化生成验证鸿沟g-v-gap">Slide 33 · 为什么要优化？生成—验证鸿沟（G-V Gap）</a></li><li class="toc-h3"><a href="#slide-34-rlhf-章节总览">Slide 34 · RLHF 章节总览</a></li><li class="toc-h3"><a href="#slide-35-rlhf-数据成对反馈机制">Slide 35 · RLHF 数据：成对反馈机制</a></li><li class="toc-h3"><a href="#slide-36-rlhf-数据采集的标准界面设置">Slide 36 · RLHF 数据采集的标准界面设置</a></li><li class="toc-h3"><a href="#slide-37-rlhf-数据采集指南instructgpt-标注规范">Slide 37 · RLHF 数据采集指南：InstructGPT 标注规范</a></li><li class="toc-h3"><a href="#slide-38-另一则早期案例google-bard-标注规范">Slide 38 · 另一则早期案例：Google Bard 标注规范</a></li><li class="toc-h3"><a href="#slide-39-现代数据标注员群体分布">Slide 39 · 现代数据标注员群体分布</a></li><li class="toc-h3"><a href="#slide-40-标注薪酬的巨大分化专家级标注高速增长">Slide 40 · 标注薪酬的巨大分化：“专家级标注”高速增长</a></li><li class="toc-h3"><a href="#slide-41-rlhf-数据采集与众包的现实难题">Slide 41 · RLHF 数据采集与众包的现实难题</a></li><li class="toc-h3"><a href="#slide-42-rlhf-数据采集的众包伦理争议">Slide 42 · RLHF 数据采集的众包伦理争议</a></li><li class="toc-h3"><a href="#slide-43-rlhf-数据与标注员人口统计学分布的隐性偏移">Slide 43 · RLHF 数据与标注员人口统计学分布的隐性偏移</a></li><li class="toc-h3"><a href="#slide-44-rlhf-与风格偏见标注员差异影响巨大">Slide 44 · RLHF 与风格偏见：标注员差异影响巨大</a></li><li class="toc-h3"><a href="#slide-45-rlhf-与-lm-生成偏好数据gpt-4-作为成对反馈系统">Slide 45 · RLHF 与 LM 生成偏好数据：GPT-4 作为成对反馈系统</a></li><li class="toc-h3"><a href="#slide-46-工业与开源前沿的-ai-反馈管线">Slide 46 · 工业与开源前沿的 AI 反馈管线</a></li><li class="toc-h3"><a href="#slide-47-rlhf-数据与自训练constitutional-ai宪法-ai">Slide 47 · RLHF 数据与自训练：Constitutional AI（宪法 AI）</a></li><li class="toc-h3"><a href="#slide-48-rlhf-与风格副作用显著的长度膨胀效应">Slide 48 · RLHF 与风格副作用：显著的长度膨胀效应</a></li><li class="toc-h2"><a href="#rlhf-核心优化算法ppodpo-及其变体">RLHF 核心优化算法：PPO、DPO 及其变体</a></li><li class="toc-h3"><a href="#slide-49-我们如何执行-rlhf">Slide 49 · 我们如何执行 RLHF？</a></li><li class="toc-h3"><a href="#slide-50-从模仿走向优化聚焦-rlhf-优化视角">Slide 50 · 从模仿走向优化（聚焦 RLHF 优化视角）</a></li><li class="toc-h3"><a href="#slide-51-语言建模中的-ppo源自-instructgpt">Slide 51 · 语言建模中的 PPO（源自 InstructGPT）</a></li><li class="toc-h3"><a href="#slide-52-stiennon-et-al-2020-的更多建模与工程细节">Slide 52 · Stiennon et al. (2020) 的更多建模与工程细节</a></li><li class="toc-h3"><a href="#slide-53-概念层面的-ppo-演进脉络">Slide 53 · 概念层面的 PPO 演进脉络</a></li><li class="toc-h3"><a href="#slide-54-我们能否彻底摆脱-ppo">Slide 54 · 我们能否彻底摆脱 PPO？</a></li><li class="toc-h3"><a href="#slide-55-dpo不再令人落泪的-rlhf">Slide 55 · DPO：不再令人落泪的 RLHF？</a></li><li class="toc-h3"><a href="#slide-56-dpo-推导一从-rlhf-目标反解隐含奖励">Slide 56 · DPO 推导（一）：从 RLHF 目标反解隐含奖励</a></li><li class="toc-h3"><a href="#slide-57-dpo-推导二代入成对排序目标得到-dpo-损失">Slide 57 · DPO 推导（二）：代入成对排序目标得到 DPO 损失</a></li><li class="toc-h3"><a href="#slide-58-dpo-的梯度更新机制拆解">Slide 58 · DPO 的梯度更新机制拆解</a></li><li class="toc-h3"><a href="#slide-59-llama-及其他开源模型中的-dpo-工业级配方">Slide 59 · LLaMA 及其他开源模型中的 DPO 工业级配方</a></li><li class="toc-h3"><a href="#slide-60-dpo-的主要改进变体">Slide 60 · DPO 的主要改进变体</a></li><li class="toc-h3"><a href="#slide-61-但-ppo-依然极具竞争力有时甚至表现更好">Slide 61 · 但 PPO 依然极具竞争力（有时甚至表现更好？）</a></li><li class="toc-h2"><a href="#rlhf-的系统风险与本讲总结">RLHF 的系统风险与本讲总结</a></li><li class="toc-h3"><a href="#slide-62-rlhf-中必须警惕的两大核心陷阱">Slide 62 · RLHF 中必须警惕的两大核心陷阱</a></li><li class="toc-h3"><a href="#slide-63-陷阱一深度剖析奖励过度优化overoptimization">Slide 63 · 陷阱一深度剖析：奖励过度优化（Overoptimization）</a></li><li class="toc-h3"><a href="#slide-64-陷阱二深度剖析模式坍塌与概率校准丧失">Slide 64 · 陷阱二深度剖析：模式坍塌与概率校准丧失</a></li><li class="toc-h3"><a href="#slide-65-本讲核心回顾">Slide 65 · 本讲核心回顾</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

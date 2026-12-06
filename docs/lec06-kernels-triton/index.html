@@ -75,24 +75,33 @@
           <a href="../guide/lec06-kernels-triton/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>承接上一讲对 GPU 硬件微架构与性能模型的宏观梳理，本讲（对应 <code>lecture_06.py</code>）聚焦两大工程核心：<strong>如何科学地进行基准测试与性能剖析（Benchmarking &amp; Profiling）</strong>，以及<strong>如何从零编写高性能 GPU 核函数（Triton / CUDA Kernels）</strong>。全讲遵循“定位瓶颈 $\to$ 消除冗余访存 $\to$ 验证收益”的闭环，依次以 <strong>GeLU</strong>（逐元素操作与算子融合）、<strong>Softmax</strong>（单线程块行内归约）、<strong>Row Sum</strong>（跨线程块分块归约）和 <strong>MatMul + ReLU</strong>（共享内存分块与 Epilogue 融合）为实战案例，最终抵达 PTX 汇编级硬件洞察。</p>
-<p>本讲核心学习目标如下：</p>
-<ol>
-<li><strong>掌握编程模型与硬件的交互机制</strong>：理解 Thread / Thread Block (CTA) / Grid 抽象如何映射到 SM、Warp、寄存器、Shared Memory 与 HBM，以及 Warp 控制分歧、占用率（Occupancy）、Bank Conflict、合并访存（Coalescing）与波次量化（Wave Quantization）对实测性能的决定性影响。</li>
-<li><strong>建立严谨的 GPU 计时与剖析纪律</strong>：学会使用 Warmup、<code>torch.cuda.synchronize()</code>、<code>torch.cuda.Event</code> 进行高精度 GPU 计时，并通过 <code>torch.profiler</code> 与 Nsight Systems 识别“多核启动开销”与“未融合 HBM 往返”瓶颈。</li>
-<li><strong>理解算子融合（Kernel Fusion）的威力</strong>：通过基准测试与 Profiler 对比 PyTorch Eager 朴素 GeLU、PyTorch 内置融合 GeLU 与 <code>torch.compile</code> 自动生成的 Triton 核函数。</li>
-<li><strong>从零编写四类典型 Triton 核函数并读懂 PTX</strong>：掌握 <code>tl.program_id</code>、<code>tl.arange</code>、边界 <code>mask</code>、行步长（Stride）指针算术、分块循环累加与 <code>tl.dot</code> 矩阵分块，并能读懂 Triton 编译出的 PTX 汇编中的向量化访存与线程粗化（Thread Coarsening）。</li>
-</ol>
+      <article class="prose"><p>上一讲（<a href="../lec05-gpus-tpus/">Lecture 5</a>）从宏观视角梳理了 GPU 硬件微架构与性能模型；本讲对应 <code>lecture_06.py</code>，转入单卡系统优化的两项核心工程实践：<strong>基准测试与性能剖析</strong>（Benchmarking &amp; Profiling），以及<strong>从零编写高性能 GPU 核函数</strong>（Kernels）。</p>
+<p>全讲按以下主流程展开（<code>lecture_06.py</code> 入口函数 <code>main</code>）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">main</span>():
+    text(<span class="hljs-string">&quot;Last lecture: high-level overview of GPUs and performance&quot;</span>)
+    text(<span class="hljs-string">&quot;This lecture: benchmarking/profiling + writing kernels&quot;</span>)
+
+    review_of_gpus()
+    benchmarking_and_profiling()           <span class="hljs-comment"># Where are the bottlenecks?</span>
+    naive_vs_builtin_vs_compiled_gelu()    <span class="hljs-comment"># Apply it to the GeLU example</span>
+
+    <span class="hljs-comment"># Write Triton kernels</span>
+    triton_introduction()
+    triton_gelu_example()      <span class="hljs-comment"># Elementwise operation</span>
+    triton_softmax_example()   <span class="hljs-comment"># Reduction (row fits in a block)</span>
+    triton_row_sum_example()   <span class="hljs-comment"># Reduction (row doesn&#x27;t fit in block)</span>
+    triton_matmul_relu_example()    <span class="hljs-comment"># Tiling: use shared memory</span>
+</code></pre>
 <hr>
-<h2 id="一gpu-硬件与编程模型回顾reviewofgpus">一、GPU 硬件与编程模型回顾（<code>review_of_gpus</code>）</h2>
-<h3 id="11-gpu-存储层次与三代旗舰硬件规格">1.1 GPU 存储层次与三代旗舰硬件规格</h3>
-<p>在编写或优化任何 GPU 核函数之前，必须牢记计算单元与各级存储之间的容量和带宽鸿沟。</p>
-<figure class="book-figure"><img src="../assets/images/gpu-hardware.png" alt="GPU 存储层次与 SM 架构示意：多个流式多处理器（SM）各自拥有寄存器文件（Reg）与 L1 缓存/共享内存（L1+shmem），共享片上 L2 缓存，并通过高带宽内存总线连接片外 HBM" loading="lazy" /><figcaption>GPU 存储层次与 SM 架构示意：多个流式多处理器（SM）各自拥有寄存器文件（Reg）与 L1 缓存/共享内存（L1+shmem），共享片上 L2 缓存，并通过高带宽内存总线连接片外 HBM</figcaption></figure>
-<p>下表完整对比了 NVIDIA 三代数据中心旗舰 GPU（<strong>A100</strong>、<strong>H100</strong>、<strong>B200</strong>）的关键存储容量与带宽参数：</p>
+<h2 id="一gpu-硬件与编程模型回顾">一、GPU 硬件与编程模型回顾</h2>
+<h3 id="11-硬件规格与存储层次">1.1 硬件规格与存储层次</h3>
+<p>编写高性能核函数的首要前提，是清楚计算单元与各级存储之间的容量与带宽差距。</p>
+<figure class="book-figure"><img src="../assets/images/gpu-hardware.png" alt="GPU 硬件存储层次与流式多处理器架构示意：多个 SM 各自配备片上寄存器与 L1 缓存/共享内存，共享片上 L2 缓存，并通过高带宽显存总线访问片外 HBM" loading="lazy" /><figcaption>GPU 硬件存储层次与流式多处理器架构示意：多个 SM 各自配备片上寄存器与 L1 缓存/共享内存，共享片上 L2 缓存，并通过高带宽显存总线访问片外 HBM</figcaption></figure>
+<p>下表完整汇总了三代 NVIDIA 数据中心旗舰加速器（A100、H100、B200）的关键计算与存储参数：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">硬件指标 / Accelerator</th>
+<th style="text-align:left">加速器指标（Accelerator）</th>
 <th style="text-align:center">A100</th>
 <th style="text-align:center">H100</th>
 <th style="text-align:center">B200</th>
@@ -100,55 +109,55 @@
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>SM 数量（# SMs）</strong></td>
+<td style="text-align:left">SM 数量（<code># SMs</code>）</td>
 <td style="text-align:center">108</td>
 <td style="text-align:center">132</td>
 <td style="text-align:center">148</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>寄存器容量（每 SM）</strong></td>
+<td style="text-align:left">寄存器容量（每 SM）</td>
 <td style="text-align:center">256 KB</td>
 <td style="text-align:center">256 KB</td>
 <td style="text-align:center">256 KB</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>L1 缓存 + 共享内存（每 SM）</strong></td>
+<td style="text-align:left">L1 缓存 + 共享内存容量（每 SM）</td>
 <td style="text-align:center">192 KB</td>
 <td style="text-align:center">256 KB</td>
 <td style="text-align:center">256 KB</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>L2 缓存容量（全卡共享）</strong></td>
+<td style="text-align:left">L2 缓存容量（全卡共享）</td>
 <td style="text-align:center">40 MB</td>
 <td style="text-align:center">50 MB</td>
 <td style="text-align:center">96–126 MB</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>HBM 显存容量</strong></td>
+<td style="text-align:left">HBM 显存容量</td>
 <td style="text-align:center">80 GB</td>
 <td style="text-align:center">80 GB</td>
 <td style="text-align:center">192 GB</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>寄存器带宽（估算）</strong></td>
+<td style="text-align:left">寄存器带宽</td>
 <td style="text-align:center">~116 TB/s</td>
 <td style="text-align:center">~401 TB/s</td>
 <td style="text-align:center">~447 TB/s</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>L1 + 共享内存带宽（估算）</strong></td>
+<td style="text-align:left">L1 缓存 + 共享内存带宽</td>
 <td style="text-align:center">~19 TB/s</td>
 <td style="text-align:center">~33 TB/s</td>
 <td style="text-align:center">~40 TB/s</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>L2 缓存带宽（估算）</strong></td>
+<td style="text-align:left">L2 缓存带宽</td>
 <td style="text-align:center">~5–8 TB/s</td>
 <td style="text-align:center">~12 TB/s</td>
 <td style="text-align:center">~17 TB/s</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>HBM 显存带宽</strong></td>
+<td style="text-align:left">HBM 显存带宽</td>
 <td style="text-align:center">2 TB/s</td>
 <td style="text-align:center">3.35 TB/s</td>
 <td style="text-align:center">8 TB/s</td>
@@ -156,54 +165,48 @@
 </tbody>
 </table></div>
 <blockquote>
-<p><strong>补充说明</strong>：上表中的 L1 与 L2 缓存带宽为估算值（不同公开资料口径略有差异）。此外，<strong>B200</strong> 在寄存器与共享内存之间还为 Tensor Core 引入了专属的 <strong>Tensor Memory（TMEM）</strong>，但该硬件层对高级编程模型透明、程序员无法直接显式寻址。</p>
+<p>说明：上表中的 L1 与 L2 缓存带宽为粗略估算值（不同公开资料数据略有差异）。此外，B200 在寄存器与共享内存之间还为张量核心（Tensor Cores）配备了专用的张量内存（Tensor Memory, TMEM），但该层级对程序员不可见。</p>
 </blockquote>
-<h3 id="12-gpu-编程模型threadthread-block-与-grid">1.2 GPU 编程模型：Thread、Thread Block 与 Grid</h3>
-<p>CUDA 与 PTX 编程模型通过三层并发粒度抽象底层硬件（参考官方 <a href="https://docs.nvidia.com/cuda/parallel-thread-execution/_images/grid-with-CTAs.png">NVIDIA PTX Grid with CTAs 图解</a>）：</p>
-<pre><code class="hljs language-text">Grid (对应一次 Kernel Launch，访问全局 HBM)
- ├── Thread Block 0 (CTA 0) ──► 调度至某个 SM，内部线程共享同一块 Shared Memory
- │    ├── Warp 0 (32 Threads 锁步执行) ──► 每个 Thread 独享 Registers
- │    └── Warp 1 (32 Threads 锁步执行)
- ├── Thread Block 1 (CTA 1) ──► 调度至某个 SM
- └── ...
-</code></pre>
+<h3 id="12-编程模型threadthread-block-与-grid">1.2 编程模型：Thread、Thread Block 与 Grid</h3>
+<p>CUDA 与 PTX 编程模型以三层层级结构抽象并发执行（参见官方图解：<a href="https://docs.nvidia.com/cuda/parallel-thread-execution/_images/grid-with-CTAs.png">NVIDIA PTX Grid with CTAs</a>）：</p>
 <ul>
-<li><strong>Thread（线程）</strong>：在单个数据切片上执行核函数代码的最基本执行单元，拥有私有寄存器。</li>
-<li><strong>Thread Block / CTA（线程块 / 协同线程阵列）</strong>：由一组线程构成（在 H100 和 B200 上还进一步引入了 <strong>Thread Block Clusters</strong>，允许跨 Block 访问分布式共享内存 Distributed Shared Memory）。</li>
-<li><strong>Grid（网格）</strong>：一次核函数启动所调度的全部 Thread Block 的集合。</li>
+<li><strong>Thread</strong>（线程）：在一小部分数据上执行代码的基本单元。</li>
+<li><strong>Thread block</strong>（线程块，又称协同线程阵列 Concurrent Thread Array, CTA）：一组线程的集合。</li>
+<li><strong>Grid</strong>（网格）：全部线程块的集合。</li>
 </ul>
-<p><strong>为什么需要“线程块（Thread Block）”这一层级？</strong></p>
+<p>此外，H100 与 B200 架构还引入了<strong>线程块簇</strong>（Thread Block Clusters），支持跨线程块访问分布式共享内存（Distributed Shared Memory）。</p>
+<p><strong>为什么必须引入线程块层级？</strong></p>
 <ul>
-<li>对于<strong>逐元素操作（Elementwise）</strong>（例如 GeLU，即对 $i = 0, \dots, N-1$ 计算 $f(i)$），线程彼此独立，只需按 Thread 视角思考即可。</li>
-<li>然而对于 <strong>Softmax</strong> 或 <strong>矩阵乘法（MatMul）</strong> 等非逐元素操作，线程之间<strong>必须交换中间数据</strong>。反复读写片外 HBM 代价极高，因此必须借助片上高速的 <strong>Shared Memory（共享内存，隶属于单个 SM）</strong>。</li>
-<li><strong>Thread Block 正是“共享同一片 Shared Memory 的一组线程”</strong>，也正因如此，<strong>单个 Thread Block 会被完整调度到同一个 SM 上执行</strong>。在后续的 Triton 编程中，我们将直接以 Thread Block 为第一性抽象单元来思考问题。</li>
+<li>对于<strong>逐元素操作</strong>（Elementwise Operations，例如 GeLU），按线程建模最为自然：每个线程独立计算单个元素，即对 $i = 0, \dots, N-1$ 计算 $f(i)$。</li>
+<li>对于 <strong>Softmax</strong> 或 <strong>矩阵乘法</strong>（Matrix Multiplication）等非逐元素操作，不同线程之间<strong>必须通信</strong>。</li>
+<li>直接通过高带宽显存（High Bandwidth Memory, HBM）读写代价高昂，因此需要借助隶属于单个流式多处理器（Streaming Multiprocessor, SM）的片上<strong>共享内存</strong>（Shared Memory）。</li>
+<li><strong>线程块的定义本质上是访问同一块共享内存的一组线程</strong>；正因如此，单个线程块会被完整调度到同一个 SM 上执行。在后文的 Triton 编程中，我们将直接以线程块为原生心智模型。</li>
 </ul>
-<h3 id="13-编程模型与硬件的交互决定性能的五大微架构细节">1.3 编程模型与硬件的交互：决定性能的五大微架构细节</h3>
-<p>从原理上讲，只要遵循编程模型就能保证计算<strong>正确性（Correctness）</strong>；但在工程实践中，<strong>性能（Performance）对底层硬件极度敏感</strong>，必须深入理解以下五大硬件交互细节。</p>
-<h4>（1）Warps（线程束）与控制分歧（Control Divergence）</h4>
+<h3 id="13-编程模型与硬件的交互">1.3 编程模型与硬件的交互</h3>
+<p>编程模型是对底层硬件的抽象：从原理上讲，仅靠编程模型即可保证计算<strong>正确性</strong>；但在工程实践中，<strong>性能对底层硬件极度敏感</strong>，必须理解以下五个硬件交互维度。</p>
+<h4>1. 线程束与控制分歧</h4>
 <ul>
-<li>在 Thread Block 内部，每 <strong>32 个连续线程</strong> 被硬件打包为一个 <strong>Warp（线程束）</strong>。例如，一个包含 64 个线程的 Thread Block 由 2 个 Warp 组成：</li>
+<li>在线程块内部，线程按每组 32 个划分为<strong>线程束</strong>（Warp）。例如，一个包含 64 个线程的线程块由 2 个 Warp 组成：</li>
 </ul>
 <pre><code class="hljs language-text">| TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT | TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT |
-| &lt;----------- Warp 0 -----------&gt; | &lt;----------- Warp 1 -----------&gt; |
 </code></pre>
 <ul>
-<li>同一个 Warp 内的所有 32 个线程在 SM 上必须以<strong>锁步（Lockstep）</strong>方式执行完全相同的指令。</li>
-<li><strong>控制分歧（Control Divergence）</strong>：如果同一个 Warp 内的不同线程需要走不同的条件分支（<code>if A else B</code>），硬件无法同时执行两条路径，只能通过执行掩码<strong>串行</strong>完成先执行 <code>A</code>、再执行 <code>B</code>，导致吞吐直接减半甚至更低：</li>
+<li>同一个 Warp 内的所有 32 个线程必须在 SM 上以<strong>锁步</strong>（Lockstep）方式执行完全相同的指令。</li>
+<li><strong>控制分歧</strong>（Control Divergence）：如果同一 Warp 内的不同线程需要执行不同分支（<code>if A, else B</code>），硬件无法并行执行两条路径，只能将两条分支<strong>串行化</strong>执行（吞吐显著受损）：</li>
 </ul>
-<pre><code class="hljs language-text">| AAAAAAAAA....................... |  &lt;-- 第 1 阶段：仅满足 A 的线程激活，其余掩码静默
-| .........BBBBBBBBBBBBBBBBBBBBBBB |  &lt;-- 第 2 阶段：仅满足 B 的线程激活，其余掩码静默
+<pre><code class="hljs language-text">| AAAAAAAAA....................... |
+| .........BBBBBBBBBBBBBBBBBBBBBBB |
 </code></pre>
 <ul>
-<li><strong>零开销 Warp 切换</strong>：一个 SM 会同时驻留并管理多个 Warp。当某个 Warp 因等待 HBM 读写而阻塞时，SM 调度器可以在<strong>零时钟周期开销</strong>下立即切换到另一个就绪 Warp 执行计算，从而隐藏访存延迟。</li>
+<li>SM 会同时运行多个 Warp，并在某个 Warp 因等待 HBM 读写而阻塞时，以<strong>零切换开销</strong>切换到另一个就绪 Warp 执行，从而隐藏访存延迟。</li>
 </ul>
-<h4>（2）Warp Occupancy（线程束占用率）</h4>
+<h4>2. 线程束占用率</h4>
 <ul>
-<li>每个线程可以使用 $0$ 到 $255$ 个 32 位寄存器。</li>
-<li>单个线程消耗的寄存器越多，受限于 SM 寄存器总量，能够同时驻留在同一个 SM 上的线程/Warp 数量就越少，即 <strong>Warp Occupancy 降低</strong>。</li>
-<li><strong>注意</strong>：低占用率并不必然导致低性能——如果每个线程通过<strong>线程粗化（Thread Coarsening）</strong>一次处理多个数据元素，指令级并行（ILP）同样可以打满计算管线或隐藏延迟。</li>
+<li>每个线程可使用 $0$ 到 $255$ 个寄存器。</li>
+<li>单个线程消耗的寄存器越多，受 SM 寄存器总量限制，能够同时调度到该 SM 上的线程数就越少，即 <strong>Warp 占用率</strong>（Warp Occupancy）越低。</li>
+<li>低占用率未必意味着低性能——如果每个线程承担了更多工作量，依然能打满算力或隐藏延迟；典型手段是<strong>线程粗化</strong>（Thread Coarsening），即让每个线程一次处理多个元素。</li>
 </ul>
-<p>下面代码演示了在 SM 拥有 $65536$ 个寄存器、最大并发 $64$ 个 Warp 的硬件约束下，当每个 Block 有 $128$ 个线程且每个线程占用 $160$ 个寄存器时的占用率计算（附 <code>lecture_06.py</code> 实测变量检视结果）：</p>
+<p>讲义先以“每块 64 线程、每线程 160 个寄存器、SM 共 65536 个寄存器”引入寄存器瓶颈直觉，随后用每块 128 线程的参数实际计算占用率（<code>lecture_06.py</code> 原代码与 B200 Trace 检视值如下）：</p>
 <pre><code class="hljs language-python"><span class="hljs-comment"># What we want to run</span>
 num_threads_per_block = <span class="hljs-number">128</span>
 num_registers_per_thread = <span class="hljs-number">160</span>
@@ -214,14 +217,21 @@ max_warps = <span class="hljs-number">64</span>         <span class="hljs-commen
 
 <span class="hljs-comment"># What we can run at once</span>
 <span class="hljs-keyword">assert</span> num_registers_per_thread &lt;= <span class="hljs-number">255</span>
-num_registers_per_block = num_threads_per_block * num_registers_per_thread  <span class="hljs-comment"># 20480</span>
-num_blocks = max_registers // num_registers_per_block                       <span class="hljs-comment"># 3 (受限于寄存器上限)</span>
-num_warps = num_blocks * num_threads_per_block / <span class="hljs-number">32</span>                         <span class="hljs-comment"># 12.0</span>
-occupancy = num_warps / max_warps                                           <span class="hljs-comment"># 0.1875 (18.75%)</span>
+num_registers_per_block = num_threads_per_block * num_registers_per_thread  <span class="hljs-comment"># @inspect num_registers_per_block</span>
+num_blocks = max_registers // num_registers_per_block  <span class="hljs-comment"># Limited by registers @inspect num_blocks</span>
+num_warps = num_blocks * num_threads_per_block / <span class="hljs-number">32</span>  <span class="hljs-comment"># @inspect num_warps</span>
+occupancy = num_warps / max_warps  <span class="hljs-comment"># @inspect occupancy</span>
 </code></pre>
-<h4>（3）Bank Conflicts（共享内存存储体冲突）</h4>
+<p>上述计算的运行期检视结果：</p>
 <ul>
-<li>Shared Memory 在硬件上被划分为 <strong>32 个独立的 Bank（存储体）</strong>，每个 Bank 宽度为 <strong>4 字节（32 bits）</strong>，连续的 4 字节字按模 32 轮询映射到各个 Bank：</li>
+<li><code>num_registers_per_block = 20480</code>（$128 \times 160$）</li>
+<li><code>num_blocks = 3</code>（$\lfloor 65536 / 20480 \rfloor$，受寄存器总量封顶）</li>
+<li><code>num_warps = 12.0</code>（$3 \times 128 / 32$）</li>
+<li><code>occupancy = 0.1875</code>（$12 / 64 = 18.75\%$）</li>
+</ul>
+<h4>3. 共享内存存储体冲突</h4>
+<ul>
+<li>共享内存被划分为 <strong>32 个存储体</strong>（Bank），每个 Bank 宽度为 <strong>4 字节</strong>（连续 4 字节字按模 32 分布）：</li>
 </ul>
 <pre><code class="hljs language-text">B00 B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B11 B12 B13 B14 B15 B16 B17 B18 B19 B20 B21 B22 B23 B24 B25 B26 B27 B28 B29 B30 B31
 ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ...
@@ -229,49 +239,61 @@ occupancy = num_warps / max_warps                                           <spa
 ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ...
 </code></pre>
 <ul>
-<li>在每个时钟周期内，每个 Bank 只能服务于<strong>一个</strong>访存地址（除非同一 Warp 内多个线程读取完全相同的地址，此时触发广播 Broadcast）。</li>
-<li>如果多个线程同时访问<strong>同一个 Bank 的不同地址</strong>，硬件必须将这些访问<strong>串行化</strong>，即发生 <strong>Bank Conflict</strong>。</li>
-<li><strong>最坏情况</strong>：若一个二维矩阵的每一行恰好横跨全部 32 个 Bank，当一个 Warp 的 32 个线程同时按列读取第 0 列时，32 个请求全部落入 <code>B00</code>，触发 <strong>32-way Bank Conflict</strong>（性能暴跌至 1/32）。</li>
-<li><strong>在矩阵乘 $A @ B$ 中不可避免的矛盾</strong>：计算矩阵乘需要同时读取 $A$ 的行与 $B$ 的列。</li>
-<li><strong>工程解法——Swizzling（交错重排）</strong>：通过异或映射（例如用 <code>row xor col</code> 计算共享内存列偏移），打破同列元素落在同一个 Bank 的规律，彻底消除 Bank Conflict。</li>
+<li>每个时钟周期内，每个 Bank 只能响应一个线程的访问请求（除非多个线程读取完全相同的内存地址，此时硬件会触发广播）。</li>
+<li>若多个线程同时访问同一 Bank 内的不同地址，访问会被强制串行化，即发生<strong>存储体冲突</strong>（Bank Conflict）。</li>
+<li><strong>最坏情形</strong>：若一个矩阵的每一行恰好横跨全部 32 个 Bank，当 32 个线程同时按列读取第 0 列时，所有请求都会撞在 <code>B00</code> 上，触发 <strong>32 路 Bank Conflict</strong>。</li>
+<li><strong>矩阵乘中的必然矛盾</strong>：计算 $A \cdot B$ 时需要同时按行访问 $A$、按列访问 $B$，冲突天然存在。</li>
+<li><strong>解法</strong>：采用<strong>交错重排</strong>（Swizzling），例如利用 <code>row xor col</code> 重新映射共享内存布局，打散同列元素所在的 Bank 编号以消除冲突。</li>
 </ul>
-<h4>（4）Memory Coalescing（HBM 合并访存）</h4>
+<h4>4. HBM 合并访存</h4>
 <ul>
-<li>当一个 Warp 内的 32 个线程同时访问 HBM 时，硬件内存控制器会将这些访存请求合并为以 <strong>128 字节缓存行（Cache Line）</strong> 为粒度的事务：</li>
+<li>当一个 Warp 内的 32 个线程访问 HBM 时，内存控制器会将访问请求合并为以 <strong>128 字节缓存行</strong>（Cache Line）为单位的内存事务（Memory Coalescing）：</li>
 </ul>
 <pre><code class="hljs language-text">M00 M01 M02 M03 M04 M05 M06 M07 M08 M09 M10 M11 M12 M13 M14 M15 M16 M17 M18 M19 M20 M21 M22 M23 M24 M25 M26 M27 M28 M29 M30 M31
 M32 M33 M34 M35 M36 M37 M38 M39 M40 M41 M42 M43 M44 M45 M46 M47 M48 M49 M50 M51 M52 M53 M54 M55 M56 M57 M58 M59 M60 M61 M62 M63
 </code></pre>
 <ul>
-<li><strong>最佳情形（完全合并访存 Full Coalescing）</strong>：32 个线程读取连续的 32 个 FP32（$32 \times 4\text{ bytes} = 128\text{ bytes}$），恰好命中<strong>同一条 128 字节 Cache Line</strong>，仅需 1 次内存事务即可完成。</li>
+<li><strong>最优情形（完全合并访存）</strong>：Warp 内 32 个线程读取连续地址，全部落在同一条缓存行中（$32 \text{ threads} \times 4 \text{ bytes} = 128 \text{ bytes}$），仅触发一次全局显存事务。</li>
 </ul>
-<h4>（5）Block Occupancy 与波次量化（Wave Quantization）</h4>
+<h4>5. 块占用率与波次量化</h4>
+<p>线程块按<strong>波次</strong>（Waves）被调度到各个 SM 上执行（参见图解：<a href="https://developer-blogs.nvidia.com/wp-content/uploads/2019/06/pasted-image-0.png">NVIDIA Developer Blog — Wave Quantization</a>）：</p>
 <ul>
-<li>Grid 中的 Thread Block 是按<strong>波次（Waves）</strong>被调度到所有 SM 上并发执行的（参考 <a href="https://developer-blogs.nvidia.com/wp-content/uploads/2019/06/pasted-image-0.png">NVIDIA 开发者博客 Wave Quantization 图示</a>）。</li>
-<li><strong>波次量化问题（Wave Quantization）</strong>：B200 拥有 <strong>148 个 SM</strong>。假设每个 SM 一次运行 1 个 Block，而我们的核函数启动了 <strong>160 个 Thread Block</strong>：第 1 波调度 148 个 Block（100% SM 满载）；剩下的 <strong>12 个 Block</strong> 被迫进入第 2 波，导致其余 <strong>136 个 SM 完全闲置</strong>（Block Occupancy 暴跌，整体耗时直接翻倍）。</li>
-<li><strong>工程准则</strong>：尽可能使启动的 Thread Block 总数成为 SM 数量的整数倍（或匹配每个 SM 并发驻留数 $\times$ SM 数），避免尾部残余波次。</li>
+<li>以拥有 <strong>148 个 SM</strong> 的 B200 为例，若核函数启动了 <strong>160 个线程块</strong>（假设每 SM 并发 1 块），第 1 波会填满全部 148 个 SM，而第 2 波仅有 12 个线程块在运行，其余 136 个 SM 处于空转状态。</li>
+<li>这种最后一个波次线程块数量不足、导致部分 SM 闲置并拉低<strong>块占用率</strong>（Block Occupancy）的现象，称为<strong>波次量化</strong>（Wave Quantization）。</li>
+<li><strong>解法</strong>：尽量使启动的线程块数量与 SM 数量整除对齐（典型地设为 SM 数量的整数倍）。</li>
 </ul>
-<p><strong>小结</strong>：</p>
+<h4>小结</h4>
 <ul>
-<li><strong>编程模型抽象层级</strong>：Grid（HBM）$\to$ Thread Block（Shared Memory）$\to$ Thread（Registers）。</li>
-<li><strong>性能决定因素</strong>：Warps、Bank Conflicts、Memory Coalescing 与 Occupancy 等硬件细节共同决定最终吞吐。</li>
+<li><strong>编程模型映射</strong>：Grid（HBM）→ Thread Block（Shared Memory）→ Thread（Registers）。</li>
+<li><strong>性能决定因素</strong>：Warps、Bank Conflicts、Memory Coalescing 与 Occupancy 等底层硬件细节直接决定最终执行效率。</li>
 </ul>
 <hr>
-<h2 id="二基准测试与性能剖析benchmarkingandprofiling">二、基准测试与性能剖析（<code>benchmarking_and_profiling</code>）</h2>
-<p>在任何系统优化中，成功的工程闭环永远是：</p>
+<h2 id="二基准测试与性能剖析">二、基准测试与性能剖析</h2>
+<p>性能优化的标准工作流包含三个循环步骤：</p>
 <ol>
-<li><strong>Benchmark &amp; Profile</strong> 你的代码（先量化，后剖析）；</li>
-<li><strong>实施改动</strong>；</li>
-<li><strong>再次 Benchmark &amp; Profile</strong>（验证真实收益与副作用）。</li>
+<li>对当前代码进行 <strong>Benchmark</strong>（基准测试）与 <strong>Profile</strong>（性能剖析）；</li>
+<li>实施针对性修改；</li>
+<li>再次 <strong>Benchmark</strong> 与 <strong>Profile</strong>，验证真实收益。</li>
 </ol>
-<h3 id="21-benchmarking精确测量-gpu-端到端耗时">2.1 Benchmarking：精确测量 GPU 端到端耗时</h3>
-<p>Benchmarking 用于测量某一操作的<strong>端到端挂钟耗时（Wall-clock time）</strong>，虽然不能告诉我们时间具体花在哪个子步骤（那是 Profiling 的任务），但它能可靠地回答两个问题：</p>
-<ol>
-<li>不同实现之间<strong>谁更快</strong>；</li>
-<li>性能如何随问题规模（例如矩阵维度 <code>dim</code>）<strong>缩放（Scaling）</strong>。</li>
-</ol>
-<p>PyTorch 提供了官方工具 <a href="https://pytorch.org/tutorials/recipes/recipes/benchmark.html"><code>torch.utils.benchmark</code></a>，但为了保持测量机制完全透明，我们在本讲中手写基准测试函数 <code>benchmark()</code>，并演示二维矩阵乘法的维度缩放实验：</p>
+<p>其中，Benchmarking 回答“总耗时多久”，Profiling 回答“时间究竟花在哪里”。</p>
+<h3 id="21-benchmarking测量端到端耗时与维度缩放">2.1 Benchmarking：测量端到端耗时与维度缩放</h3>
+<p>基准测试测量某项操作的端到端挂钟耗时（Wall-clock time）。尽管它无法拆解内部子阶段开销，但在两件事上不可替代：</p>
+<ul>
+<li>横向对比不同实现（哪种更快）；</li>
+<li>刻画性能随输入规模（如矩阵维度）的变化规律。</li>
+</ul>
+<p>工程中可以直接使用官方工具 <a href="https://pytorch.org/tutorials/recipes/recipes/benchmark.html"><code>torch.utils.benchmark</code></a>；本讲手写计时器以完整暴露每个底层细节：</p>
 <pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">benchmarking</span>():
+    text(<span class="hljs-string">&quot;Benchmarking measures the wall-clock time of performing some operation.&quot;</span>)
+    text(<span class="hljs-string">&quot;It only gives you end-to-end time, not where time is spent (profiling).&quot;</span>)
+
+    text(<span class="hljs-string">&quot;It is still useful for:&quot;</span>)
+    text(<span class="hljs-string">&quot;- comparing different implementations (which is faster?), and&quot;</span>)
+    text(<span class="hljs-string">&quot;- understanding how performance scales (e.g., with dimension).&quot;</span>)
+
+    text(<span class="hljs-string">&quot;You can use [`torch.utils.benchmark`](https://pytorch.org/tutorials/recipes/recipes/benchmark.html).&quot;</span>)
+    text(<span class="hljs-string">&quot;We will roll our own to make benchmarking more transparent.&quot;</span>)
+
     <span class="hljs-comment"># Benchmark matrix multiplication</span>
     matmul = run_operation2(dim=<span class="hljs-number">1024</span>, operation=<span class="hljs-keyword">lambda</span> a, b: a @ b)
     result = benchmark(matmul)  <span class="hljs-comment"># @inspect result</span>
@@ -279,7 +301,9 @@ M32 M33 M34 M35 M36 M37 M38 M39 M40 M41 M42 M43 M44 M45 M46 M47 M48 M49 M50 M51 
     <span class="hljs-comment"># See how timing scales with dimension</span>
     results = {}
     <span class="hljs-keyword">for</span> dim <span class="hljs-keyword">in</span> [<span class="hljs-number">256</span>, <span class="hljs-number">512</span>, <span class="hljs-number">1024</span>, <span class="hljs-number">2048</span>, <span class="hljs-number">4096</span>, <span class="hljs-number">8192</span>]:
-         results[dim] = benchmark(run_operation2(dim=dim, operation=<span class="hljs-keyword">lambda</span> a, b: a @ b))
+         results[dim] = benchmark(run_operation2(dim=dim, operation=<span class="hljs-keyword">lambda</span> a, b: a @ b))  <span class="hljs-comment"># @inspect results @stepover</span>
+
+    text(<span class="hljs-string">&quot;Note: time is roughly constant when dimension is small, then cubic scaling.&quot;</span>)
 
 
 <span class="hljs-keyword">def</span> <span class="hljs-title function_">benchmark</span>(<span class="hljs-params">run: <span class="hljs-type">Callable</span>, num_warmups: <span class="hljs-built_in">int</span> = <span class="hljs-number">1</span>, num_trials: <span class="hljs-built_in">int</span> = <span class="hljs-number">3</span></span>) -&gt; <span class="hljs-built_in">float</span>:
@@ -291,7 +315,7 @@ M32 M33 M34 M35 M36 M37 M38 M39 M40 M41 M42 M43 M44 M45 M46 M47 M48 M49 M50 M51 
     torch.cuda.synchronize()  <span class="hljs-comment"># Wait for CUDA threads to finish (important!)</span>
 
     <span class="hljs-comment"># Time it for real now!</span>
-    times: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">float</span>] = []
+    times: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">float</span>] = [] <span class="hljs-comment"># @inspect times</span>
     <span class="hljs-keyword">for</span> trial <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_trials):  <span class="hljs-comment"># Do it multiple times to capture variance</span>
         <span class="hljs-comment"># Use CUDA events for accurate GPU timing (avoid capturing CPU overhead)</span>
         start_event = torch.cuda.Event(enable_timing=<span class="hljs-literal">True</span>)
@@ -303,26 +327,26 @@ M32 M33 M34 M35 M36 M37 M38 M39 M40 M41 M42 M43 M44 M45 M46 M47 M48 M49 M50 M51 
 
         torch.cuda.synchronize()  <span class="hljs-comment"># Wait for CUDA threads to finish</span>
 
-        times.append((start_event.elapsed_time(end_event)))
+        times.append((start_event.elapsed_time(end_event)))  <span class="hljs-comment"># @inspect times</span>
 
-    mean_time = mean(times)
+    mean_time = mean(times)   <span class="hljs-comment"># @inspect mean_time @stepover</span>
     <span class="hljs-keyword">return</span> mean_time
 </code></pre>
-<p><strong>计时纪律的三大要点</strong>：</p>
+<p>上述实现体现了 GPU 基准计时的三项铁律：</p>
 <ol>
-<li><strong>必须预热（Warmup）</strong>：首次执行往往包含 CUDA 上下文初始化、JIT/Triton 编译、cuBLAS 句柄创建与内存分配，稳定态（Steady State）性能必须经过 Warmup 后再测。</li>
-<li><strong>必须同步（<code>torch.cuda.synchronize()</code>）</strong>：PyTorch 中的 CUDA 操作是<strong>异步入队</strong>的，CPU 发出启动指令后立即返回。若不同步，测到的只是极短的 Python/CUDA 发射延迟而非 GPU 实际算完的耗时。</li>
-<li><strong>使用 <code>torch.cuda.Event</code> 记录设备端时间</strong>：通过 <code>start_event.record()</code> 与 <code>end_event.record()</code> 在 GPU 流中插入硬件时间戳，调用 <code>elapsed_time</code>（返回单位为毫秒 <code>ms</code>），可避免掺杂宿主端 CPU 测量开销。</li>
+<li><strong>预热</strong>（Warmup）：首次执行包含 JIT 编译、上下文初始化等冷启动开销；工程关心的是稳态（Steady-state）性能。</li>
+<li><strong>显式同步</strong>（<code>torch.cuda.synchronize()</code>）：CUDA 核函数调用对 CPU 而言是异步入队的，不加同步测到的只是主机端发射时间而非 GPU 实际执行完的时间。</li>
+<li><strong>使用 CUDA Events 计时</strong>：通过 <code>torch.cuda.Event(enable_timing=True)</code> 在 GPU 流内记录设备端时间戳，再以 <code>elapsed_time</code>（毫秒）计算间隔，避免把 CPU 调度抖动混入计时；同时多次试验取均值以捕捉方差。</li>
 </ol>
-<p><strong><code>lecture_06.py</code> 在 NVIDIA B200 上的实测结果</strong>：</p>
+<p><code>lecture_06.py</code> 在 NVIDIA B200 上的实际运行记录如下：</p>
 <ul>
-<li>单次 <code>dim=1024</code> 矩阵乘三次试验：<code>[0.967 ms, 0.841 ms, 0.910 ms]</code>，均值 <code>0.906 ms</code>。</li>
-<li>不同矩阵维度 <code>dim</code> 下的均值耗时缩放结果：</li>
+<li>单次 <code>dim = 1024</code> 三轮试验耗时：<code>[0.9670, 0.8406, 0.9104] ms</code>，均值 <code>0.9060 ms</code>。</li>
+<li>矩阵乘随方阵维度 <code>dim</code> 变化的均值耗时：</li>
 </ul>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">方阵维度 <code>dim</code></th>
+<th style="text-align:left">矩阵维度 <code>dim</code></th>
 <th style="text-align:center">256</th>
 <th style="text-align:center">512</th>
 <th style="text-align:center">1024</th>
@@ -333,7 +357,7 @@ M32 M33 M34 M35 M36 M37 M38 M39 M40 M41 M42 M43 M44 M45 M46 M47 M48 M49 M50 M51 
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>平均耗时（ms）</strong></td>
+<td style="text-align:left">平均耗时（ms）</td>
 <td style="text-align:center">0.744</td>
 <td style="text-align:center">0.699</td>
 <td style="text-align:center">0.708</td>
@@ -343,14 +367,28 @@ M32 M33 M34 M35 M36 M37 M38 M39 M40 M41 M42 M43 M44 M45 M46 M47 M48 M49 M50 M51 
 </tr>
 </tbody>
 </table></div>
-<p><strong>关键观察</strong>：当 <code>dim</code> 较小（$256 \sim 2048$）时，端到端时间几乎恒定在 $0.7\text{ ms}$ 左右（受限于框架/内核发射固定开销且 GPU 未打满）；当维度进一步增大（$4096 \to 8192$，$2\times$ 边长），耗时呈<strong>立方级缩放（Cubic Scaling，$O(\text{dim}^3)$）</strong>（$2.629\text{ ms} \to 17.651\text{ ms}$，约 $6.7\times \sim 8\times$）。</p>
-<h3 id="22-profiling使用-torchprofiler-与-nsight-定位底层内核">2.2 Profiling：使用 <code>torch.profiler</code> 与 Nsight 定位底层内核</h3>
-<p>Benchmarking 给出“总时间”，而 <strong>Profiling（性能剖析）</strong> 揭示“时间到底花在哪里”以及“底层实际调用了什么核函数”。PyTorch 内置了 <a href="https://pytorch.org/tutorials/recipes/recipes/profiler_recipe.html">PyTorch Profiler</a>；而在课程作业（Assignment 2）中，你还会使用 <strong>NVIDIA Nsight Systems（<code>nsys</code>）</strong> 获取完整的 CPU/GPU 时间线与硬件级视图。</p>
-<p>下面是在 <code>lecture_06.py</code> 中对 <code>add(dim=2048)</code>、<code>matmul(dim=2048)</code> 与 <code>matmul(dim=128)</code> 进行剖析的代码：</p>
+<p>可见：当维度较小（$256 \sim 2048$）时，耗时近似恒定在 $0.7\text{ ms}$ 附近（固定开销主导且未打满算力）；当维度继续增大（$4096 \to 8192$，边长翻倍），耗时进入<strong>立方级缩放</strong>（Cubic Scaling，$O(N^3)$，$2.629\text{ ms} \to 17.651\text{ ms}$）。</p>
+<h3 id="22-profiling定位底层-cuda-核函数与耗时分布">2.2 Profiling：定位底层 CUDA 核函数与耗时分布</h3>
+<p>性能剖析不仅能定位耗时热点，还能揭示 PyTorch 高层 API 之下究竟执行了哪些底层 CUDA 核函数。PyTorch 内置了 <a href="https://pytorch.org/tutorials/recipes/recipes/profiler_recipe.html">PyTorch Profiler</a>；在课程作业（<a href="../asst2-systems/">Assignment 2</a>）中，还将使用 NVIDIA Nsight 获取更细粒度的硬件级时间线。</p>
+<p>以下为 <code>lecture_06.py</code> 对 <code>add(dim=2048)</code>、<code>matmul(dim=2048)</code> 与 <code>matmul(dim=128)</code> 进行剖析的完整代码：</p>
 <pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">profiling</span>():
+    text(<span class="hljs-string">&quot;While benchmarking looks at end-to-end time, profiling looks at where time is spent.&quot;</span>)
+    text(<span class="hljs-string">&quot;Independent of time, profiling also helps you understand what&#x27;s going under the hood.&quot;</span>)
+
+    text(<span class="hljs-string">&quot;PyTorch has a built-in [profiler](https://pytorch.org/tutorials/recipes/recipes/profiler_recipe.html).&quot;</span>)
+    text(<span class="hljs-string">&quot;In your assignment, you will use nsight to get more details.&quot;</span>)
+
+    text(<span class="hljs-string">&quot;## add(dim=2048)&quot;</span>)
     add_profile = profile(run_operation2(dim=<span class="hljs-number">2048</span>, operation=<span class="hljs-keyword">lambda</span> a, b: a + b))
-    matmul_profile = profile(run_operation2(dim=<span class="hljs-number">2048</span>, operation=<span class="hljs-keyword">lambda</span> a, b: a @ b))
-    matmul_profile = profile(run_operation2(dim=<span class="hljs-number">128</span>, operation=<span class="hljs-keyword">lambda</span> a, b: a @ b))
+    text(add_profile, verbatim=<span class="hljs-literal">True</span>)
+
+    text(<span class="hljs-string">&quot;## matmul(dim=2048)&quot;</span>)
+    matmul_profile = profile(run_operation2(dim=<span class="hljs-number">2048</span>, operation=<span class="hljs-keyword">lambda</span> a, b: a @ b)) <span class="hljs-comment"># @stepover</span>
+    text(matmul_profile, verbatim=<span class="hljs-literal">True</span>)
+
+    text(<span class="hljs-string">&quot;## matmul(dim=128)&quot;</span>)
+    matmul_profile = profile(run_operation2(dim=<span class="hljs-number">128</span>, operation=<span class="hljs-keyword">lambda</span> a, b: a @ b)) <span class="hljs-comment"># @stepover</span>
+    text(matmul_profile, verbatim=<span class="hljs-literal">True</span>)
 
 
 <span class="hljs-keyword">def</span> <span class="hljs-title function_">profile</span>(<span class="hljs-params">run: <span class="hljs-type">Callable</span>, num_warmups: <span class="hljs-built_in">int</span> = <span class="hljs-number">1</span></span>):
@@ -377,8 +415,10 @@ M32 M33 M34 M35 M36 M37 M38 M39 M40 M41 M42 M43 M44 M45 M46 M47 M48 M49 M50 M51 
         f.write(<span class="hljs-string">&quot;\n\n&quot;</span>)
     <span class="hljs-keyword">return</span> table
 </code></pre>
-<h4>Profiler 实测输出与逐项解读（B200 Trace 原表）</h4>
-<p><strong>1. <code>add(dim=2048)</code></strong></p>
+<h4>B200 实测 Profiler 输出表</h4>
+<ol>
+<li><code>add(dim=2048)</code>：</li>
+</ol>
 <pre><code class="hljs language-text">----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
                                                                                                 Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  
 ----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
@@ -390,7 +430,9 @@ void at::native::vectorized_elementwise_kernel&lt;4, at::native::CUDAFunctor_add
 Self CPU time total: 2.019ms
 Self CUDA time total: 4.833us
 </code></pre>
-<p><strong>2. <code>matmul(dim=2048)</code></strong></p>
+<ol start="2">
+<li><code>matmul(dim=2048)</code>：</li>
+</ol>
 <pre><code class="hljs language-text">--------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
                                                                                         Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  
 --------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
@@ -402,7 +444,9 @@ Self CUDA time total: 4.833us
 Self CPU time total: 1.910ms
 Self CUDA time total: 330.366us
 </code></pre>
-<p><strong>3. <code>matmul(dim=128)</code></strong></p>
+<ol start="3">
+<li><code>matmul(dim=128)</code>：</li>
+</ol>
 <pre><code class="hljs language-text">--------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
                                                                                         Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  
 --------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
@@ -414,31 +458,32 @@ Self CUDA time total: 330.366us
 Self CPU time total: 1.837ms
 Self CUDA time total: 4.544us
 </code></pre>
-<p><strong>Profiler 核心发现</strong>：</p>
+<h4>核心观察</h4>
 <ul>
-<li>你可以清晰看到底层真正被调度的 CUDA 核函数名称；</li>
-<li>张量维度不同时，PyTorch / cuBLAS 会自动路由到<strong>不同的</strong> CUDA 核函数（<code>dim=2048</code> 选用 <code>64x64x16</code> Tile，而 <code>dim=128</code> 选用更小的 <code>32x32x16</code> Tile）；</li>
-<li><strong>核函数命名自带实现档案</strong>：以 <code>cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_64x64x16_1x1x1_3_nnn_align1_bi...</code> 为例：
+<li>从表格中可以直接看到实际被调用的底层 CUDA 核函数名称。</li>
+<li>张量维度变化时，底层会自动派发不同的 CUDA 核函数（例如 <code>dim=2048</code> 选用 <code>64x64x16</code> 分块，而 <code>dim=128</code> 选用 <code>32x32x16</code> 分块）。</li>
+<li>核函数名称本身就透露了大量实现信息。以 <code>cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_64x64x16_1x1x1_3_nnn_align1_bi...</code> 为例：
 <ul>
-<li><code>cutlass</code>：NVIDIA 官方高性能线性代数模板库；</li>
-<li><code>sm100</code>：面向 <strong>NVIDIA Blackwell 架构（B200）</strong> 编译；</li>
-<li><code>f32</code>：<code>float32</code> 精度（SIMT 单精度 SGEMM）；</li>
-<li><code>64x64x16</code>：Thread Block 所使用的分块（Tile）形状（第 8 节将深入拆解 Tiling）。</li>
+<li><code>cutlass</code>：NVIDIA 官方 CUDA 线性代数库；</li>
+<li><code>sm100</code>：对应 NVIDIA Blackwell 架构（B200）；</li>
+<li><code>f32</code>：<code>float32</code> 单精度浮点数；</li>
+<li><code>64x64x16</code>：分块（Tile）形状（将在第八节详细展开）。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h2 id="三算子融合实战gelu-对比剖析naivevsbuiltinvscompiledgelu">三、算子融合实战：GeLU 对比剖析（<code>naive_vs_builtin_vs_compiled_gelu</code>）</h2>
-<p>我们以 <a href="https://pytorch.org/docs/stable/generated/torch.nn.GELU.html">GeLU 激活函数</a>（<code>tanh</code> 近似形式）作为算子融合的第一道试金石：</p>
-<p>\[\mathrm{GeLU}(x) \approx 0.5 \cdot x \cdot \left(1 + \tanh\left(\sqrt{\frac{2}{\pi}}\left(x + 0.044715 x^3\right)\right)\right), \quad \sqrt{\frac{2}{\pi}} \approx 0.79788456\]</p>
-<p>下面对比三种实现方式：</p>
+<h2 id="三算子融合实战gelu-对比剖析">三、算子融合实战：GeLU 对比剖析</h2>
+<p>将上述基准测试与剖析方法应用到 <a href="https://pytorch.org/docs/stable/generated/torch.nn.GELU.html">GeLU 激活函数</a>（<code>tanh</code> 近似形式）：</p>
+<p>\[\mathrm{GeLU}(x) \approx 0.5 \cdot x \cdot \left(1 + \tanh\left(\sqrt{\frac{2}{\pi}}\left(x + 0.044715 x^3\right)\right)\right), \qquad \sqrt{\frac{2}{\pi}} \approx 0.79788456\]</p>
+<p>以下对比三种实现：</p>
 <ol>
-<li><code>naive_gelu</code>：直接用 PyTorch 原生运算符从零拼接（<strong>无融合</strong>）；</li>
-<li><code>builtin_gelu</code>：PyTorch 内置 <code>F.gelu(x, approximate=&quot;tanh&quot;)</code>（<strong>手写融合 CUDA 核</strong>）；</li>
-<li><code>compiled_gelu = torch.compile(naive_gelu)</code>：使用 PyTorch 编译器对朴素代码自动编译融合。</li>
+<li><code>naive_gelu</code>：在 PyTorch 中按公式逐步拼接（未融合）；</li>
+<li><code>builtin_gelu</code>：调用 PyTorch 内置 <code>torch.nn.functional.gelu(..., approximate=&quot;tanh&quot;)</code>（内置融合）；</li>
+<li><code>compiled_gelu</code>：使用 <code>torch.compile(naive_gelu)</code> 编译朴素实现。</li>
 </ol>
 <pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">naive_gelu</span>(<span class="hljs-params">x: torch.Tensor</span>):
     <span class="hljs-comment"># tanh approximation to the gelu activation function</span>
+    <span class="hljs-comment"># https://docs.pytorch.org/docs/stable/generated/torch.nn.GELU.html</span>
     <span class="hljs-keyword">return</span> <span class="hljs-number">0.5</span> * x * (<span class="hljs-number">1</span> + torch.tanh(<span class="hljs-number">0.79788456</span> * (x + <span class="hljs-number">0.044715</span> * x * x * x)))
 
 
@@ -448,67 +493,82 @@ Self CUDA time total: 4.544us
 
 
 <span class="hljs-keyword">def</span> <span class="hljs-title function_">naive_vs_builtin_vs_compiled_gelu</span>():
-    x = torch.tensor([<span class="hljs-number">1.</span>])  <span class="hljs-comment"># y1 = y2 = y3 = tensor([0.8412])</span>
+    text(<span class="hljs-string">&quot;Let&#x27;s benchmark and profile the [GeLU activation function](https://pytorch.org/docs/stable/generated/torch.nn.GELU.html).&quot;</span>)
+
+    x = torch.tensor([<span class="hljs-number">1.</span>])  <span class="hljs-comment"># @inspect x</span>
 
     <span class="hljs-comment"># 1. Implementation naively from scratch in PyTorch (non-fused)</span>
-    y1 = naive_gelu(x)
+    y1 = naive_gelu(x)  <span class="hljs-comment"># @inspect y1</span>
 
     <span class="hljs-comment"># 2. Built-in PyTorch implementation (fused)</span>
-    y2 = builtin_gelu(x)
+    y2 = builtin_gelu(x)  <span class="hljs-comment"># @inspect y2</span>
     check_equal_1d(naive_gelu, builtin_gelu)  <span class="hljs-comment"># Check it works</span>
 
     <span class="hljs-comment"># 3. Use PyTorch compiler on the naive implementation</span>
-    compiled_gelu = torch.<span class="hljs-built_in">compile</span>(naive_gelu)
-    y3 = compiled_gelu(x)
-    check_equal_1d(naive_gelu, compiled_gelu)  <span class="hljs-comment"># Compilation shouldn&#x27;t change semantics</span>
+    compiled_gelu = torch.<span class="hljs-built_in">compile</span>(naive_gelu)  <span class="hljs-comment"># @stepover</span>
+    y3 = compiled_gelu(x)  <span class="hljs-comment"># @inspect y3 @stepover</span>
+    check_equal_1d(naive_gelu, compiled_gelu)  <span class="hljs-comment"># Check it works (compilation shouldn&#x27;t change semantics) @stepover</span>
 
-    <span class="hljs-comment"># Benchmarking (dim = 16384 -&gt; 16384 x 16384 tensor)</span>
-    naive_time = benchmark(run_operation1(dim=<span class="hljs-number">16384</span>, operation=naive_gelu))
-    builtin_time = benchmark(run_operation1(dim=<span class="hljs-number">16384</span>, operation=builtin_gelu))
-    compiled_time = benchmark(run_operation1(dim=<span class="hljs-number">16384</span>, operation=compiled_gelu))
+    <span class="hljs-comment"># Benchmarking</span>
+    naive_time = benchmark(run_operation1(dim=<span class="hljs-number">16384</span>, operation=naive_gelu)) <span class="hljs-comment"># @inspect naive_time @stepover</span>
+    builtin_time = benchmark(run_operation1(dim=<span class="hljs-number">16384</span>, operation=builtin_gelu)) <span class="hljs-comment"># @inspect builtin_time @stepover</span>
+    compiled_time = benchmark(run_operation1(dim=<span class="hljs-number">16384</span>, operation=compiled_gelu)) <span class="hljs-comment"># @inspect compiled_time @stepover</span>
+    text(<span class="hljs-string">&quot;The builtin and compiled versions are significantly faster!&quot;</span>)
 
-    <span class="hljs-comment"># Profiling</span>
-    naive_gelu_profile = profile(run_operation1(dim=<span class="hljs-number">16384</span>, operation=naive_gelu))
-    builtin_gelu_profile = profile(run_operation1(dim=<span class="hljs-number">16384</span>, operation=builtin_gelu))
-    compiled_gelu_profile = profile(run_operation1(dim=<span class="hljs-number">16384</span>, operation=compiled_gelu))
+    text(<span class="hljs-string">&quot;To understand why, let&#x27;s look at the profiler to see where time is being spent.&quot;</span>)
+
+    text(<span class="hljs-string">&quot;## naive_gelu&quot;</span>)
+    naive_gelu_profile = profile(run_operation1(dim=<span class="hljs-number">16384</span>, operation=naive_gelu))  <span class="hljs-comment"># @stepover</span>
+    text(naive_gelu_profile, verbatim=<span class="hljs-literal">True</span>)
+
+    text(<span class="hljs-string">&quot;## builtin_gelu&quot;</span>)
+    builtin_gelu_profile = profile(run_operation1(dim=<span class="hljs-number">16384</span>, operation=builtin_gelu))  <span class="hljs-comment"># @stepover</span>
+    text(builtin_gelu_profile, verbatim=<span class="hljs-literal">True</span>)
+
+    text(<span class="hljs-string">&quot;## compiled_gelu&quot;</span>)
+    compiled_gelu_profile = profile(run_operation1(dim=<span class="hljs-number">16384</span>, operation=compiled_gelu))  <span class="hljs-comment"># @stepover</span>
+    text(compiled_gelu_profile, verbatim=<span class="hljs-literal">True</span>)
 </code></pre>
-<h3 id="31-实测基准耗时与-profiler-深度对比b200-dim16384">3.1 实测基准耗时与 Profiler 深度对比（B200, <code>dim=16384</code>）</h3>
+<h3 id="31-基准测试与-profiler-对比结果">3.1 基准测试与 Profiler 对比结果</h3>
+<p>在输入 <code>x = torch.tensor([1.])</code> 上，三种实现的输出均一致为 <code>tensor([0.8412])</code>（精确值 <code>0.8411920070648193</code>），且全部通过 <code>check_equal_1d</code>（<code>atol=1e-6</code>）。在 $16384 \times 16384$ 矩阵上的 B200 实测对比如下：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">实现方式</th>
 <th style="text-align:center">端到端基准耗时（ms）</th>
-<th style="text-align:center">Profiler CUDA 耗时（us）</th>
-<th style="text-align:center">启动 CUDA Kernel 数</th>
-<th style="text-align:center">是否融合</th>
+<th style="text-align:center">Profiler CUDA 总耗时</th>
+<th style="text-align:center">启动 CUDA 核函数次数</th>
+<th style="text-align:center">是否算子融合</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong><code>naive_gelu</code></strong></td>
-<td style="text-align:center"><strong>3.833 ms</strong></td>
-<td style="text-align:center">3,384 us (<code>3.384 ms</code>)</td>
-<td style="text-align:center"><strong>9 次</strong></td>
-<td style="text-align:center">否（大量 HBM 往返）</td>
+<td style="text-align:left"><code>naive_gelu</code></td>
+<td style="text-align:center">3.833</td>
+<td style="text-align:center">3.384 ms</td>
+<td style="text-align:center">9</td>
+<td style="text-align:center">否（无融合）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong><code>builtin_gelu</code></strong></td>
-<td style="text-align:center"><strong>0.731 ms</strong></td>
+<td style="text-align:left"><code>builtin_gelu</code></td>
+<td style="text-align:center">0.731</td>
 <td style="text-align:center">304.640 us</td>
-<td style="text-align:center"><strong>1 次</strong></td>
+<td style="text-align:center">1</td>
 <td style="text-align:center">是（内置融合核）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong><code>compiled_gelu</code></strong></td>
-<td style="text-align:center"><strong>1.083 ms</strong></td>
+<td style="text-align:left"><code>compiled_gelu</code></td>
+<td style="text-align:center">1.083</td>
 <td style="text-align:center">342.178 us</td>
-<td style="text-align:center"><strong>1 次</strong></td>
+<td style="text-align:center">1</td>
 <td style="text-align:center">是（自动生成 Triton 核）</td>
 </tr>
 </tbody>
 </table></div>
-<p>三份真实的 <code>torch.profiler</code> 输出表清楚揭示了速度差距的根源：</p>
-<p><strong>1. <code>naive_gelu</code> Profiler 输出</strong>：</p>
+<p>内置版本与编译版本显著快于朴素版本。以下是三份完整的 Profiler 输出表：</p>
+<ol>
+<li><code>naive_gelu</code>：</li>
+</ol>
 <pre><code class="hljs language-text">----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
                                                                                                 Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  
 ----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
@@ -524,7 +584,9 @@ void at::native::vectorized_elementwise_kernel&lt;4, at::native::CUDAFunctorOnSe
 Self CPU time total: 5.566ms
 Self CUDA time total: 3.384ms
 </code></pre>
-<p><strong>2. <code>builtin_gelu</code> Profiler 输出</strong>：</p>
+<ol start="2">
+<li><code>builtin_gelu</code>：</li>
+</ol>
 <pre><code class="hljs language-text">----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
                                                                                                 Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  
 ----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
@@ -536,7 +598,9 @@ void at::native::vectorized_elementwise_kernel&lt;4, at::native::GeluCUDAKernelI
 Self CPU time total: 1.920ms
 Self CUDA time total: 304.640us
 </code></pre>
-<p><strong>3. <code>compiled_gelu</code> Profiler 输出</strong>：</p>
+<ol start="3">
+<li><code>compiled_gelu</code>：</li>
+</ol>
 <pre><code class="hljs language-text">-----------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
                                Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  
 -----------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
@@ -548,59 +612,61 @@ Self CUDA time total: 304.640us
 Self CPU time total: 1.885ms
 Self CUDA time total: 342.178us
 </code></pre>
-<p><strong>核心结论</strong>：</p>
+<p><strong>结论要点</strong>：</p>
 <ul>
-<li><strong><code>naive_gelu</code></strong>：拆分成 9 次独立的 CUDA 核函数调用（<code>BinaryFunctor</code> $\times 3$、<code>AUnaryFunctor</code> $\times 3$、<code>CUDAFunctor_add</code>、<code>tanh_kernel_cuda</code>、<code>CUDAFunctorOnSelf_add</code>），每次中间结果都要写入 HBM、下一步再从 HBM 读出，<strong>无算子融合（No Fusion）</strong>。</li>
-<li><strong><code>builtin_gelu</code> 与 <code>compiled_gelu</code></strong>：全部算术步骤被合并进<strong>单一核函数（Kernel Fusion）</strong>，整个激活计算只需<strong>从 HBM 读 1 次、向 HBM 写 1 次</strong>，CUDA 执行耗时从 <code>3.384 ms</code> 骤降至 <code>0.305–0.342 ms</code>（约 <strong>$10\times$ 加速</strong>）。</li>
-<li>注意 <code>compiled_gelu</code> 底层生成的核函数名称 <code>triton_poi_fused_add_mul_tanh_0</code>——它正是一个由 PyTorch 编译器自动生成的 <strong>Triton 核函数</strong>！</li>
+<li><strong>朴素实现</strong>：拆分为 9 次独立的 CUDA 核函数启动，每步中间张量都要往返 HBM，没有任何融合（<strong>no fusion</strong>）。</li>
+<li><strong>内置版本与编译版本</strong>：全部运算合并为单个核函数（<strong>kernel fusion</strong>），整个过程只需从 HBM 读 1 次、向 HBM 写 1 次，设备端计算耗时缩短约 $10\times$。</li>
+<li>观察 <code>compiled_gelu</code> 的核函数名 <code>triton_poi_fused_add_mul_tanh_0</code>——<code>torch.compile</code> 底层生成的正是一个 <strong>Triton 核函数</strong>。</li>
 </ul>
 <hr>
-<h2 id="四triton-编程模型与-cuda-对比tritonintroduction">四、Triton 编程模型与 CUDA 对比（<code>triton_introduction</code>）</h2>
-<p>理解为什么 <code>torch.compile</code> 后端选择生成 Triton 代码后，我们来亲自对比 <strong>CUDA</strong> 与 <strong>Triton</strong> 的编程范式（参考 <a href="https://docs.nvidia.com/cuda/parallel-thread-execution/_images/grid-with-CTAs.png">NVIDIA PTX Grid with CTAs 图解</a>）：</p>
+<h2 id="四triton-编程模型与-cuda-对比">四、Triton 编程模型与 CUDA 对比</h2>
+<p>回顾 GPU 的三层网格抽象（<a href="https://docs.nvidia.com/cuda/parallel-thread-execution/_images/grid-with-CTAs.png">NVIDIA PTX Grid with CTAs</a>），CUDA 与 Triton 的核心区别在于程序员所编写代码对应的抽象层级：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">对比维度</th>
-<th style="text-align:left">NVIDIA CUDA C++（如通过 <code>torch.utils.cpp_extension.load_inline</code> 编译）</th>
-<th style="text-align:left">OpenAI Triton（Python DSL + <code>@triton.jit</code>）</th>
+<th style="text-align:left">CUDA（NVIDIA 开发）</th>
+<th style="text-align:left">Triton（OpenAI 开发）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>编程抽象粒度</strong></td>
-<td style="text-align:left"><strong>Thread 级（线程级）</strong>：必须显式指定<strong>单个线程</strong>做什么（索引 <code>blockIdx.x * blockDim.x + threadIdx.x</code>）</td>
-<td style="text-align:left"><strong>Thread Block 级（块级）</strong>：指定<strong>整个线程块</strong>在一个数据块（Tile）上做什么</td>
+<td style="text-align:left">编程粒度</td>
+<td style="text-align:left">指定<strong>每个线程</strong>（Thread）执行的操作</td>
+<td style="text-align:left">指定<strong>每个线程块</strong>（Thread Block）执行的操作</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>核心优势</strong></td>
-<td style="text-align:left">极致的细粒度硬件控制（寄存器、Warp Shuffle、异步 TMA、手动 Shared Memory 调度）</td>
-<td style="text-align:left">上手门槛低、开发效率高，对绝大多数算子已足够强大；自动生成合并访存、Shared Memory 管理与向量化</td>
+<td style="text-align:left">核心优势</td>
+<td style="text-align:left">具备最细粒度的底层硬件控制能力</td>
+<td style="text-align:left">通用场景下已足够强大，尤其是入门与快速开发阶段</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>工程代价</strong></td>
-<td style="text-align:left">需要手动管理共享内存分配、同步栅栏（<code>__syncthreads()</code>）、Bank Conflict 与边界处理</td>
-<td style="text-align:left">极少数极致微调场景（如自定义 TMEM/异步流水线细节）不如手写 SASS/CUDA 灵活</td>
+<td style="text-align:left">主要代价</td>
+<td style="text-align:left">需要手动管理更多细节（例如共享内存布局与同步）</td>
+<td style="text-align:left">隐藏线程级调度细节，由编译器自动优化</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>心智模型</strong></td>
-<td style="text-align:left">单线程顺序逻辑 + 多线程显式协作与同步</td>
-<td style="text-align:left"><strong>加载数据块到片上缓存/共享内存 $\to$ 融合算子运算 $\to$ 写回全局 HBM</strong></td>
+<td style="text-align:left">核心概念框架</td>
+<td style="text-align:left">单线程索引逻辑与显式线程协作</td>
+<td style="text-align:left">将数据加载至片上共享内存 → 在片上完成融合计算 → 写回全局内存</td>
 </tr>
 </tbody>
 </table></div>
 <hr>
-<h2 id="五手写-triton-gelu-核函数与-ptx-汇编解析tritongeluexample">五、手写 Triton GeLU 核函数与 PTX 汇编解析（<code>triton_gelu_example</code>）</h2>
-<h3 id="51-triton-gelu-启动器与核函数实现">5.1 Triton GeLU 启动器与核函数实现</h3>
-<p>在 Triton 中，我们将长度为 <code>num_elements</code> 的连续一维张量切分为若干长度为 <code>BLOCK_SIZE = 1024</code> 的块，每个 <code>triton_gelu_kernel</code> 实例处理其中一个块：</p>
+<h2 id="五triton-gelu-核函数与-ptx-汇编解析">五、Triton GeLU 核函数与 PTX 汇编解析</h2>
+<h3 id="51-块划分与核函数实现">5.1 块划分与核函数实现</h3>
+<p>在 Triton 中，我们将长度为 <code>num_elements</code> 的连续一维张量按 <code>BLOCK_SIZE = 1024</code> 划分为多个块，每个程序实例负责一个块：</p>
 <pre><code class="hljs language-text">| T T T T T T T T | T T T T T T T T | T T T T T T T T | T T T T T T T T |
-|    Block 0      |    Block 1      |     Block 2     |    Block 3      |
+|    Block 0      |    Block 1      |     Block 2     |    Block 3     |
 </code></pre>
-<p>完整实现如下（对应 <code>lecture_06.py</code> 第 318–390 行）：</p>
+<p>完整实现如下（在 <code>x = torch.randn(8192)</code> 上，<code>num_elements = 8192</code>，<code>num_blocks = 8</code>）：</p>
 <pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">triton_gelu_example</span>():
+    text(<span class="hljs-string">&quot;Let&#x27;s write the Triton kernel for GeLU.&quot;</span>)
+
     x = torch.randn(<span class="hljs-number">8192</span>, device=cuda_if_available())
     y = triton_gelu(x)
 
-    check_equal_1d(triton_gelu, naive_gelu)  <span class="hljs-comment"># Check for correctness</span>
+    check_equal_1d(triton_gelu, naive_gelu)  <span class="hljs-comment"># Check for correctness @stepover</span>
 
 
 <span class="hljs-keyword">def</span> <span class="hljs-title function_">triton_gelu</span>(<span class="hljs-params">x: torch.Tensor</span>):
@@ -612,15 +678,17 @@ Self CUDA time total: 342.178us
     y = torch.empty_like(x)
 
     <span class="hljs-comment"># Determine grid (elements divided into blocks)</span>
-    num_elements = x.numel()  <span class="hljs-comment"># 8192</span>
-    BLOCK_SIZE = <span class="hljs-number">1024</span>         <span class="hljs-comment"># Number of elements per block</span>
-    num_blocks = triton.cdiv(num_elements, BLOCK_SIZE)  <span class="hljs-comment"># 8</span>
+    <span class="hljs-comment"># | T T T T T T T T | T T T T T T T T | T T T T T T T T | T T T T T T T T |</span>
+    <span class="hljs-comment"># |    Block 0      |    Block 1      |     Block 2     |    Block 3     |</span>
+    num_elements = x.numel()  <span class="hljs-comment"># @inspect num_elements</span>
+    BLOCK_SIZE = <span class="hljs-number">1024</span>  <span class="hljs-comment"># Number of threads</span>
+    num_blocks = triton.cdiv(num_elements, BLOCK_SIZE)  <span class="hljs-comment"># @inspect num_blocks</span>
 
     <span class="hljs-comment"># Launch the kernel</span>
     kernel = triton_gelu_kernel[(num_blocks,)](x, y, num_elements, BLOCK_SIZE=BLOCK_SIZE)
 
     <span class="hljs-comment"># Write out PTX (look at this later)</span>
-    output_ptx(<span class="hljs-string">&quot;triton_gelu&quot;</span>, kernel)
+    output_ptx(<span class="hljs-string">&quot;triton_gelu&quot;</span>, kernel)  <span class="hljs-comment"># @stepover</span>
 
     <span class="hljs-keyword">return</span> y
 
@@ -629,6 +697,9 @@ Self CUDA time total: 342.178us
 <span class="hljs-keyword">def</span> <span class="hljs-title function_">triton_gelu_kernel</span>(<span class="hljs-params">x_ptr, y_ptr, num_elements, BLOCK_SIZE: tl.constexpr</span>):
     <span class="hljs-comment"># Input starts at `x_ptr`</span>
     <span class="hljs-comment"># Output starts at `y_ptr`</span>
+
+    <span class="hljs-comment"># | T T T T T T T T | T T T T T T T T | T T T T T T T T | T T T T T T T T |</span>
+    <span class="hljs-comment"># |    Block 0      |    Block 1      |     Block 2     |    Block 3     |</span>
 
     pid = tl.program_id(axis=<span class="hljs-number">0</span>)      <span class="hljs-comment"># Identifies the block</span>
     start = pid * BLOCK_SIZE         <span class="hljs-comment"># Starting index of this block</span>
@@ -652,74 +723,228 @@ Self CUDA time total: 342.178us
     <span class="hljs-comment"># Store</span>
     tl.store(y_ptr + offsets, y, mask=mask)
 </code></pre>
-<h3 id="52-检查-triton-生成的-ptx-汇编代码vartritongelu-ptxtxt">5.2 检查 Triton 生成的 PTX 汇编代码（<code>var/triton_gelu-ptx.txt</code>）</h3>
-<p>Triton 会将 <code>@triton.jit</code> 函数编译为 <strong>PTX（Parallel Thread Execution）</strong>——NVIDIA GPU 的虚拟汇编指令集（最终由驱动进一步编译为硬件原生 SASS 机器码）。下面是本讲生成并保存的 <a href="https://github.com/stanford-cs336/lectures/blob/main/var/triton_gelu-ptx.txt"><code>var/triton_gelu-ptx.txt</code></a> 核心指令摘录（面向 Blackwell <code>sm_100a</code>）：</p>
-<pre><code class="hljs">.version 8.8
+<p>实现要点说明：</p>
+<ul>
+<li><code>triton.cdiv(num_elements, BLOCK_SIZE)</code> 执行向上取整除法，确保即使 <code>num_elements</code> 不是 <code>BLOCK_SIZE</code> 的整数倍也能完整覆盖尾部元素；</li>
+<li><code>mask = offsets &lt; num_elements</code> 同时传入 <code>tl.load</code> 与 <code>tl.store</code>，防止越界读写全局内存；</li>
+<li>由于 <code>triton.language</code> 未直接提供 <code>tl.tanh</code>，这里利用恒等式 $\tanh(a) = \frac{e^{2a} - 1}{e^{2a} + 1}$ 用 <code>tl.exp(2 * a)</code> 完成等价计算；</li>
+<li><code>BLOCK_SIZE: tl.constexpr</code> 声明编译期常量，使编译器得以在生成 PTX 时静态展开循环并选择最优向量化宽度。</li>
+</ul>
+<h3 id="52-生成的-ptx-汇编剖析">5.2 生成的 PTX 汇编剖析</h3>
+<p>Triton 会将核函数编译为 <strong>PTX</strong>（Parallel Thread Execution）——一种面向 GPU 的虚拟汇编语言。以下为 <code>output_ptx(&quot;triton_gelu&quot;, kernel)</code> 在 B200（<code>sm_100a</code>）上生成的完整 <code>triton_gelu_kernel</code> PTX 函数体（源文件：<a href="https://github.com/stanford-cs336/lectures/blob/main/var/triton_gelu-ptx.txt">var/triton_gelu-ptx.txt</a>）：</p>
+<pre><code class="hljs">//
+// Generated by LLVM NVPTX Back-End
+//
+
+.version 8.8
 .target sm_100a
 .address_size 64
 
+	// .globl	triton_gelu_kernel      // -- Begin function triton_gelu_kernel
+                                        // @triton_gelu_kernel
 .visible .entry triton_gelu_kernel(
 	.param .u64 .ptr .global .align 1 triton_gelu_kernel_param_0,
 	.param .u64 .ptr .global .align 1 triton_gelu_kernel_param_1,
 	.param .u32 triton_gelu_kernel_param_2,
-...
+	.param .u64 .ptr .global .align 1 triton_gelu_kernel_param_3,
+	.param .u64 .ptr .global .align 1 triton_gelu_kernel_param_4
 )
 .reqntid 128
 {
 	.reg .pred 	%p&lt;3&gt;;
 	.reg .b32 	%r&lt;121&gt;;
 	.reg .b64 	%rd&lt;8&gt;;
+	.loc	1 363 0                         // lecture_06.py:363:0
+$L__func_begin0:
+	.loc	1 363 0                         // lecture_06.py:363:0
 
+// %bb.0:
 	ld.param.b64 	%rd5, [triton_gelu_kernel_param_0];
 	ld.param.b64 	%rd6, [triton_gelu_kernel_param_1];
-	mov.u32 	%r17, %ctaid.x;              // pid = tl.program_id(axis=0)
-	shl.b32 	%r18, %r17, 10;              // start = pid * 1024 (BLOCK_SIZE)
+$L__tmp0:
+	.loc	1 370 24                        // lecture_06.py:370:24
+	mov.u32 	%r17, %ctaid.x;
+	.loc	1 371 18                        // lecture_06.py:371:18
+	shl.b32 	%r18, %r17, 10;
 	ld.param.b32 	%r19, [triton_gelu_kernel_param_2];
-	mov.u32 	%r20, %tid.x;                // 线程块内线程索引 (0..127)
+	.loc	1 374 35                        // lecture_06.py:374:35
+	mov.u32 	%r20, %tid.x;
 	shl.b32 	%r21, %r20, 2;
 	and.b32 	%r22, %r21, 508;
+	.loc	1 374 22                        // lecture_06.py:374:22
 	or.b32 	%r23, %r22, %r18;
 	or.b32 	%r24, %r23, 512;
-	setp.lt.s32 	%p1, %r23, %r19;         // mask 谓词 1: 前 4 个元素是否越界
-	setp.lt.s32 	%p2, %r24, %r19;         // mask 谓词 2: 后 4 个元素是否越界
+	.loc	1 377 21                        // lecture_06.py:377:21
+	setp.lt.s32 	%p1, %r23, %r19;
+	setp.lt.s32 	%p2, %r24, %r19;
+	.loc	1 380 24                        // lecture_06.py:380:24
 	mul.wide.s32 	%rd7, %r23, 4;
 	add.s64 	%rd1, %rd5, %rd7;
 	add.s64 	%rd2, %rd1, 2048;
-
-	// 向量化全局内存读取：每个线程一次性读取两组 float4（共 8 个元素！）
+	.loc	1 380 16                        // lecture_06.py:380:16
+	// begin inline asm
+	mov.u32 %r1, 0x0;
+	mov.u32 %r2, 0x0;
+	mov.u32 %r3, 0x0;
+	mov.u32 %r4, 0x0;
 	@%p1 ld.global.v4.b32 { %r1, %r2, %r3, %r4 }, [ %rd1 + 0 ];
+	// end inline asm
+	// begin inline asm
+	mov.u32 %r5, 0x0;
+	mov.u32 %r6, 0x0;
+	mov.u32 %r7, 0x0;
+	mov.u32 %r8, 0x0;
 	@%p2 ld.global.v4.b32 { %r5, %r6, %r7, %r8 }, [ %rd2 + 0 ];
-
-	// 8 路展开的 GeLU 算术流水线（以 %r1..%r8 计算 0.044715*x^3 + x 等）
-	mul.f32 	%r25, %r1, 0f3D372713;       // 0.044715f
-	...
-	fma.rn.f32 	%r41, %r33, %r1, %r1;        // x + 0.044715 * x^3
-	...
-	ex2.approx.f32 	%r66, %r65;              // 快速硬件 2^x 近似实现 exp(2a)
-	...
-	div.full.f32 	%r97, %r81, %r89;        // (exp - 1) / (exp + 1)
-
-	// 向量化全局内存写回：将 8 个输出写回 HBM
+	// end inline asm
+	.loc	1 384 37                        // lecture_06.py:384:37
+	mul.f32 	%r25, %r1, 0f3D372713;
+	mul.f32 	%r26, %r2, 0f3D372713;
+	mul.f32 	%r27, %r3, 0f3D372713;
+	mul.f32 	%r28, %r4, 0f3D372713;
+	mul.f32 	%r29, %r5, 0f3D372713;
+	mul.f32 	%r30, %r6, 0f3D372713;
+	mul.f32 	%r31, %r7, 0f3D372713;
+	mul.f32 	%r32, %r8, 0f3D372713;
+	.loc	1 384 41                        // lecture_06.py:384:41
+	mul.f32 	%r33, %r25, %r1;
+	mul.f32 	%r34, %r26, %r2;
+	mul.f32 	%r35, %r27, %r3;
+	mul.f32 	%r36, %r28, %r4;
+	mul.f32 	%r37, %r29, %r5;
+	mul.f32 	%r38, %r30, %r6;
+	mul.f32 	%r39, %r31, %r7;
+	mul.f32 	%r40, %r32, %r8;
+	.loc	1 384 26                        // lecture_06.py:384:26
+	fma.rn.f32 	%r41, %r33, %r1, %r1;
+	fma.rn.f32 	%r42, %r34, %r2, %r2;
+	fma.rn.f32 	%r43, %r35, %r3, %r3;
+	fma.rn.f32 	%r44, %r36, %r4, %r4;
+	fma.rn.f32 	%r45, %r37, %r5, %r5;
+	fma.rn.f32 	%r46, %r38, %r6, %r6;
+	fma.rn.f32 	%r47, %r39, %r7, %r7;
+	fma.rn.f32 	%r48, %r40, %r8, %r8;
+	.loc	1 384 22                        // lecture_06.py:384:22
+	mul.f32 	%r49, %r41, 0f3F4C422A;
+	mul.f32 	%r50, %r42, 0f3F4C422A;
+	mul.f32 	%r51, %r43, 0f3F4C422A;
+	mul.f32 	%r52, %r44, 0f3F4C422A;
+	mul.f32 	%r53, %r45, 0f3F4C422A;
+	mul.f32 	%r54, %r46, 0f3F4C422A;
+	mul.f32 	%r55, %r47, 0f3F4C422A;
+	mul.f32 	%r56, %r48, 0f3F4C422A;
+	.loc	1 385 21                        // lecture_06.py:385:21
+	fma.rn.f32 	%r57, %r41, 0f3F4C422A, %r49;
+	fma.rn.f32 	%r58, %r42, 0f3F4C422A, %r50;
+	fma.rn.f32 	%r59, %r43, 0f3F4C422A, %r51;
+	fma.rn.f32 	%r60, %r44, 0f3F4C422A, %r52;
+	fma.rn.f32 	%r61, %r45, 0f3F4C422A, %r53;
+	fma.rn.f32 	%r62, %r46, 0f3F4C422A, %r54;
+	fma.rn.f32 	%r63, %r47, 0f3F4C422A, %r55;
+	fma.rn.f32 	%r64, %r48, 0f3F4C422A, %r56;
+	.loc	1 385 17                        // lecture_06.py:385:17
+	mul.f32 	%r65, %r57, 0f3FB8AA3B;
+	ex2.approx.f32 	%r66, %r65;
+	mul.f32 	%r67, %r58, 0f3FB8AA3B;
+	ex2.approx.f32 	%r68, %r67;
+	mul.f32 	%r69, %r59, 0f3FB8AA3B;
+	ex2.approx.f32 	%r70, %r69;
+	mul.f32 	%r71, %r60, 0f3FB8AA3B;
+	ex2.approx.f32 	%r72, %r71;
+	mul.f32 	%r73, %r61, 0f3FB8AA3B;
+	ex2.approx.f32 	%r74, %r73;
+	mul.f32 	%r75, %r62, 0f3FB8AA3B;
+	ex2.approx.f32 	%r76, %r75;
+	mul.f32 	%r77, %r63, 0f3FB8AA3B;
+	ex2.approx.f32 	%r78, %r77;
+	mul.f32 	%r79, %r64, 0f3FB8AA3B;
+	ex2.approx.f32 	%r80, %r79;
+	.loc	1 386 18                        // lecture_06.py:386:18
+	add.f32 	%r81, %r66, 0fBF800000;
+	add.f32 	%r82, %r68, 0fBF800000;
+	add.f32 	%r83, %r70, 0fBF800000;
+	add.f32 	%r84, %r72, 0fBF800000;
+	add.f32 	%r85, %r74, 0fBF800000;
+	add.f32 	%r86, %r76, 0fBF800000;
+	add.f32 	%r87, %r78, 0fBF800000;
+	add.f32 	%r88, %r80, 0fBF800000;
+	.loc	1 386 30                        // lecture_06.py:386:30
+	add.f32 	%r89, %r66, 0f3F800000;
+	add.f32 	%r90, %r68, 0f3F800000;
+	add.f32 	%r91, %r70, 0f3F800000;
+	add.f32 	%r92, %r72, 0f3F800000;
+	add.f32 	%r93, %r74, 0f3F800000;
+	add.f32 	%r94, %r76, 0f3F800000;
+	add.f32 	%r95, %r78, 0f3F800000;
+	add.f32 	%r96, %r80, 0f3F800000;
+	.loc	1 386 24                        // lecture_06.py:386:24
+	div.full.f32 	%r97, %r81, %r89;
+	div.full.f32 	%r98, %r82, %r90;
+	div.full.f32 	%r99, %r83, %r91;
+	div.full.f32 	%r100, %r84, %r92;
+	div.full.f32 	%r101, %r85, %r93;
+	div.full.f32 	%r102, %r86, %r94;
+	div.full.f32 	%r103, %r87, %r95;
+	div.full.f32 	%r104, %r88, %r96;
+	.loc	1 387 14                        // lecture_06.py:387:14
+	mul.f32 	%r105, %r1, 0f3F000000;
+	mul.f32 	%r106, %r2, 0f3F000000;
+	mul.f32 	%r107, %r3, 0f3F000000;
+	mul.f32 	%r108, %r4, 0f3F000000;
+	mul.f32 	%r109, %r5, 0f3F000000;
+	mul.f32 	%r110, %r6, 0f3F000000;
+	mul.f32 	%r111, %r7, 0f3F000000;
+	mul.f32 	%r112, %r8, 0f3F000000;
+	.loc	1 387 23                        // lecture_06.py:387:23
+	add.f32 	%r113, %r97, 0f3F800000;
+	add.f32 	%r114, %r98, 0f3F800000;
+	add.f32 	%r115, %r99, 0f3F800000;
+	add.f32 	%r116, %r100, 0f3F800000;
+	add.f32 	%r117, %r101, 0f3F800000;
+	add.f32 	%r118, %r102, 0f3F800000;
+	add.f32 	%r119, %r103, 0f3F800000;
+	add.f32 	%r120, %r104, 0f3F800000;
+	.loc	1 387 19                        // lecture_06.py:387:19
+	mul.f32 	%r9, %r105, %r113;
+	mul.f32 	%r10, %r106, %r114;
+	mul.f32 	%r11, %r107, %r115;
+	mul.f32 	%r12, %r108, %r116;
+	mul.f32 	%r13, %r109, %r117;
+	mul.f32 	%r14, %r110, %r118;
+	mul.f32 	%r15, %r111, %r119;
+	mul.f32 	%r16, %r112, %r120;
+	.loc	1 390 21                        // lecture_06.py:390:21
+	add.s64 	%rd3, %rd6, %rd7;
+	add.s64 	%rd4, %rd3, 2048;
+	.loc	1 390 30                        // lecture_06.py:390:30
+	// begin inline asm
 	@%p1 st.global.v4.b32 [ %rd3 + 0 ], { %r9, %r10, %r11, %r12 };
+	// end inline asm
+	// begin inline asm
 	@%p2 st.global.v4.b32 [ %rd4 + 0 ], { %r13, %r14, %r15, %r16 };
+	// end inline asm
+	.loc	1 390 4                         // lecture_06.py:390:4
 	ret;
+$L__tmp1:
+$L__func_end0:
+                                        // -- End function
 }
 </code></pre>
-<p>结合这段真实 PTX 输出，印证本讲对 PTX 汇编的四条核心观察：</p>
+<p>从这段 PTX 汇编中可以读出四条关键观察：</p>
 <ol>
-<li><code>ld.global.v4.b32</code> 与 <code>st.global.v4.b32</code> 分别执行从全局显存（HBM）的向量化读取与写回（每次加载/写入 128 位 = 4 个 <code>float32</code>）；</li>
-<li><code>%ctaid.x</code> 是线程块索引（CTA ID，对应 <code>tl.program_id(0)</code>），<code>%tid.x</code> 是块内线程索引（<code>0..127</code>，由 <code>.reqntid 128</code> 指定每块 128 线程）；</li>
-<li><code>%f*</code> / <code>%r*</code> 寄存器承载浮点与通用 32 位寄存器数据（本例中以 <code>.b32</code> 通用寄存器 <code>%r1</code>–<code>%r120</code> 配合 <code>.f32</code> 指令处理）；</li>
-<li><strong>线程粗化（Thread Coarsening）</strong>：虽然 <code>BLOCK_SIZE = 1024</code>，但编译器自动只启动了 <code>128</code> 个线程，因此<strong>单个线程同时处理 8 个元素</strong>（两组 <code>v4</code> 向量化读写 + 8 路展开的算术计算）。</li>
+<li><code>ld.global.*</code> 与 <code>st.global.*</code>（此处向量化为 <code>ld.global.v4.b32</code> 与 <code>st.global.v4.b32</code>）负责从全局显存读取与写回数据；</li>
+<li><code>%ctaid.x</code> 是线程块索引（对应 <code>tl.program_id(0)</code>），<code>%tid.x</code> 是块内线程索引（由 <code>.reqntid 128</code> 指定每块 128 个线程）；</li>
+<li>PTX 中通常以 <code>%f*</code> 表示浮点寄存器、以 <code>%r*</code> 表示整数或 32 位通用寄存器（本版 NVPTX 后端统一将 32 位寄存器声明为 <code>.reg .b32 %r&lt;121&gt;</code>，并通过 <code>.f32</code> 指令解释其中的浮点值）；</li>
+<li><strong>线程粗化</strong>（Thread Coarsening）：虽然每个块处理 <code>BLOCK_SIZE = 1024</code> 个元素，但硬件仅启动 <code>128</code> 个线程，<strong>单个线程同时处理 8 个元素</strong>（两条 <code>v4</code> 128 位向量化加载 + 8 路展开的乘加与 <code>ex2.approx.f32</code> 流水线 + 两条 <code>v4</code> 向量化写回）。</li>
 </ol>
 <hr>
-<h2 id="六triton-融合-softmax单块行内归约tritonsoftmaxexample">六、Triton 融合 Softmax：单块行内归约（<code>triton_softmax_example</code>）</h2>
-<p>前面讨论的 GeLU 是纯粹的逐元素算子；接下来我们将视线转向需要<strong>跨元素聚合（Reduction）</strong>的操作——<strong>Softmax</strong>（参考 <a href="https://triton-lang.org/main/getting-started/tutorials/02-fused-softmax.html">Triton 官方 Fused Softmax 教程</a>）。在注意力机制与概率分布输出中，Softmax 对矩阵的每一行做指数化并归一化：</p>
-<pre><code class="hljs language-text">[0  0  0   ]   =&gt;   [1/3  1/3  1/3]
-[1  1  -inf]   =&gt;   [1/2  1/2  0  ]
+<h2 id="六triton-融合-softmax单块行内归约">六、Triton 融合 Softmax：单块行内归约</h2>
+<p>前述 GeLU 属于逐元素算子；接下来转向需要跨元素聚合的<strong>归约操作</strong>（Reduction），以 Softmax 为例（大致遵循官方教程 <a href="https://triton-lang.org/main/getting-started/tutorials/02-fused-softmax.html">Triton Fused Softmax Tutorial</a>）。</p>
+<p>Softmax 广泛用于注意力机制与概率分布生成，其作用是对矩阵每一行求指数并归一化：</p>
+<pre><code class="hljs language-text">[0 0 0]      =&gt;   [1/3 1/3 1/3]
+[1 1 -inf]        [1/2 1/2 0  ]
 </code></pre>
-<h3 id="61-朴素-pytorch-实现的-hbm-访存账本">6.1 朴素 PyTorch 实现的 HBM 访存账本</h3>
-<p>对于形状为 $(M, N)$ 的二维输入矩阵，我们先逐行统计朴素 PyTorch 实现 <code>naive_softmax</code> 的全局显存读写次数：</p>
+<h3 id="61-朴素实现与-hbm-访存核算">6.1 朴素实现与 HBM 访存核算</h3>
+<p>对于 $M \times N$ 矩阵，先看朴素 PyTorch 实现 <code>naive_softmax</code>，逐行统计全局显存读写次数：</p>
 <pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">naive_softmax</span>(<span class="hljs-params">x: torch.Tensor</span>):
     <span class="hljs-comment"># M: number of rows, N: number of columns</span>
     M, N = x.shape
@@ -744,24 +969,38 @@ Self CUDA time total: 342.178us
     <span class="hljs-keyword">return</span> y
 </code></pre>
 <ul>
-<li><strong>朴素实现总计</strong>：需要 <strong>$5MN + M$ 次读</strong> 与 <strong>$3MN + 2M$ 次写</strong>（总计 $8MN + 3M$ 次 HBM 访问）。</li>
-<li><strong>理想融合下界</strong>：只需 <strong>$MN$ 次读</strong> 与 <strong>$MN$ 次写</strong>（总计 $2MN$ 次 HBM 访问），仅靠减少显存往返即可带来<strong>约 $4\times$ 的理论加速</strong>！</li>
+<li>朴素实现累计产生 $5MN + M$ 次读与 $3MN + 2M$ 次写，总访存量为 $8MN + 3M$；</li>
+<li>理论上，只需 $MN$ 次读与 $MN$ 次写（总访存量 $2MN$），通过融合即可获得约 $4\times$ 的访存带宽加速。</li>
 </ul>
-<h3 id="62-单块整行融合核函数-tritonsoftmaxkernel">6.2 单块整行融合核函数 <code>triton_softmax_kernel</code></h3>
-<p>当列数 $N$ 可以放入单个 Thread Block 时，我们可以为矩阵的每一行分配一个 Program Instance（<code>pid = row_idx</code>），一次性将整行读入片上，完成“求最大值 $\to$ 减最大值 $\to$ 求指数 $\to$ 求和 $\to$ 归一化”全部步骤，最后写回结果。</p>
-<figure class="book-figure"><img src="../assets/images/triton-softmax.png" alt="Triton 融合 Softmax 单程序实例处理单行的流水线示意：每个程序实例（pid = row_idx）通过 tl.load 加载整行至片上，依次完成减最大值、指数与求和归约，最后通过 tl.store 写回 HBM" loading="lazy" /><figcaption>Triton 融合 Softmax 单程序实例处理单行的流水线示意：每个程序实例（pid = row_idx）通过 tl.load 加载整行至片上，依次完成减最大值、指数与求和归约，最后通过 tl.store 写回 HBM</figcaption></figure>
-<p>完整代码与验证如下（在测试样本 <code>x = [[5., 5, 5], [0, 0, 100]]</code> 上，<code>y1</code> 与 <code>y2</code> 均精确等于 <code>[[0.33333334, 0.33333334, 0.33333334], [3.78350585e-44, 3.78350585e-44, 1.0]]</code>）：</p>
+<h3 id="62-单块整行融合核函数">6.2 单块整行融合核函数</h3>
+<p>当单行能够完整放进一个线程块时，只需为每一行分配一个程序实例（<code>row_idx = tl.program_id(0)</code>），一次性将整行读入片上，完成全部数值稳定 Softmax 计算后再写回 HBM。</p>
+<figure class="book-figure"><img src="../assets/images/triton-softmax.png" alt="Triton 融合 Softmax 示意图：每个程序实例处理矩阵的一整行，通过一次全局加载将整行读入片上完成求最大值、减最大值、指数与求和归约，再一次写回全局显存" loading="lazy" /><figcaption>Triton 融合 Softmax 示意图：每个程序实例处理矩阵的一整行，通过一次全局加载将整行读入片上完成求最大值、减最大值、指数与求和归约，再一次写回全局显存</figcaption></figure>
+<p>完整代码如下：</p>
 <pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">triton_softmax_example</span>():
+    text(<span class="hljs-string">&quot;So far, we&#x27;ve looked at elementwise operations in Triton (e.g., GeLU).&quot;</span>)
+    text(<span class="hljs-string">&quot;Now let us look at operations that aggregate over multiple values.&quot;</span>)
+
+    text(<span class="hljs-string">&quot;We will roughly follow the Triton fused softmax tutorial: &quot;</span>), link(<span class="hljs-string">&quot;https://triton-lang.org/main/getting-started/tutorials/02-fused-softmax.html&quot;</span>)
+
+    text(<span class="hljs-string">&quot;Recall the softmax operation is used in attention and generating probabilities.&quot;</span>)
+    text(<span class="hljs-string">&quot;Exponentiate and normalize each row of a matrix:&quot;</span>)
+    text(<span class="hljs-string">&quot;[0 0 0]      =&gt;   [1/3 1/3 1/3]&quot;</span>, verbatim=<span class="hljs-literal">True</span>)
+    text(<span class="hljs-string">&quot;[1 1 -inf]        [1/2 1/2 0  ]&quot;</span>, verbatim=<span class="hljs-literal">True</span>)
+
+    text(<span class="hljs-string">&quot;Let&#x27;s first start with the naive implementation and keep track of reads/writes.&quot;</span>)
     x = torch.tensor([
         [<span class="hljs-number">5.</span>, <span class="hljs-number">5</span>, <span class="hljs-number">5</span>],
         [<span class="hljs-number">0</span>, <span class="hljs-number">0</span>, <span class="hljs-number">100</span>],
     ], device=cuda_if_available())
-    y1 = naive_softmax(x)
-    y2 = triton_softmax(x)
+    y1 = naive_softmax(x) <span class="hljs-comment"># @inspect y1</span>
+
+    text(<span class="hljs-string">&quot;Now let us write the Triton kernel.&quot;</span>)
+    image(<span class="hljs-string">&quot;images/triton-softmax.png&quot;</span>, width=<span class="hljs-number">600</span>)
+    y2 = triton_softmax(x)  <span class="hljs-comment"># @inspect y2</span>
 
     <span class="hljs-comment"># Check our implementations are correct</span>
-    check_equal_2d(pytorch_softmax, naive_softmax)
-    check_equal_2d(pytorch_softmax, triton_softmax)
+    check_equal_2d(pytorch_softmax, naive_softmax) <span class="hljs-comment"># @stepover</span>
+    check_equal_2d(pytorch_softmax, triton_softmax) <span class="hljs-comment"># @stepover</span>
 
 
 <span class="hljs-keyword">def</span> <span class="hljs-title function_">triton_softmax</span>(<span class="hljs-params">x: torch.Tensor</span>):
@@ -807,24 +1046,39 @@ Self CUDA time total: 342.178us
     y_ptrs = y_start_ptr + col_offsets
     tl.store(y_ptrs, y_row, mask=col_offsets &lt; num_cols)
 </code></pre>
-<blockquote>
-<p><strong>边界填充关键细节</strong>：由于 <code>BLOCK_SIZE = triton.next_power_of_2(N)</code> 可能大于实际列数 <code>num_cols</code>，在 <code>tl.load</code> 中必须传入 <code>other=float(&quot;-inf&quot;)</code>——这样越界填充位置既不会抬高 <code>tl.max</code>，在求 <code>tl.exp(-inf)</code> 时又恰好变成 <code>0.0</code>，对 <code>tl.sum</code> 没有任何污染。</p>
-</blockquote>
+<p>实现细节与实测验证：</p>
+<ul>
+<li>Triton 要求 <code>tl.arange(0, BLOCK_SIZE)</code> 的长度为 2 的幂，因此宿主端通过 <code>triton.next_power_of_2(N)</code> 计算 <code>block_size</code>；</li>
+<li>当 <code>col_offsets &gt;= num_cols</code> 时，加载掩码填充 <code>other=float(&quot;-inf&quot;)</code>：负无穷既不会影响 <code>tl.max</code>，经 <code>tl.exp</code> 后又恰好变为 <code>0.0</code>，不污染分母 <code>tl.sum</code>；</li>
+<li>在测试矩阵 <code>[[5., 5, 5], [0, 0, 100]]</code> 上，<code>y1</code> 与 <code>y2</code> 均输出 <code>[[0.33333334, 0.33333334, 0.33333334], [3.78350585e-44, 3.78350585e-44, 1.0]]</code>，并通过 $2048 \times 2048$ 随机矩阵的 <code>check_equal_2d</code> 校验。</li>
+</ul>
 <hr>
-<h2 id="七triton-row-sum超长行的分块归约tritonrowsumexample">七、Triton Row Sum：超长行的分块归约（<code>triton_row_sum_example</code>）</h2>
-<p>在上面的 Softmax 例子中，整个一行都能装进一个 Block，因此块内归约可直接交由 Triton 处理。<strong>但如果一行无法装进单个 Block 怎么办？</strong> 例如：矩阵有 <code>4096</code> 列，而设定的 <code>BLOCK_SIZE</code> 仅为 <code>1024</code>。</p>
-<p><strong>解决策略（分块归约 Tiled Reduction）</strong>：</p>
+<h2 id="七triton-row-sum超长行的分块归约">七、Triton Row Sum：超长行的分块归约</h2>
+<p>在 Softmax 示例中，整行能放进单个线程块，块内归约完全由 Triton 自动完成。但如果一行放不进单个块——例如矩阵有 <code>4096</code> 列，而 <code>BLOCK_SIZE</code> 为 <code>1024</code>——就需要引入<strong>分块归约</strong>策略：</p>
 <ol>
-<li>将超长行切分为若干个长度为 <code>BLOCK_SIZE</code> 的分块（Tile，上例中共 $4096 / 1024 = 4$ 个 Tile）；</li>
-<li>块内每个线程维护一个局部寄存器累加器 <code>acc</code>，循环遍历所有 Tile 并向累加器累加；</li>
-<li>循环结束后，通过 Shared Memory 或 Warp Shuffle 在 <code>BLOCK_SIZE</code> 维度上做最终归约求和（<code>tl.sum(acc, axis=0)</code>）。</li>
+<li>将一整行切分为若干分块（Tile，上例中为 $4096 / 1024 = 4$ 个 Tile）；</li>
+<li>每个线程在循环中依次遍历各个 Tile，将元素累加到自己的局部累加器中；</li>
+<li>遍历结束后，再对块内所有线程的累加器执行一次最终归约求和（由底层共享内存或 Warp Shuffle 完成）。</li>
 </ol>
-<figure class="book-figure"><img src="../assets/images/triton-row-sum.png" alt="Triton Row Sum 跨 Tile 分块累加与最终树形归约示意：Block 1（pid=1）通过 for 循环按步长 BLOCK_SIZE 依次读取 tile 0、tile 1 与带 mask 的 tile 2 累加到各线程私有寄存器 acc 中，最后经 tl.sum(acc) 完成树形归约写回 out[1]" loading="lazy" /><figcaption>Triton Row Sum 跨 Tile 分块累加与最终树形归约示意：Block 1（pid=1）通过 for 循环按步长 BLOCK_SIZE 依次读取 tile 0、tile 1 与带 mask 的 tile 2 累加到各线程私有寄存器 acc 中，最后经 tl.sum(acc) 完成树形归约写回 out[1]</figcaption></figure>
-<p>下面以简化的行求和 <code>row_sum</code> 为例给出完整代码（测试样本 <code>x = [[1., 2, 3, 4], [5, 6, 7, 8]]</code> 输出 <code>y1 = y2 = [10., 26.]</code>）：</p>
+<figure class="book-figure"><img src="../assets/images/triton-row-sum.png" alt="Triton Row Sum 分块归约示意：每个线程块负责一行，通过循环依次读取各列分块并累加到块内累加器，最后调用 tl.sum 归约为标量写回输出" loading="lazy" /><figcaption>Triton Row Sum 分块归约示意：每个线程块负责一行，通过循环依次读取各列分块并累加到块内累加器，最后调用 tl.sum 归约为标量写回输出</figcaption></figure>
+<p>以更简洁的行求和（Row Sum）为例，完整实现如下（输入 <code>[[1., 2, 3, 4], [5, 6, 7, 8]]</code> 时，<code>y1</code> 与 <code>y2</code> 均返回 <code>[10., 26.]</code>）：</p>
 <pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">triton_row_sum_example</span>():
-    x = torch.tensor([[<span class="hljs-number">1.</span>, <span class="hljs-number">2</span>, <span class="hljs-number">3</span>, <span class="hljs-number">4</span>], [<span class="hljs-number">5</span>, <span class="hljs-number">6</span>, <span class="hljs-number">7</span>, <span class="hljs-number">8</span>]], device=cuda_if_available())
-    y1 = builtin_row_sum(x)
-    y2 = triton_row_sum(x)
+    text(<span class="hljs-string">&quot;In the softmax example, an entire row fits in a block, so the reduction happens within a block (handled by Triton).&quot;</span>)
+    text(<span class="hljs-string">&quot;What if the row doesn&#x27;t fit in a block?&quot;</span>)
+    text(<span class="hljs-string">&quot;Example: 4096 columns, but block size is 1024...&quot;</span>)
+
+    text(<span class="hljs-string">&quot;Strategy:&quot;</span>)
+    text(<span class="hljs-string">&quot;- Break up row into tiles (4 in the example above)&quot;</span>)
+    text(<span class="hljs-string">&quot;- Each thread iterates over tiles and accumulates a sum&quot;</span>)
+    text(<span class="hljs-string">&quot;- Do final reduction (sum) over accumulators of each thread (shared memory or warp shuffles)&quot;</span>)
+
+    text(<span class="hljs-string">&quot;Consider the simpler example (row sum instead of softmax):&quot;</span>)
+    x = torch.tensor([[<span class="hljs-number">1.</span>, <span class="hljs-number">2</span>, <span class="hljs-number">3</span>, <span class="hljs-number">4</span>], [<span class="hljs-number">5</span>, <span class="hljs-number">6</span>, <span class="hljs-number">7</span>, <span class="hljs-number">8</span>]], device=cuda_if_available())  <span class="hljs-comment"># @inspect x</span>
+    y1 = builtin_row_sum(x)  <span class="hljs-comment"># @inspect y1</span>
+
+    image(<span class="hljs-string">&quot;images/triton-row-sum.png&quot;</span>, width=<span class="hljs-number">600</span>)
+
+    y2 = triton_row_sum(x)  <span class="hljs-comment"># @inspect y2</span>
 
 
 <span class="hljs-keyword">def</span> <span class="hljs-title function_">builtin_row_sum</span>(<span class="hljs-params">x: torch.Tensor</span>):
@@ -859,60 +1113,67 @@ Self CUDA time total: 342.178us
     tl.store(out_ptr + row, result)
 </code></pre>
 <hr>
-<h2 id="八triton-矩阵乘与-relu-融合二维分块tritonmatmulreluexample">八、Triton 矩阵乘与 ReLU 融合：二维分块（<code>triton_matmul_relu_example</code>）</h2>
-<p>矩阵乘法是深度学习的基石（Bread and butter）。给定 $A \in \mathbb{R}^{M \times K}$ 与 $B \in \mathbb{R}^{K \times N}$，计算 $C = A \cdot B \in \mathbb{R}^{M \times N}$：</p>
+<h2 id="八triton-矩阵乘与-relu-融合二维分块">八、Triton 矩阵乘与 ReLU 融合：二维分块</h2>
+<p>矩阵乘法是深度学习最核心的计算原语。考虑 $A \in \mathbb{R}^{M \times K}$ 与 $B \in \mathbb{R}^{K \times N}$ 相乘得到 $C \in \mathbb{R}^{M \times N}$：</p>
 <pre><code class="hljs language-text">|        k                  n                     
 |   [ A1 A2 A3 ]       [ B1 B2 B3 ]   [ C1 C2 C3 ]
 | m [ A4 A5 A6 ]  *  k [ B4 B5 B6 ] = [ C4 C5 C6 ]
 |   [ A7 A8 A9 ]       [ B7 B8 B9 ]   [ C7 C8 C9 ]
 </code></pre>
-<h3 id="81-从朴素实现理想模型到分块-tiling-的算术强度演进">8.1 从朴素实现、理想模型到分块 Tiling 的算术强度演进</h3>
+<h3 id="81-访存复杂度与算术强度演进">8.1 访存复杂度与算术强度演进</h3>
 <ol>
 <li>
-<p><strong>朴素方案（Naive approach）</strong>：</p>
+<p><strong>朴素方案</strong>（Naive Approach）：</p>
 <ul>
-<li>固定输出位置 $(m, n)$，对每个 $k$ 从 HBM 读取 $A[m, k]$ 与 $B[k, n]$ 并乘累加，最后写入 $C[m, n]$。</li>
-<li><strong>瓶颈</strong>：需要 $M K N$ 次读、$M N$ 次写；<strong>算术强度（Arithmetic Intensity）仅为 $O(1)$</strong>。</li>
-<li><strong>冗余观察</strong>：计算 $C_4$ 与 $C_5$ 都要用到 $A_4, A_5, A_6$——我们可以把 $A_4, A_5, A_6$ 从 HBM 读入 <strong>Shared Memory</strong> 一次并重复复用！</li>
+<li>固定任意输出坐标 $(m, n)$，遍历每个 $k$ 从 HBM 读取 $A[m, k]$ 与 $B[k, n]$ 并乘累加，最终写回 $C[m, n]$。</li>
+<li><strong>瓶颈</strong>：需要 $M K N$ 次读、$M N$ 次写，<strong>算术强度</strong>（Arithmetic Intensity）仅为 $O(1)$。</li>
+<li><strong>数据复用机会</strong>：计算 $C_4$ 与 $C_5$ 都需要读取 $A_4, A_5, A_6$——借助<strong>共享内存</strong>，完全可以从 HBM 只读一次并复用于多个输出元素。</li>
 </ul>
 </li>
 <li>
-<p><strong>理想化方案（Idealized approach）</strong>：</p>
+<p><strong>理想化方案</strong>（Idealized Approach）：</p>
 <ul>
-<li>将整张 $A$ 和 $B$ 全部载入 Shared Memory 再计算 $C$。</li>
-<li>访存降为 $M K + K N$ 次读、$M N$ 次写，达到理想的 <strong>$O(N)$ 算术强度</strong>。</li>
-<li><strong>现实限制</strong>：实际矩阵 $A$ 和 $B$ 通常远超单个 SM 的 256 KB Shared Memory 容量，无法整张装入。</li>
+<li>将整个 $A$ 和 $B$ 全部加载进共享内存后再计算 $C$。</li>
+<li>访存降为 $M K + K N$ 次读、$M N$ 次写，达到理想的 $O(N)$ 算术强度。</li>
+<li><strong>现实限制</strong>：$A$ 与 $B$ 通常远超单个 SM 的共享内存容量，无法整张装入。</li>
 </ul>
 </li>
 <li>
-<p><strong>工程正解——分块 Tiling</strong>：</p>
+<p><strong>分块方案</strong>（Tiling）：</p>
 </li>
 </ol>
-<figure class="book-figure"><img src="../assets/images/gemm_tiled.png" alt="分块矩阵乘法 GEMM Tiling 访问模式与局部性示意：外层循环遍历 A 的行分块与 B 的列分块载入片上共享内存，内层循环复用分块元素完成乘累加，最终将输出 Tile 写回 C 的 HBM" loading="lazy" /><figcaption>分块矩阵乘法 GEMM Tiling 访问模式与局部性示意：外层循环遍历 A 的行分块与 B 的列分块载入片上共享内存，内层循环复用分块元素完成乘累加，最终将输出 Tile 写回 C 的 HBM</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/gemm_tiled.png" alt="分块矩阵乘法 GEMM Tiling 访问模式示意：将输出矩阵 C 划分为若干输出分块，沿公共维 K 迭代加载 A 的行分块与 B 的列分块至共享内存，在片上完成局部矩阵乘并累加部分和，最终写回 C" loading="lazy" /><figcaption>分块矩阵乘法 GEMM Tiling 访问模式示意：将输出矩阵 C 划分为若干输出分块，沿公共维 K 迭代加载 A 的行分块与 B 的列分块至共享内存，在片上完成局部矩阵乘并累加部分和，最终写回 C</figcaption></figure>
 <ul>
-<li>将输出矩阵 $C$ 划分为若干个输出分块（Output Tiles，每个 Tile 对应一个 Thread Block）；</li>
-<li>固定 $C$ 中的某个输出分块，沿公共维 $K$ 迭代遍历每对 <strong>（$A$ 的行 Tile，$B$ 的列 Tile）</strong>：
+<li>核心思想：将输出矩阵 $C$ 划分为若干<strong>输出分块</strong>（Output Tiles），每个输出分块对应一个线程块。</li>
+<li>固定 $C$ 中的一个输出分块，沿共享维 $K$ 迭代遍历每一对（$A$ 的行分块，$B$ 的列分块）：
 <ul>
-<li>将当前 $A$ Tile 与 $B$ Tile 从 HBM 载入 Shared Memory；</li>
-<li>在片上对两个 Tile 执行局部矩阵乘；</li>
-<li>将结果累加到片上部分和累加器（<code>acc</code>）中；</li>
+<li>将对应的 $A$ 分块与 $B$ 分块从 HBM 加载至共享内存；</li>
+<li>在片上对两个分块执行局部矩阵乘法；</li>
+<li>将乘积累加到片上部分和累加器中。</li>
 </ul>
 </li>
-<li>沿 $K$ 迭代完毕后，将最终输出 Tile 写回 HBM。</li>
-<li><strong>算术强度</strong>：提升至 <strong>$O(\text{tile\_size})$</strong>！</li>
-<li><strong>额外红利（Bonus — Kernel Fusion）</strong>：当需要紧接逐元素激活函数（如 $\mathrm{ReLU}(A @ B)$ 或 $\mathrm{GeLU}(A @ B)$）时，只需在写回 HBM 前直接在片上寄存器里对 <code>acc</code> 施加激活，完全省去一次额外的 HBM 读写往返！</li>
+<li>循环结束后，将最终输出分块一次性写回 HBM。</li>
+<li><strong>算术强度</strong>：提升至 $O(\text{tile\_size})$。</li>
+<li><strong>额外收益（Kernel Fusion）</strong>：当矩阵乘后需要紧接逐元素激活函数（如 $\mathrm{GeLU}(A \cdot B)$ 或 $\mathrm{ReLU}(A \cdot B)$）时，只需在写回 HBM 前直接在片上对累加器施加激活，无需任何额外显存往返。</li>
 </ul>
-<h3 id="82-多维张量的线性内存布局与步长stride">8.2 多维张量的线性内存布局与步长（Stride）</h3>
-<p>回顾二维张量在物理一维内存中的线性寻址方式：</p>
-<pre><code class="hljs language-python">x = torch.tensor([[<span class="hljs-number">0.</span>, <span class="hljs-number">1</span>, <span class="hljs-number">2</span>, <span class="hljs-number">3</span>], [<span class="hljs-number">4</span>, <span class="hljs-number">5</span>, <span class="hljs-number">6</span>, <span class="hljs-number">7</span>]])
-stride_row, stride_col = x.stride()  <span class="hljs-comment"># (4, 1)</span>
+<h3 id="82-线性内存布局与-stride-寻址">8.2 线性内存布局与 Stride 寻址</h3>
+<p>实现二维分块核函数前，回顾多维张量在物理内存中的线性化索引规则：</p>
+<pre><code class="hljs language-python">x = torch.tensor([[<span class="hljs-number">0.</span>, <span class="hljs-number">1</span>, <span class="hljs-number">2</span>, <span class="hljs-number">3</span>], [<span class="hljs-number">4</span>, <span class="hljs-number">5</span>, <span class="hljs-number">6</span>, <span class="hljs-number">7</span>]])  <span class="hljs-comment"># @inspect x</span>
+stride_row, stride_col = x.stride()  <span class="hljs-comment"># @inspect stride_row stride_col</span>
 row = <span class="hljs-number">1</span>
 col = <span class="hljs-number">2</span>
-index = row * stride_row + col * stride_col  <span class="hljs-comment"># 1 * 4 + 2 * 1 = 6</span>
+index = row * stride_row + col * stride_col  <span class="hljs-comment"># @inspect index</span>
 </code></pre>
-<h3 id="83-triton-分块-matmul-relu-完整实现">8.3 Triton 分块 MatMul + ReLU 完整实现</h3>
-<p>下面完整保留 <code>lecture_06.py</code> 中的 <code>naive_matmul_relu</code>、<code>triton_matmul_relu</code> 与 <code>matmul_relu_kernel</code> 实现（使用 <code>BLOCK_M=64, BLOCK_N=64, BLOCK_K=32</code> 二维网格分块与指针矩阵广播算术）：</p>
-<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">naive_matmul_relu</span>(<span class="hljs-params">x: torch.Tensor, y: torch.Tensor</span>):
+<p>运行期检视值：<code>stride_row = 4</code>，<code>stride_col = 1</code>，<code>index = 1 * 4 + 2 * 1 = 6</code>（恰好对应元素 <code>6.0</code>）。</p>
+<h3 id="83-分块-matmul-relu-完整实现">8.3 分块 MatMul + ReLU 完整实现</h3>
+<p>以下保留 <code>lecture_06.py</code> 中 <code>triton_matmul_relu_example</code>、<code>naive_matmul_relu</code>、<code>triton_matmul_relu</code> 与 <code>matmul_relu_kernel</code> 的完整代码：</p>
+<pre><code class="hljs language-python">a = torch.randn(<span class="hljs-number">1024</span>, <span class="hljs-number">1024</span>, device=cuda_if_available())
+b = torch.randn(<span class="hljs-number">1024</span>, <span class="hljs-number">1024</span>, device=cuda_if_available())
+c = naive_matmul_relu(a, b)
+c = triton_matmul_relu(a, b)
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">naive_matmul_relu</span>(<span class="hljs-params">x: torch.Tensor, y: torch.Tensor</span>):
     <span class="hljs-comment"># Matmul followed by ReLU</span>
     <span class="hljs-keyword">return</span> torch.nn.functional.relu(x @ y)
 
@@ -986,10 +1247,28 @@ index = row * stride_row + col * stride_col  <span class="hljs-comment"># 1 * 4 
     c_ptrs = c_ptr + indices_m[:, <span class="hljs-literal">None</span>] * stride_cm + indices_n[<span class="hljs-literal">None</span>, :] * stride_cn
     tl.store(c_ptrs, acc, mask=(indices_m[:, <span class="hljs-literal">None</span>] &lt; M) &amp; (indices_n[<span class="hljs-literal">None</span>, :] &lt; N))
 </code></pre>
+<p>核函数逐行要点解析：</p>
+<ul>
+<li><strong>二维程序网格</strong>：<code>grid = (triton.cdiv(M, BLOCK_M), triton.cdiv(N, BLOCK_N))</code>，每个程序实例由 <code>(pid_m, pid_n)</code> 定位输出矩阵 $C$ 中尺寸为 <code>BLOCK_M x BLOCK_N</code>（$64 \times 64$）的一个分块；</li>
+<li><strong>二维指针矩阵广播</strong>：利用 <code>[:, None]</code> 与 <code>[None, :]</code> 广播，构造形状为 <code>[BLOCK_M, BLOCK_K]</code> 的 <code>a_ptrs</code> 与 <code>[BLOCK_K, BLOCK_N]</code> 的 <code>b_ptrs</code>（注：代码注释中 <code>indices_k</code> 实际对应 $A$ 的列索引与 $B$ 的行索引，即公共收缩维 $K$）；</li>
+<li><strong>沿 $K$ 维步进与边界填充</strong>：每步以 <code>mask</code> 保护非整除边界并用 <code>other=0.0</code> 填充（乘以 0 不影响点积累加），通过 <code>tl.dot(a, b)</code> 执行片上分块矩阵乘（由 Triton 自动映射到共享内存与 Tensor Cores），再将 <code>a_ptrs</code> 与 <code>b_ptrs</code> 分别推进 <code>BLOCK_K * stride_ak</code> 与 <code>BLOCK_K * stride_bk</code>；</li>
+<li><strong>Epilogue 融合</strong>：循环结束后，直接在片上累加器上执行 <code>acc = tl.maximum(acc, 0.0)</code> 完成 ReLU 激活，最后通过一次 <code>tl.store</code> 写回 $C$。</li>
+</ul>
 <hr>
-<h2 id="九实验辅助工具函数与全讲总结">九、实验辅助工具函数与全讲总结</h2>
-<h3 id="91-讲义测试与-ptx-导出工具函数">9.1 讲义测试与 PTX 导出工具函数</h3>
-<p>以下是 <code>lecture_06.py</code> 末尾提供的基准构造、正确性校验与 PTX 导出辅助代码：</p>
+<h2 id="九实验辅助函数与全讲总结">九、实验辅助函数与全讲总结</h2>
+<h3 id="91-依赖导入测试构造与-ptx-导出工具">9.1 依赖导入、测试构造与 PTX 导出工具</h3>
+<p>以下为 <code>lecture_06.py</code> 顶部依赖与末尾全部辅助函数（原样保留）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> os
+<span class="hljs-keyword">import</span> time
+<span class="hljs-keyword">from</span> typing <span class="hljs-keyword">import</span> <span class="hljs-type">Callable</span>
+<span class="hljs-keyword">import</span> torch
+<span class="hljs-keyword">from</span> torch.profiler <span class="hljs-keyword">import</span> ProfilerActivity
+<span class="hljs-keyword">import</span> triton
+<span class="hljs-keyword">import</span> triton.language <span class="hljs-keyword">as</span> tl
+<span class="hljs-keyword">from</span> edtrace <span class="hljs-keyword">import</span> text, link, image
+<span class="hljs-keyword">from</span> lecture_util <span class="hljs-keyword">import</span> get_local_url
+<span class="hljs-keyword">from</span> gpu_util <span class="hljs-keyword">import</span> cuda_if_available
+</code></pre>
 <pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">run_operation1</span>(<span class="hljs-params">dim: <span class="hljs-built_in">int</span>, operation: <span class="hljs-type">Callable</span></span>) -&gt; <span class="hljs-type">Callable</span>:
     <span class="hljs-comment"># Setup: create one random dim x dim matrices</span>
     x = torch.randn(dim, dim, device=cuda_if_available())
@@ -1011,8 +1290,8 @@ index = row * stride_row + col * stride_col  <span class="hljs-comment"># 1 * 4 
 
 <span class="hljs-keyword">def</span> <span class="hljs-title function_">check_equal_1d</span>(<span class="hljs-params">f1, f2</span>):
     x = torch.randn(<span class="hljs-number">2048</span>, device=cuda_if_available())
-    y1 = f1(x)
-    y2 = f2(x)
+    y1 = f1(x)  <span class="hljs-comment"># @stepover</span>
+    y2 = f2(x)  <span class="hljs-comment"># @stepover</span>
     <span class="hljs-keyword">assert</span> torch.allclose(y1, y2, atol=<span class="hljs-number">1e-6</span>)
 
 
@@ -1034,24 +1313,28 @@ index = row * stride_row + col * stride_col  <span class="hljs-comment"># 1 * 4 
 <span class="hljs-keyword">def</span> <span class="hljs-title function_">mean</span>(<span class="hljs-params">xs: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">float</span>]</span>) -&gt; <span class="hljs-built_in">float</span>:
     <span class="hljs-keyword">return</span> <span class="hljs-built_in">sum</span>(xs) / <span class="hljs-built_in">len</span>(xs)
 
-
+    
 <span class="hljs-keyword">def</span> <span class="hljs-title function_">output_ptx</span>(<span class="hljs-params">name: <span class="hljs-built_in">str</span>, kernel</span>):
     <span class="hljs-string">&quot;&quot;&quot;Print out the PTX code generated by Triton for the given `kernel`.&quot;&quot;&quot;</span>
     ptx_path = <span class="hljs-string">f&quot;var/<span class="hljs-subst">{name}</span>-ptx.txt&quot;</span>
     <span class="hljs-keyword">with</span> <span class="hljs-built_in">open</span>(ptx_path, <span class="hljs-string">&quot;w&quot;</span>) <span class="hljs-keyword">as</span> f:
         ptx = kernel.asm[<span class="hljs-string">&quot;ptx&quot;</span>]
         f.write(ptx)
+
+
+<span class="hljs-keyword">if</span> __name__ == <span class="hljs-string">&quot;__main__&quot;</span>:
+    main()
 </code></pre>
-<h3 id="92-全讲核心总结">9.2 全讲核心总结</h3>
+<h3 id="92-核心要点总结">9.2 核心要点总结</h3>
 <ul>
-<li><strong>保证正确性靠编程模型</strong>：熟悉 PyTorch、Triton 与 PTX 的分层抽象；</li>
-<li><strong>榨取高性能靠硬件认知</strong>：深入理解 SMs、Warps、Occupancy、Bank Conflicts、Memory Coalescing 与 Wave Quantization；</li>
-<li><strong>用 Benchmarking 看清缩放规律</strong>：通过预热 + 同步 + CUDA Events 识别发射固定开销区与立方计算增长区；</li>
-<li><strong>用 Profiling 定位真实瓶颈</strong>：使用 <code>torch.profiler</code> 与 Nsight 看清究竟调用了哪些核函数及各阶段耗时；</li>
-<li><strong>Triton 的核心心智模型</strong>：站在 Thread Block 视角思考——将 HBM 数据读入片上共享内存，在片上完成融合计算（Fusion），再一次性写回 HBM；</li>
-<li><strong>四大经典案例演进</strong>：GeLU（逐元素融合）$\to$ Softmax（行内单块归约）$\to$ Row Sum（跨块分块归约）$\to$ MatMul + ReLU（二维分块 Tiling + Epilogue 融合）。</li>
+<li><strong>掌握编程模型保证正确性</strong>：熟悉 PyTorch、Triton 与 PTX 的分层抽象；</li>
+<li><strong>理解底层硬件优化性能</strong>：明确 SM、Warp、Occupancy、Bank Conflicts、Memory Coalescing 与 Wave Quantization 对执行效率的影响；</li>
+<li><strong>用 Benchmark 理解缩放规律</strong>：测量不同输入规模下的端到端耗时曲线；</li>
+<li><strong>用 Profile 定位真实执行细节</strong>：看清实际调用了哪些 CUDA 核函数以及各自耗时；</li>
+<li><strong>Triton 的核心编程范式</strong>：以线程块为单位思考——将数据从 HBM 读入片上共享内存，在片上完成融合计算（Fusion），最后写回 HBM；</li>
+<li><strong>四类递进实战案例</strong>：GeLU（逐元素融合）、Softmax（单块行内归约）、Row Sum（基础一维分块归约）与 MatMul + ReLU（二维分块 Tiling 与激活融合）。</li>
 </ul>
-<p>下一讲（Lecture 7）将从单卡核函数走向<strong>多 GPU 集合通信与分布式数据并行训练（DDP / ZeRO / FSDP）</strong>！</p>
+<p>下一讲（<a href="../lec07-parallelism-collectives/">Lecture 7</a>）将从单卡核函数扩展到多 GPU 集合通信与分布式训练。</p>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -1059,7 +1342,7 @@ index = row * stride_row + col * stride_col  <span class="hljs-comment"># 1 * 4 
         <a class="pager-card next" href="../lec07-parallelism-collectives/"><span class="pager-dir">下一章 (L07) →</span><span class="pager-title">L07 集合通信与 DDP/ZeRO</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一gpu-硬件与编程模型回顾reviewofgpus">一、GPU 硬件与编程模型回顾（review_of_gpus）</a></li><li class="toc-h3"><a href="#11-gpu-存储层次与三代旗舰硬件规格">1.1 GPU 存储层次与三代旗舰硬件规格</a></li><li class="toc-h3"><a href="#12-gpu-编程模型threadthread-block-与-grid">1.2 GPU 编程模型：Thread、Thread Block 与 Grid</a></li><li class="toc-h3"><a href="#13-编程模型与硬件的交互决定性能的五大微架构细节">1.3 编程模型与硬件的交互：决定性能的五大微架构细节</a></li><li class="toc-h2"><a href="#二基准测试与性能剖析benchmarkingandprofiling">二、基准测试与性能剖析（benchmarking_and_profiling）</a></li><li class="toc-h3"><a href="#21-benchmarking精确测量-gpu-端到端耗时">2.1 Benchmarking：精确测量 GPU 端到端耗时</a></li><li class="toc-h3"><a href="#22-profiling使用-torchprofiler-与-nsight-定位底层内核">2.2 Profiling：使用 torch.profiler 与 Nsight 定位底层内核</a></li><li class="toc-h2"><a href="#三算子融合实战gelu-对比剖析naivevsbuiltinvscompiledgelu">三、算子融合实战：GeLU 对比剖析（naive_vs_builtin_vs_compiled_gelu）</a></li><li class="toc-h3"><a href="#31-实测基准耗时与-profiler-深度对比b200-dim16384">3.1 实测基准耗时与 Profiler 深度对比（B200, dim=16384）</a></li><li class="toc-h2"><a href="#四triton-编程模型与-cuda-对比tritonintroduction">四、Triton 编程模型与 CUDA 对比（triton_introduction）</a></li><li class="toc-h2"><a href="#五手写-triton-gelu-核函数与-ptx-汇编解析tritongeluexample">五、手写 Triton GeLU 核函数与 PTX 汇编解析（triton_gelu_example）</a></li><li class="toc-h3"><a href="#51-triton-gelu-启动器与核函数实现">5.1 Triton GeLU 启动器与核函数实现</a></li><li class="toc-h3"><a href="#52-检查-triton-生成的-ptx-汇编代码vartritongelu-ptxtxt">5.2 检查 Triton 生成的 PTX 汇编代码（var/triton_gelu-ptx.txt）</a></li><li class="toc-h2"><a href="#六triton-融合-softmax单块行内归约tritonsoftmaxexample">六、Triton 融合 Softmax：单块行内归约（triton_softmax_example）</a></li><li class="toc-h3"><a href="#61-朴素-pytorch-实现的-hbm-访存账本">6.1 朴素 PyTorch 实现的 HBM 访存账本</a></li><li class="toc-h3"><a href="#62-单块整行融合核函数-tritonsoftmaxkernel">6.2 单块整行融合核函数 triton_softmax_kernel</a></li><li class="toc-h2"><a href="#七triton-row-sum超长行的分块归约tritonrowsumexample">七、Triton Row Sum：超长行的分块归约（triton_row_sum_example）</a></li><li class="toc-h2"><a href="#八triton-矩阵乘与-relu-融合二维分块tritonmatmulreluexample">八、Triton 矩阵乘与 ReLU 融合：二维分块（triton_matmul_relu_example）</a></li><li class="toc-h3"><a href="#81-从朴素实现理想模型到分块-tiling-的算术强度演进">8.1 从朴素实现、理想模型到分块 Tiling 的算术强度演进</a></li><li class="toc-h3"><a href="#82-多维张量的线性内存布局与步长stride">8.2 多维张量的线性内存布局与步长（Stride）</a></li><li class="toc-h3"><a href="#83-triton-分块-matmul-relu-完整实现">8.3 Triton 分块 MatMul + ReLU 完整实现</a></li><li class="toc-h2"><a href="#九实验辅助工具函数与全讲总结">九、实验辅助工具函数与全讲总结</a></li><li class="toc-h3"><a href="#91-讲义测试与-ptx-导出工具函数">9.1 讲义测试与 PTX 导出工具函数</a></li><li class="toc-h3"><a href="#92-全讲核心总结">9.2 全讲核心总结</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一gpu-硬件与编程模型回顾">一、GPU 硬件与编程模型回顾</a></li><li class="toc-h3"><a href="#11-硬件规格与存储层次">1.1 硬件规格与存储层次</a></li><li class="toc-h3"><a href="#12-编程模型threadthread-block-与-grid">1.2 编程模型：Thread、Thread Block 与 Grid</a></li><li class="toc-h3"><a href="#13-编程模型与硬件的交互">1.3 编程模型与硬件的交互</a></li><li class="toc-h2"><a href="#二基准测试与性能剖析">二、基准测试与性能剖析</a></li><li class="toc-h3"><a href="#21-benchmarking测量端到端耗时与维度缩放">2.1 Benchmarking：测量端到端耗时与维度缩放</a></li><li class="toc-h3"><a href="#22-profiling定位底层-cuda-核函数与耗时分布">2.2 Profiling：定位底层 CUDA 核函数与耗时分布</a></li><li class="toc-h2"><a href="#三算子融合实战gelu-对比剖析">三、算子融合实战：GeLU 对比剖析</a></li><li class="toc-h3"><a href="#31-基准测试与-profiler-对比结果">3.1 基准测试与 Profiler 对比结果</a></li><li class="toc-h2"><a href="#四triton-编程模型与-cuda-对比">四、Triton 编程模型与 CUDA 对比</a></li><li class="toc-h2"><a href="#五triton-gelu-核函数与-ptx-汇编解析">五、Triton GeLU 核函数与 PTX 汇编解析</a></li><li class="toc-h3"><a href="#51-块划分与核函数实现">5.1 块划分与核函数实现</a></li><li class="toc-h3"><a href="#52-生成的-ptx-汇编剖析">5.2 生成的 PTX 汇编剖析</a></li><li class="toc-h2"><a href="#六triton-融合-softmax单块行内归约">六、Triton 融合 Softmax：单块行内归约</a></li><li class="toc-h3"><a href="#61-朴素实现与-hbm-访存核算">6.1 朴素实现与 HBM 访存核算</a></li><li class="toc-h3"><a href="#62-单块整行融合核函数">6.2 单块整行融合核函数</a></li><li class="toc-h2"><a href="#七triton-row-sum超长行的分块归约">七、Triton Row Sum：超长行的分块归约</a></li><li class="toc-h2"><a href="#八triton-矩阵乘与-relu-融合二维分块">八、Triton 矩阵乘与 ReLU 融合：二维分块</a></li><li class="toc-h3"><a href="#81-访存复杂度与算术强度演进">8.1 访存复杂度与算术强度演进</a></li><li class="toc-h3"><a href="#82-线性内存布局与-stride-寻址">8.2 线性内存布局与 Stride 寻址</a></li><li class="toc-h3"><a href="#83-分块-matmul-relu-完整实现">8.3 分块 MatMul + ReLU 完整实现</a></li><li class="toc-h2"><a href="#九实验辅助函数与全讲总结">九、实验辅助函数与全讲总结</a></li><li class="toc-h3"><a href="#91-依赖导入测试构造与-ptx-导出工具">9.1 依赖导入、测试构造与 PTX 导出工具</a></li><li class="toc-h3"><a href="#92-核心要点总结">9.2 核心要点总结</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

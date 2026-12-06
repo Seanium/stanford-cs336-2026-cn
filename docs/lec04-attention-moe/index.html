@@ -75,544 +75,1027 @@
           <a href="../guide/lec04-attention-moe/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲由 Tatsunori Hashimoto 主讲，围绕大语言模型（LLM）在<strong>长上下文推理效率</strong>与<strong>参数规模解耦</strong>两大核心瓶颈下的现代架构演进展开，系统剖析从线性注意力（Linear Attention）、状态空间模型（Mamba-2 / Gated DeltaNet）、混合注意力（Hybrid Attention）、稀疏注意力（DSA），到稀疏混合专家模型（Mixture of Experts, MoE）、无辅助损失负载均衡（Auxiliary-Loss-Free Balancing）、MegaBlocks 无丢弃稀疏矩阵乘，以及 DeepSeek-V2/V3 核心组件 <strong>MLA（Multi-head Latent Attention）</strong> 与 <strong>MTP（Multi-Token Prediction）</strong> 的全栈设计。以下按原课程讲义逐页（Slide 01 至 Slide 60）完整呈现幻灯片原图与忠实中文精译。</p>
-<h2 id="第一部分注意力机制替代方案与长上下文演进slide-0113">第一部分：注意力机制替代方案与长上下文演进（Slide 01–13）</h2>
-<h3 id="slide-01课程标题与主题概览">Slide 01：课程标题与主题概览</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-01.jpg" alt="Slide 01" loading="lazy" /><figcaption>Slide 01</figcaption></figure>
-<p><strong>Lecture 4：注意力替代方案与混合专家模型（Attention Alternatives and Mixtures of Experts）</strong></p>
+      <article class="prose"><p>本讲由 Tatsunori Hashimoto 主讲，聚焦大模型架构中两大核心扩展瓶颈的工程解法：一是突破标准注意力 $O(n^2)$ 复杂度与 KV Cache 开销的线性、混合与稀疏注意力替代方案；二是将参数容量与单步 FLOPs 解耦的稀疏混合专家模型（Mixture of Experts, MoE）及其路由、负载均衡、分布式系统、训练稳定性与 DeepSeek 全栈演进。</p>
+<h2 id="一注意力替代方案与长上下文演进slide-0113">一、注意力替代方案与长上下文演进（Slide 01–13）</h2>
+<h3 id="slide-01-课程标题与主题">Slide 01 · 课程标题与主题</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-01.jpg" alt="Slide 01：Lecture 4 注意力替代方案与混合专家模型" loading="lazy" /><figcaption>Slide 01：Lecture 4 注意力替代方案与混合专家模型</figcaption></figure>
 <ul>
-<li>课程：Stanford CS336</li>
-<li>主讲人：Tatsu H（Tatsunori Hashimoto）</li>
+<li><strong>课程编号</strong>：Stanford CS336，Lecture 4</li>
+<li><strong>主题</strong>：注意力替代方案与混合专家模型（Attention Alternatives and Mixtures of Experts）</li>
+<li><strong>主讲人</strong>：Tatsu H（Tatsunori Hashimoto）</li>
 </ul>
 <hr>
-<h3 id="slide-02长上下文下的注意力计算代价">Slide 02：长上下文下的注意力计算代价</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-02.jpg" alt="Slide 02" loading="lazy" /><figcaption>Slide 02</figcaption></figure>
-<p><strong>注意力替代方案（Attention alternatives）</strong>：随着上下文窗口（Context Size）不断扩大，标准注意力的开销急剧上升……我们应如何控制这些开销？</p>
+<h3 id="slide-02-长上下文下的注意力开销">Slide 02 · 长上下文下的注意力开销</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-02.jpg" alt="Slide 02：LLM 上下文窗口演进与注意力耗时占比" loading="lazy" /><figcaption>Slide 02：LLM 上下文窗口演进与注意力耗时占比</figcaption></figure>
+<p><strong>注意力替代方案</strong>（Attention alternatives）：随着上下文长度不断增大，注意力计算的代价急剧攀升——我们该如何控制这些成本？</p>
 <ul>
-<li><strong>左图（Evolution of LLM Context Window Sizes, 2018–2025）</strong>：展示 2018 至 2025 年主流大模型上下文窗口长度的对数演进趋势（数据来源 Meibel AI）：
+<li><strong>左图（2018–2025 年 LLM 上下文窗口尺寸演进，对数纵轴）</strong>：
 <ul>
-<li>早期模型停留在千级 token（GPT-1 约 512、GPT-2 1K、GPT-3 2K），2022–2023 年跃升至 16K–100K（GPT-3.5 16K、GPT-4-32K、Claude 1.2 100K、Claude 2.1 200K）。</li>
-<li>2024 年出现首个百万级上下文窗口（Gemini 1.5 Flash 1M、Gemini 1.5 Pro 2M），2025 年 Llama 4 (Scout) 进一步推进至首个 10M+（千万级）上下文窗口。</li>
+<li>展示 Anthropic、Google、Meta AI、OpenAI 等机构模型的上下文窗口随发布时间（Release Date）的指数级扩张。</li>
+<li>早期停留在千级 token：GPT-1（约 512）、GPT-2（1,000）、GPT-3（2,000）；2022–2023 年跃升至万级与十万级：GPT-3.5（16K）、GPT-4-32K（32K）、Claude 1.2（100K）、Claude 2.1（200K）。</li>
+<li>2024 年由 Gemini 1.5 Flash（1M）与 Gemini 1.5 Pro（2M）率先突破<strong>首个百万级上下文窗口</strong>（First 1M+ Context Window）；2025 年由 Llama 4 (Scout) 进一步推进至<strong>首个千万级上下文窗口</strong>（First 10M+ Context Window）。</li>
 </ul>
 </li>
-<li><strong>右图（Attention vs Feed-forward 耗时随序列长度变化）</strong>：展示单步/前向耗时（ms）随序列长度（Sequence length，0 至 16,000）的增长曲线：
+<li><strong>右图（注意力层与前馈网络耗时随序列长度变化）</strong>：
 <ul>
-<li><strong>前馈网络（Feed-forward，蓝色区域）</strong>计算量与序列长度 $n$ 成<strong>线性</strong>关系；</li>
-<li><strong>注意力层（Attention，橙色区域）</strong>随序列长度呈<strong>平方级（$O(n^2)$）</strong>膨胀，在 $n = 15,000$ 附近占据超过 70% 的总耗时，成为长序列场景下的绝对瓶颈。</li>
+<li>横轴为序列长度（0 至 16,000），纵轴为耗时（ms）。</li>
+<li><strong>前馈网络</strong>（Feed-forward，蓝色堆叠区域）耗时随序列长度 $n$ 呈线性增长，在 16,000 处约 165 ms；</li>
+<li><strong>注意力层</strong>（Attention，橙色堆叠区域）耗时随 $n$ 呈平方级膨胀，在 16,000 处总耗时超过 600 ms，注意力独占超 70% 的运行时间。</li>
 </ul>
 </li>
-<li>参考链接：<code>https://www.meibel.ai/post/understanding-the-impact-of-increasing-llm-context-windows</code></li>
+<li><strong>参考文献链接</strong>：<code>https://www.meibel.ai/post/understanding-the-impact-of-increasing-llm-context-windows</code></li>
 </ul>
 <hr>
-<h3 id="slide-03控制注意力开销的基础工具箱">Slide 03：控制注意力开销的“基础工具箱”</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-03.jpg" alt="Slide 03" loading="lazy" /><figcaption>Slide 03</figcaption></figure>
-<p><strong>“基础”工具箱（The 'basic' toolkit）</strong>：在常规 Transformer 优化中，主要有两类直观且通用的降本手段：</p>
+<h3 id="slide-03-控制注意力成本的基础工具箱">Slide 03 · 控制注意力成本的“基础”工具箱</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-03.jpg" alt="Slide 03：局部与全局注意力结合及系统工程优化" loading="lazy" /><figcaption>Slide 03：局部与全局注意力结合及系统工程优化</figcaption></figure>
+<p><strong>“基础”工具箱</strong>（The 'basic' toolkit）包含两类最直接的工程优化路径：</p>
 <ol>
-<li><strong>结合局部注意力与全局注意力（Combine local + global attention）</strong>：
+<li><strong>结合局部与全局注意力</strong>（Combine local + global attention）：
 <ul>
-<li><strong>左上图（Sparse Transformer，Child et al.）</strong>：对比标准稠密因果注意力（a，下三角全矩阵）与两类稀疏注意力模式——（b）<strong>跨步稀疏（Strided）</strong>与（c）<strong>固定块稀疏（Fixed）</strong>，每个 token 只关注局部窗口与特定跨步/锚点位置。</li>
-<li><strong>左下图（现代交错架构示例，如 Gemma 2/3）</strong>：堆叠多层<strong>局部滑动窗口注意力（Local / Sliding Window Attention）</strong>与少量<strong>全局注意力（Global Attention）</strong>层（最后一层始终为全局注意力），并配合 <strong>GQA</strong>（例如每 8 个 Query 共享 1 组 Key/Value，8 Queries per Key）以及局部/全局层的 <strong>p-RoPE</strong>（部分旋转位置编码）与维度调整来压缩 KV Cache 与长程计算量。</li>
+<li><strong>左上图（Sparse Transformer 稀疏模式）</strong>：对比 (a) 标准稠密因果 Transformer（完整下三角注意力矩阵）、(b) 跨步稀疏 Transformer（Strided，结合局部行注意力与固定步长列注意力）以及 (c) 固定模式稀疏 Transformer（Fixed，块内局部注意力加固定锚点列）。</li>
+<li><strong>左下图（现代交错局部/全局架构示意）</strong>：连续堆叠 4 层<strong>局部滑动窗口注意力</strong>（Local Attention / Sliding Window Attention）后穿插 1 层<strong>全局注意力</strong>（Global Attention），且最后一层恒为全局注意力；同时配合 <strong>p-RoPE</strong>（部分维度施加旋转位置编码）、宽度翻倍（dimensionality ×2）以及每 8 个 Query 共享 1 组 Key/Value（Keys = Values, 8 Queries per Key）等设计压缩长程开销。</li>
 </ul>
 </li>
-<li><strong>系统工程优化（Systems engineering）</strong>：
+<li><strong>系统工程优化</strong>（Systems engineering）：
 <ul>
-<li><strong>右图（A100 80GB SXM4 上 Attention 前向+反向速度对比）</strong>：横轴为序列长度（512 至 16k），纵轴为有效算力吞吐（TFLOPs/s）。原生 PyTorch 在 512–8k 仅 36–46 TFLOPs/s 并在 16k 触发 OOM；通过算子融合与共享内存分块的 IO-Aware 工程优化，<strong>FlashAttention</strong> 达到 91–110 TFLOPs/s，而经过线程块调度与寄存器优化的 <strong>FlashAttention-2</strong> 在 16k 下仍可达到 <strong>176 TFLOPs/s</strong>。</li>
+<li><strong>右图（A100 80GB SXM4 上 Attention 前向 + 反向吞吐对比，单位 TFLOPs/s）</strong>：
+<ul>
+<li>序列长度从 512 增至 16k 时，原生 PyTorch 仅维持 36–46 TFLOPs/s，且在 16k 发生显存溢出（OOM）；</li>
+<li>xFormers 约 68–77 TFLOPs/s，FlashAttention（CUDA）达 91–110 TFLOPs/s，FlashAttention Triton 达 90–102 TFLOPs/s；</li>
+<li><strong>FlashAttention-2</strong> 在 512 时达 132 TFLOPs/s，在 2k/4k/8k/16k 下分别飙升至 162、171、175、176 TFLOPs/s。</li>
 </ul>
 </li>
-<li><strong>核心发问</strong>：但如果我们想要更激进、潜在收益更大的复杂度突破呢？</li>
+</ul>
+</li>
+<li><strong>引出核心问题</strong>：但如果我们希望获得更激进、潜在收益更大的复杂度突破呢？</li>
 </ol>
 <hr>
-<h3 id="slide-04线性注意力linear-attention的矩阵结合律魔法">Slide 04：线性注意力（Linear Attention）的矩阵结合律魔法</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-04.jpg" alt="Slide 04" loading="lazy" /><figcaption>Slide 04</figcaption></figure>
-<p><strong>线性注意力（Linear attention）</strong>：考虑标准注意力运算，设 $Q \in \mathbb{R}^{n \times d_k}$，$K \in \mathbb{R}^{n \times d_k}$，$V \in \mathbb{R}^{n \times d_v}$：</p>
+<h3 id="slide-04-线性注意力的矩阵结合律重排">Slide 04 · 线性注意力的矩阵结合律重排</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-04.jpg" alt="Slide 04：线性注意力的结合律重排与复杂度推导" loading="lazy" /><figcaption>Slide 04：线性注意力的结合律重排与复杂度推导</figcaption></figure>
+<p>考虑标准注意力计算，设 $Q \in \mathbb{R}^{n \times d_k}$，$K \in \mathbb{R}^{n \times d_k}$，$V \in \mathbb{R}^{n \times d_v}$：</p>
 <p>\[
 \mathrm{Attn}(Q, K, V) = \rho(Q K^\top) V
 \]</p>
-<p>由于必须显式计算 $Q K^\top \in \mathbb{R}^{n \times n}$，该操作具有 $O(n^2 d_k)$ 的平方级复杂度。当归一化/激活函数 $\rho$ 取恒等映射（或可分解核函数）时，能否做得更好？利用矩阵乘法的结合律改变运算顺序：</p>
+<p>由于必须显式计算 $Q K^\top \in \mathbb{R}^{n \times n}$，该操作对序列长度 $n$ 呈平方级复杂度（计算 $Q K^\top$ 需要 $n^2 d_k$ 量级运算）。当非线性归一化函数 $\rho$ 取恒等映射（identity）时，能否做得更好？利用矩阵乘法结合律调整计算次序：</p>
 <p>\[
 (Q K^\top) V = Q (K^\top V)
 \]</p>
-<p>这一看似“极其朴素”的代数重排却有着惊人的意义：计算复杂度从平方级的 $2 n^2 d_k + 2 n^2 d_v$（PPT 记为 $n^2 d_k + n^2 d_v$ 量级）降为与序列长度 $n$ 成正比的 <strong>$2 n d_v d_k$</strong>！</p>
+<p>这一看似“极其朴素”的代数重排却至关重要：总计算量从平方级的 $n^2 d_k + n^2 d_v$ 降至与序列长度 $n$ 成正比的 $2 n d_v d_k$（先计算 $d_k \times d_v$ 维度的 $K^\top V$，再与 $Q$ 相乘，彻底省去 $n \times n$ 注意力矩阵的构造）。</p>
 <ul>
-<li>先计算 $K^\top V \in \mathbb{R}^{d_k \times d_v}$（耗时 $O(n d_k d_v)$），再左乘 $Q \in \mathbb{R}^{n \times d_k}$（耗时 $O(n d_k d_v)$），完全消除了 $n \times n$ 注意力矩阵的物化开销。</li>
-<li>参考文献：<code>[Shen et al. 2018, Katharopoulos 2020 提出核函数版本 $\phi(Q)(\phi(K)^\top V)$；同时与 Fast Weight Programmers（快速权重程序员）存在深刻联系]</code>。</li>
+<li><strong>底部参考文献</strong>：<code>[Shen et al. 2018, Katharopoulos 2020 提出基于核特征映射的版本；同时与快速权重程序员（Fast Weight Programmers）等思想紧密相关]</code></li>
 </ul>
 <hr>
-<h3 id="slide-05线性注意力的循环rnn等价形式与训练-推理二象性">Slide 05：线性注意力的循环（RNN）等价形式与训练-推理二象性</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-05.jpg" alt="Slide 05" loading="lazy" /><figcaption>Slide 05</figcaption></figure>
-<p><strong>线性注意力的循环形式（Recurrent form of linear attention）</strong>：回顾纯线性注意力中的结合律重排 $(Q K^\top) V = Q (K^\top V)$。在自回归因果掩码下，第 $t$ 步只需累加截至当前步的键值外积，这使得它具有完全等价的循环神经网络（RNN）递推形式：</p>
+<h3 id="slide-05-线性注意力的循环形式与二象性">Slide 05 · 线性注意力的循环形式与二象性</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-05.jpg" alt="Slide 05：线性注意力的 RNN 循环等价形式与训练推理二象性" loading="lazy" /><figcaption>Slide 05：线性注意力的 RNN 循环等价形式与训练推理二象性</figcaption></figure>
+<p>回顾纯线性注意力中的乘法结合律重排：</p>
+<p>\[
+(Q K^\top) V = Q (K^\top V)
+\]</p>
+<p>它不仅具备线性时间复杂度，更关键的是它完全等价于一个<strong>循环神经网络</strong>（RNN）的递推形式：</p>
 <p>\[
 S_t = S_{t-1} + k_t v_t^\top \quad \text{且} \quad y_t = q_t^\top S_t
 \]</p>
-<p>（注：当 $k_t \in \mathbb{R}^{d_k}, v_t \in \mathbb{R}^{d_v}$ 时，隐状态 $S_t \in \mathbb{R}^{d_k \times d_v}$ 是一个固定大小的矩阵状态，大小与序列长度 $t$ 无关。）</p>
+<p>这种“<strong>二象性</strong>”（duality）带来双重优势：</p>
 <ul>
-<li><strong>“二象性（Duality）”红利</strong>：
-<ol>
-<li><strong>训练高效</strong>：可以使用并行的块矩阵/平方形式（Parallel / Chunkwise / Quadratic form）充分利用 GPU Tensor Core 并行训练；</li>
-<li><strong>推理高效</strong>：在自回归解码阶段切换为串行的线性时间循环形式（Serial, linear form），每步计算复杂度与显存占用均为 $O(1)$（只需维护固定尺寸状态 $S_t$，无需随上下文增长的 KV Cache）。</li>
-</ol>
+<li>
+<p><strong>训练阶段高效</strong>：可采用并行的矩阵/二次形式（parallel, quadratic form）充分压榨 GPU 并行算力；</p>
 </li>
-<li><strong>脚注补充</strong>：如果对历史状态 $S_{t-1}$ 乘以固定衰减系数 $\gamma$（即 $S_t = \gamma S_{t-1} + k_t v_t^\top$），便得到了 <strong>RetNet</strong> 的核心形式。</li>
+<li>
+<p><strong>推理阶段高效</strong>：可切换为串行的线性时间循环形式（serial, linear form），仅维护固定大小的矩阵隐状态 $S_t \in \mathbb{R}^{d_k \times d_v}$，每步解码时间与显存均为常数级。</p>
+</li>
+<li>
+<p><strong>右下角注记</strong>：若对历史隐状态 $S_{t-1}$ 乘以固定衰减系数 $\gamma$（即 $S_t = \gamma S_{t-1} + k_t v_t^\top$），即可得到 <strong>RetNet</strong>。</p>
+</li>
 </ul>
 <hr>
-<h3 id="slide-06minimax-m1-与-71-混合线性注意力实践">Slide 06：Minimax M1 与 7:1 混合线性注意力实践</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-06.jpg" alt="Slide 06" loading="lazy" /><figcaption>Slide 06</figcaption></figure>
-<p><strong>Minimax M1</strong>：Minimax M1（以及此前的 minimax-text-01）采用了 <strong>7 比 1 的混合注意力架构（7-to-1 hybrid）</strong>——每 7 层线性注意力（Lightning Attention）搭配 1 层全量 Softmax 注意力。整体表现（普遍）非常强劲，并在生成长度扩展时展现出近似线性的计算复杂度增长。</p>
+<h3 id="slide-06-minimax-m171-混合线性注意力实践">Slide 06 · MiniMax-M1：7:1 混合线性注意力实践</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-06.jpg" alt="Slide 06：MiniMax-M1 基准表现、FLOPs 扩展曲线与 7:1 混合架构" loading="lazy" /><figcaption>Slide 06：MiniMax-M1 基准表现、FLOPs 扩展曲线与 7:1 混合架构</figcaption></figure>
+<p><strong>MiniMax-M1</strong>（以及此前的 minimax-text-01）采用 <strong>7:1 混合线性注意力</strong>（7 层线性注意力搭配 1 层全量 Softmax 注意力）。模型整体性能强劲，并在上下文长度扩展时呈现出近似线性的计算量增长。</p>
 <ul>
-<li><strong>左图（Benchmark 柱状图对比）</strong>：在 AIME 2024（86.0）、LiveCodeBench（65.0）、SWE-bench Verified（56.0）、TAU-bench（62.8）、MRCR 4-needle（73.4）等推理与长上下文基准上，红柱 MiniMax-M1 与闭源前沿模型（o3、Gemini-2.5 Pro、Claude 4 Opus）及开源旗舰（DeepSeek-R1、Qwen3-235B-A22B）具备高度竞争力。</li>
-<li><strong>右中图（FLOPs vs Generation Length）</strong>：当生成长度从 0 延展至 128K 时，DeepSeek R1（绿线）与 Qwen3-235B-A22B（橙线）的 FLOPs 呈陡峭的二次增长（分别达约 $7\times 10^{16}$ 与 $4.5\times 10^{16}$），而 <strong>MiniMax-M1（红线）几乎呈线性缓慢上升</strong>（128K 时仅约 $1.7\times 10^{16}$ FLOPs）。</li>
-<li><strong>下表（Softmax vs Hybrid-lightning 消融对比）</strong>：在 BBH（28.2→32.2）、DROP（27.4→29.0）、MMLU（49.3→49.5）、MATH（4.6→6.8）、ARC-C（46.4→47.4）、WG（65.6→67.5）上 Hybrid-lightning 多数超越纯 Softmax 基线，仅 CMMLU（47.3→46.0）与 GSM8k（18.8→18.5）略低。</li>
-<li><strong>右图（架构图）</strong>：$M\times$ 层为 <code>Lightning Attention + MoE</code>（Q/K/V 经 SiLU，搭配数据无关衰减与输出门控 G 的 Sigmoid 乘积及 RMSNorm），后接 $1\times$ 层 <code>Softmax Attention + MoE</code>。</li>
+<li><strong>左上柱状图（多基准准确率对比）</strong>：将 MiniMax-M1（红色实心柱）与闭源模型（OpenAI o3、Gemini-2.5 Pro、Claude 4 Opus、Seed-Thinking-v1.5）及开源模型（DeepSeek-R1、DeepSeek-R1-0528、Qwen3-235B-A22B）并列对比：
+<ul>
+<li>AIME 2024：86.0%；LiveCodeBench：65.0%；SWE-bench Verified：56.0%；TAU-bench：62.8%；长上下文 MRCR (4-needle)：73.4%（明显领先同组开源全注意力模型）。</li>
+</ul>
+</li>
+<li><strong>右上折线图（FLOPs 随生成长度变化）</strong>：生成长度从 0 延展至 128K 时，DeepSeek R1（绿线）与 Qwen3-235B-A22B（橙线）的 FLOPs 呈陡峭的二次方攀升（128K 时分别达约 $7.0 \times 10^{16}$ 与 $4.5 \times 10^{16}$），而 MiniMax-M1（红线）几乎保持平缓的线性增长（128K 时仅约 $1.7 \times 10^{16}$）。</li>
+<li><strong>下方消融表（Softmax vs Hybrid-lightning）</strong>：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">Arch.</th>
+<th style="text-align:center">BBH ↑</th>
+<th style="text-align:center">DROP ↑</th>
+<th style="text-align:center">MMLU ↑</th>
+<th style="text-align:center">CMMLU ↑</th>
+<th style="text-align:center">MATH ↑</th>
+<th style="text-align:center">GSM8k ↑</th>
+<th style="text-align:center">ARC-C ↑</th>
+<th style="text-align:center">WG ↑</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">Softmax</td>
+<td style="text-align:center">28.2</td>
+<td style="text-align:center">27.4</td>
+<td style="text-align:center">49.3</td>
+<td style="text-align:center"><strong>47.3</strong></td>
+<td style="text-align:center">4.6</td>
+<td style="text-align:center"><strong>18.8</strong></td>
+<td style="text-align:center">46.4</td>
+<td style="text-align:center">65.6</td>
+</tr>
+<tr>
+<td style="text-align:left">Hybrid-lightning</td>
+<td style="text-align:center"><strong>32.2</strong></td>
+<td style="text-align:center"><strong>29.0</strong></td>
+<td style="text-align:center"><strong>49.5</strong></td>
+<td style="text-align:center">46.0</td>
+<td style="text-align:center"><strong>6.8</strong></td>
+<td style="text-align:center">18.5</td>
+<td style="text-align:center"><strong>47.4</strong></td>
+<td style="text-align:center"><strong>67.5</strong></td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>右侧架构图</strong>：由 $M\times$ 层 <code>Lightning Attention + MoE</code>（内部对 $Q, K, V$ 经 SiLU 激活、结合分块线性计算与 RMSNorm 后与 Sigmoid 门控 $G$ 相乘并经线性输出）与 $1\times$ 层 <code>Softmax Attention + MoE</code>（路由器按 $K=2$ 激活 FFN 专家）交替堆叠，各子层配备 RMSNorm 与残差缩放因子 $\alpha$。</li>
 </ul>
 <hr>
-<h3 id="slide-07从线性注意力到-mamba-2状态空间对偶">Slide 07：从线性注意力到 Mamba-2（状态空间对偶）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-07.jpg" alt="Slide 07" loading="lazy" /><figcaption>Slide 07</figcaption></figure>
-<p><strong>从线性注意力到 Mamba-2（From linear attention to Mamba-2）</strong>：让我们对线性注意力做一点推广，引入<strong>随位置/输入变化的状态衰减权重（per-position weights）</strong>：</p>
+<h3 id="slide-07-从线性注意力到-mamba-2">Slide 07 · 从线性注意力到 Mamba-2</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-07.jpg" alt="Slide 07：从线性注意力推广至 Mamba-2 的状态空间对偶公式与块结构" loading="lazy" /><figcaption>Slide 07：从线性注意力推广至 Mamba-2 的状态空间对偶公式与块结构</figcaption></figure>
+<p>将线性注意力稍作推广，引入<strong>随位置变化的状态衰减权重</strong>（per-position weights）：</p>
 <ul>
-<li><strong>标准线性注意力</strong>：</li>
+<li><strong>线性注意力</strong>（Linear attention）：</li>
 </ul>
 <p>\[
 S_t = S_{t-1} + k_t v_t^\top \quad \text{且} \quad y_t = q_t^\top S_t
 \]</p>
 <ul>
-<li><strong>Mamba-2（Structured State Space Duality, SSD）</strong>：</li>
+<li><strong>Mamba-2</strong>：</li>
 </ul>
 <p>\[
 S_t = \gamma_t S_{t-1} + k_t v_t^\top \quad \text{且} \quad y_t = q_t^\top S_t + v_t^\top D, \quad \text{其中 } \gamma_t = f(x_t)
 \]</p>
 <ul>
-<li><strong>核心直觉</strong>：Mamba-2 论文中有大量关于结构化半可分矩阵（Semiseparable Matrix）的理论推导，但从工程机制上看，本质是通过依赖当前输入 $x_t$ 的<strong>标量遗忘门控 $\gamma_t = f(x_t)$</strong>（以及残差直连项 $v_t^\top D$），让线性注意力获得更强的表达能力——<strong>“门控机制（Gating）总是有效的！”</strong></li>
-<li><strong>保持二象性</strong>：由于 $\gamma_t$ 仅依赖局部输入 $x_t$ 而不依赖历史隐状态，因此依然可以在训练阶段<strong>并行计算所有 $\gamma_t$</strong>，再应用块内并行/块间递推的二象性算法高速训练。</li>
-<li><strong>底部架构图</strong>：对比了 Mamba-1 串行扫描块（Sequential Mamba Block）与 Mamba-2 并行投影块（Parallel Mamba Block）——Mamba-2 将 $A(\gamma_t), X(v_t), B(k_t), C(q_t)$ 的线性投影全部合并为单步并行输入投影，并在 SSM 后引入归一化层 <code>N</code> 与门控分支相乘，大幅提升了张量并行与硬件利用率。</li>
+<li><strong>机制解读</strong>：Mamba-2 原论文给出了大量理论推导来论证该形式（结构化状态空间对偶），但从核心力学上看，本质是通过依赖当前输入 $x_t$ 的<strong>门控衰减</strong> $\gamma_t = f(x_t)$（配合直连跳接项 $v_t^\top D$）增强线性注意力的表达能力——门控机制（gating）往往非常有效。</li>
+<li><strong>保留二象性</strong>：由于 $\gamma_t$ 仅由当前输入 $x_t$ 决定，训练时可先并行计算全序列的 $\gamma_t$，再应用二象性分块算法并行训练。</li>
+<li><strong>底部结构对比图</strong>：左侧为 <strong>Sequential Mamba Block</strong>（Mamba-1 串行结构，先经卷积和激活再分别投影生成 $A, B, C$）；右侧为 <strong>Parallel Mamba Block</strong>（Mamba-2 并行结构，在块入口一次性并行投影出 $A, X, B, C$ 与门控分支，在 SSM 输出经门控乘法后额外接归一化圆圈 <code>N</code> 再输出投影）。图例标明绿色梯形为线性投影、蓝色矩形为序列变换、圆圈为非线性操作（激活、归一化、逐元素乘法）。</li>
 </ul>
 <hr>
-<h3 id="slide-08nemotron-3-mamba-attention-moe-混合架构">Slide 08：Nemotron 3 — Mamba-Attention-MoE 混合架构</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-08.jpg" alt="Slide 08" loading="lazy" /><figcaption>Slide 08</figcaption></figure>
-<p><strong>Nemotron 3</strong>：采用 <strong>Mamba-Attention 混合架构（约 3:1 比例）</strong>，在同等规模模型中取得了可比（甚至更优）的精度与显著的吞吐优势。</p>
+<h3 id="slide-08-nemotron-3mamba-2-与注意力混合架构">Slide 08 · Nemotron 3：Mamba-2 与注意力混合架构</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-08.jpg" alt="Slide 08：Nemotron-3-Nano-30B-A3B 架构图与准确率/吞吐基准" loading="lazy" /><figcaption>Slide 08：Nemotron-3-Nano-30B-A3B 架构图与准确率/吞吐基准</figcaption></figure>
+<p><strong>Nemotron 3</strong> 采用大约 <strong>3:1 比例的 Mamba-2 与注意力混合架构</strong>，在推理质量上与同类纯 Transformer 模型持平甚至更优，同时显著提升吞吐。</p>
 <ul>
-<li><strong>Figure 1（Nemotron-3-Nano-30B-A3B 架构图）</strong>：模型由交错排列的 <strong>Mamba-2 层 + MoE 层</strong> 构成主体，其间仅插入极少数全自注意力（Attention）层：具体排布为 <code>[Mamba-2 -&gt; MoE -&gt; Mamba-2 -&gt; MoE -&gt; Mamba-2 -&gt; Attention -&gt; MoE] × 5</code> + <code>[Mamba-2 -&gt; MoE] × 3</code> + <code>[Mamba-2 -&gt; Attention -&gt; MoE] × 1</code> + <code>[Mamba-2 -&gt; MoE] × 4</code>。</li>
-<li><strong>Figure 2（精度与吞吐基准对比）</strong>：在 Arena-Hard-v2、AIME25、IFBench、$\tau^2$-Bench、SWE-Bench、LCB v6 与超长上下文 RULER @ 1M 上，Nemotron-3-Nano-30B-A3B（绿柱）在多项推理与长程任务（如 RULER @ 1M 达 86.3%）显著优于同量级的 Qwen3-30B-A3B-Thinking-2507（蓝柱，77.5%）与 GPT-OSS-20B-A4B（灰柱）；同时在右侧 <strong>Throughput（ISL/OSL 8k/16k 相对吞吐）</strong>测试中，Nemotron 3 达到 <strong>3.3×</strong>（对比 Qwen3-30B-A3B 为 1.0×、GPT-OSS-20B 为 1.5×），体现出线性状态层在长解码吞吐上的巨大红利。</li>
+<li><strong>Figure 1（Nemotron-3-Nano-30B-A3B 架构流）</strong>：主体为交替堆叠的 Mamba-2 与 MoE 层，穿插极少数自注意力层。具体排布依次为：<code>[Mamba-2 → MoE → Mamba-2 → MoE → Mamba-2 → Attention → MoE] × 5</code> → <code>[Mamba-2 → MoE] × 3</code> → <code>[Mamba-2 → Attention → MoE] × 1</code> → <code>[Mamba-2 → MoE] × 4</code>。</li>
+<li><strong>Figure 2（准确率与吞吐量对比）</strong>：将 <strong>Nemotron-3-Nano-30B-A3B</strong>（绿柱）与 Qwen3-30B-A3B-Thinking-2507（蓝柱）、GPT-OSS-20B-A4B（灰柱）对比：
+<ul>
+<li><strong>准确率（Accuracy, %）</strong>：Arena-Hard-v2-Avg（67.7 vs 57.8 / 48.5）、AIME25（无工具 89.1 / 带工具 99.2 vs 85.0 / 98.7）、IFBench（71.5 vs 51.0 / 65.0）、$\tau^2$-Bench（49.0 vs 47.7 / 47.5）、SWE-Bench（38.8 vs 22.0 / 34.0）、LCB v6（68.2 vs 66.0 / 61.0）、RULER @ 1M 超长上下文（86.3 vs 77.5 / N/A）。</li>
+<li><strong>相对吞吐量（Throughput，ISL/OSL 8k/16k）</strong>：Nemotron-3-Nano-30B-A3B 达到 <strong>3.3×</strong> 相对吞吐（以 Qwen3-30B-A3B 为 1.0×，GPT-OSS-20B 为 1.5×）。</li>
+</ul>
+</li>
 </ul>
 <hr>
-<h3 id="slide-09gated-deltanet门控增量网络及其变体">Slide 09：Gated DeltaNet（门控增量网络）及其变体</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-09.jpg" alt="Slide 09" loading="lazy" /><figcaption>Slide 09</figcaption></figure>
-<p><strong>Gated DeltaNet 及同类方法（Gated delta net and friends）</strong>：让我们将状态更新规则进一步推广——<strong>同时对输入写入进行门控，并按当前 Key 的方向选择性擦除旧状态</strong>。</p>
+<h3 id="slide-09-gated-deltanet-及其家族">Slide 09 · Gated DeltaNet 及其家族</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-09.jpg" alt="Slide 09：Gated DeltaNet 状态更新与选择性擦除机制" loading="lazy" /><figcaption>Slide 09：Gated DeltaNet 状态更新与选择性擦除机制</figcaption></figure>
+<p>将状态递推进一步推广：<strong>同时对输入施加门控，并按当前键方向选择性擦除历史状态</strong>。</p>
 <ul>
-<li><strong>对比 Mamba-2</strong>：</li>
+<li><strong>回顾 Mamba-2</strong>：</li>
 </ul>
 <p>\[
 S_t = \gamma_t S_{t-1} + k_t v_t^\top \quad \text{且} \quad y_t = q_t^\top S_t + v_t^\top D, \quad \gamma_t = f(x_t)
 \]</p>
 <ul>
-<li><strong>Gated DeltaNet（门控 Delta 规则）</strong>：</li>
+<li><strong>Gated DeltaNet</strong>：</li>
 </ul>
 <p>\[
-S_t = \gamma_t (I - \beta_t k_t k_t^\top) S_{t-1} + \beta_t k_t v_t^\top \quad \text{且} \quad y_t = q_t^\top S_t, \quad \text{其中 } \gamma_t = f(x_t),\; \beta_t = f(x_t)
+S_t = \gamma_t \left(I - \beta_t k_t k_t^\top\right) S_{t-1} + \beta_t k_t v_t^\top \quad \text{且} \quad y_t = q_t^\top S_t
 \]</p>
+<p>其中 $\gamma_t = f(x_t)$、$\beta_t = f(x_t)$ 均为输入依赖的门控标量。</p>
 <ul>
-<li><strong>两大核心机制解析</strong>：
+<li><strong>两项关键能力</strong>：
 <ol>
-<li><strong>无操作写入门控（No-op input gate）</strong>：引入步长门控 $\beta_t \in [0, 1]$。当 $\beta_t = 0$ 时，更新退化为 $S_t = \gamma_t S_{t-1}$，允许模型忽略当前无关 token（不修改关联记忆）；</li>
-<li><strong>定向状态擦除（Selective erasure along $k_t$）</strong>：乘子 $(I - \beta_t k_t k_t^\top)$ 是一个 Householder 风格的局部投影/衰减算子，专门沿着当前键向量 $k_t$ 的方向精确擦除旧的记忆分量（等价于对关联记忆矩阵 $S_{t-1}$ 执行一步在线梯度下降以拟合目标映射 $S^\top k_t \approx v_t$，即 $S_t = \gamma_t S_{t-1} - \gamma_t \beta_t k_t (k_t^\top S_{t-1}) + \beta_t k_t v_t^\top$）。</li>
+<li>引入“<strong>空操作</strong>”（no input operation）输入门控：当 $\beta_t = 0$ 时不写入新键值；</li>
+<li>通过 Householder 风格算子 $(I - \beta_t k_t k_t^\top)$ <strong>擦除</strong>（erase）历史状态中沿当前键 $k_t$ 方向的旧记忆，再用新的 $k_t v_t^\top$ 覆盖更新。</li>
 </ol>
 </li>
-<li><strong>理论联系</strong>：这种把状态更新视为“一步在线线性回归/梯度下降”的视角，与<strong>快速权重程序员（Fast Weight Programmers, FWP）</strong>及<strong>测试时训练（Test-Time Training, TTT）</strong>思想一脉相承。</li>
+<li><strong>理论关联</strong>：与各类<strong>快速权重编程</strong>（Fast Weight Programming）及<strong>测试时训练</strong>（Test-Time Training, TTT）思想存在紧密联系（等价于对在线联想记忆做一步带权重衰减的梯度下降更新）。</li>
 </ul>
 <hr>
-<h3 id="slide-10qwen-35-qwen-next-31-gdn-与-attention-混合架构">Slide 10：Qwen 3.5 / Qwen Next — 3:1 GDN 与 Attention 混合架构</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-10.jpg" alt="Slide 10" loading="lazy" /><figcaption>Slide 10</figcaption></figure>
-<p><strong>Qwen 3.5 / Qwen Next</strong>：最新的 Qwen 系列采用了 <strong>3:1 的 Gated DeltaNet（GDN）与全注意力混合架构</strong>，再次以优秀的推理吞吐特性实现了颇具竞争力的模型效果。</p>
+<h3 id="slide-10-qwen-35-qwen3-next31-gdn-混合架构">Slide 10 · Qwen 3.5 / Qwen3-Next：3:1 GDN 混合架构</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-10.jpg" alt="Slide 10：Qwen3-Next 3:1 GDN/注意力混合架构、基准分数与长上下文解码吞吐" loading="lazy" /><figcaption>Slide 10：Qwen3-Next 3:1 GDN/注意力混合架构、基准分数与长上下文解码吞吐</figcaption></figure>
+<p>最新的 <strong>Qwen 3.5 / Qwen3-Next</strong> 系列采用 <strong>3:1 的 Gated DeltaNet（GDN）与注意力混合架构</strong>，再次验证了“合理的高水准模型性能 + 优异的长上下文推理特性”。</p>
 <ul>
-<li><strong>左图（Qwen3-Next 混合层结构）</strong>：
+<li><strong>左图（3:1 混合块内部结构）</strong>：
 <ul>
-<li>下方 <strong>3× 模块</strong>：<code>Zero-Centered RMSNorm -&gt; Gated DeltaNet -&gt; MoE</code>，其中 GDN 对 $q, k$ 经过一维卷积（Conv）与 $L_2$ 归一化，由输入投影生成衰减参数 $\alpha$ 与写入门控 $\beta$ 送入 <strong>Gated Delta Rule</strong>，输出经 Zero-Centered RMSNorm 后与 SiLU 输出门控相乘；</li>
-<li>上方 <strong>1× 模块</strong>：<code>Zero-Centered RMSNorm -&gt; Gated Attention -&gt; MoE</code>，在标准 Scaled Dot Product Attention 中采用 <strong>Partial RoPE</strong>（部分维度旋转编码）并在输出端引入 <strong>Sigmoid Output Gate</strong>。</li>
+<li><strong>$3\times$ Gated DeltaNet + MoE 块</strong>：使用 Zero-Centered RMSNorm；GDN 内部分别线性投影并卷积处理 $q, k, v$（对 $q, k$ 做 L2 归一化），另行投影标量衰减 $\alpha$ 与更新率 $\beta$ 送入 <strong>Gated Delta Rule</strong>，经 Zero-Centered RMSNorm 后与 SiLU 输出门控相乘并线性映射输出。</li>
+<li><strong>$1\times$ Gated Attention + MoE 块</strong>：标准缩放点积注意力配合 Partial RoPE（部分旋转位置编码）、对 $q, k$ 施加 Zero-Centered RMSNorm，并在输出端乘以 Sigmoid 门控分支（Output Gate）。</li>
 </ul>
 </li>
-<li><strong>中图（性能基准柱状图）</strong>：Qwen3-Next-80B-A3B-Thinking（红柱）在 SuperGPQA（60.8）、AIME25（87.8）、LiveCodeBench v6（68.7）、Arena-Hard v2（63.2）、LiveBench（76.6）等榜单上全面超越 Gemini-2.5-Flash-Thinking、Qwen3-32B-Thinking 及 Qwen3-30B-A3B-Thinking-2507。</li>
-<li><strong>右图（Decode Throughput vs Context Length 归一化解码吞吐）</strong>：以 Qwen3-32B（灰虚线=1）为基准，在 4K 至 128K 上下文长度下，普通 MoE 模型 Qwen3-30B-A3B（绿虚线）维持约 3× 相对吞吐；而 <strong>Qwen3-Next-80B-A3B（紫线）由于 75% 的层被替换为固定状态大小的 GDN，其相对解码吞吐随上下文增长持续飙升，在 32K 达 ~10×，在 128K 突破 11×</strong>！</li>
+<li><strong>中图（基准表现对比）</strong>：Qwen3-Next-80B-A3B-Thinking（红柱）在 SuperGPQA（60.8）、AIME25（87.8）、LiveCodeBench v6（68.7）、Arena-Hard v2（63.3）、LiveBench（76.6）上与 Gemini-2.5-Flash-Thinking、Qwen3-32B-Thinking、Qwen3-30B-A3B-Thinking-2507 相比表现亮眼。</li>
+<li><strong>右图（归一化解码吞吐量 vs 上下文长度）</strong>：以 Qwen3-32B 为 1× 基准，Qwen3-30B-A3B（绿虚线）在 4K 至 128K 恒定保持约 3× 加速；而 <strong>Qwen3-Next-80B-A3B</strong>（紫实线）随上下文拉长加速比持续扩大，在 4K/8K/16K/32K/64K/128K 分别达到约 3.3×、5×、8.2×、10×、10.2× 及 <strong>11×</strong> 以上。</li>
 </ul>
 <hr>
-<h3 id="slide-11混合线性注意力的系统化消融分析hybrid-performance">Slide 11：混合线性注意力的系统化消融分析（Hybrid Performance）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-11.jpg" alt="Slide 11" loading="lazy" /><figcaption>Slide 11</figcaption></figure>
-<p><strong>混合架构性能（Hybrid performance）</strong>：目前学术界和工业界关于混合比例的严格控制变量消融实验还不够多，但已有研究提供了<strong>低全注意力占比下仍能保持极低损失与高召回率</strong>的有力证据。</p>
+<h3 id="slide-11-混合线性注意力的系统性消融分析">Slide 11 · 混合线性注意力的系统性消融分析</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-11.jpg" alt="Slide 11：混合线性注意力系统分析论文、状态更新公式总表与 RULER 召回率曲线" loading="lazy" /><figcaption>Slide 11：混合线性注意力系统分析论文、状态更新公式总表与 RULER 召回率曲线</figcaption></figure>
+<p>虽然严格受控的大规模消融实验仍不算多，但已有实证表明在<strong>较小的混合比例</strong>（如 3:1 或 6:1）下即可保持极低的损失与强劲的长程召回能力。</p>
 <ul>
-<li><strong>左上引用论文</strong>：ByteDance Seed &amp; UC Santa Cruz 团队论文《<em>A Systematic Analysis of Hybrid Linear Attention</em>》（Wang et al.）。</li>
-<li><strong>右上表格（线性注意力与 RNN 状态更新规则分类对比）</strong>：
-<ul>
-<li><strong>经典向量隐状态 RNN</strong>：HGRN（$h_t = \alpha_t \odot h_{t-1} + (1-\alpha_t)\odot v_t$）、Hawk (RG-LRU)。</li>
-<li><strong>基于外积的矩阵隐状态</strong>：RetNet/Lightning（标量常衰减 $\gamma S_{t-1} + v_t k_t^\top$）、GLA（门控线性注意力 $S_{t-1}\odot(1\alpha_t^\top) + v_t k_t^\top$）、Mamba-2（输入依赖标量衰减 $\gamma_t S_{t-1} + v_t k_t^\top$）、RWKV-6、HGRN-2/MetaLA。</li>
-<li><strong>Delta 规则 / 受控遗忘家族</strong>：DeltaNet（$S_t = S_{t-1}(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top$）、Gated DeltaNet（$S_t = \alpha_t S_{t-1}(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top$）。</li>
+<li><strong>左上（引用论文）</strong>：ByteDance Seed 与 UC Santa Cruz 联合发表 <em>A Systematic Analysis of Hybrid Linear Attention</em>（Dustin Wang, Rui-Jie Zhu 等）。</li>
+<li><strong>右上表（线性注意力 / RNN 家族状态更新与读出规则汇总）</strong>：</li>
 </ul>
-</li>
-<li><strong>左下 Figure 4（RULER 子任务准确率 vs 混合比例）</strong>与<strong>右下（Average Recall vs Ratio 3-1 到 pure）</strong>：
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">类别与模型</th>
+<th style="text-align:left">状态更新规则（$S_t$ 或 $h_t$）</th>
+<th style="text-align:left">读出规则（$o_t$）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>向量隐状态（经典/门控 RNN）</strong></td>
+<td style="text-align:left"></td>
+<td style="text-align:left"></td>
+</tr>
+<tr>
+<td style="text-align:left">HGRN</td>
+<td style="text-align:left">$h_t = \alpha_t \odot h_{t-1} + (1 - \alpha_t) \odot v_t$</td>
+<td style="text-align:left">$o_t = h_t \odot q_t$</td>
+</tr>
+<tr>
+<td style="text-align:left">Hawk (RG-LRU)</td>
+<td style="text-align:left">$h_t = r_t h_{t-1} + i_t \odot x_t$</td>
+<td style="text-align:left">$o_t = h_t \odot q_t$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>外积矩阵隐状态</strong></td>
+<td style="text-align:left"></td>
+<td style="text-align:left"></td>
+</tr>
+<tr>
+<td style="text-align:left">RetNet / Lightning</td>
+<td style="text-align:left">$S_t = \gamma S_{t-1} + v_t k_t^\top$</td>
+<td style="text-align:left">$o_t = S_t q_t$</td>
+</tr>
+<tr>
+<td style="text-align:left">GLA</td>
+<td style="text-align:left">$S_t = S_{t-1} \odot (1 \alpha_t^\top) + v_t k_t^\top$</td>
+<td style="text-align:left">$o_t = S_t q_t$</td>
+</tr>
+<tr>
+<td style="text-align:left">Mamba-2</td>
+<td style="text-align:left">$S_t = \gamma_t S_{t-1} + v_t k_t^\top$</td>
+<td style="text-align:left">$o_t = S_t q_t$</td>
+</tr>
+<tr>
+<td style="text-align:left">RWKV-6</td>
+<td style="text-align:left">$S_t = S_{t-1}\mathrm{Diag}(\alpha_t) + v_t k_t^\top$</td>
+<td style="text-align:left">$o_t = (S_{t-1} + (d \odot v_t) k_t^\top) q_t$</td>
+</tr>
+<tr>
+<td style="text-align:left">HGRN-2 / MetaLA</td>
+<td style="text-align:left">$S_t = S_{t-1}\mathrm{Diag}(\alpha_t) + v_t (1 - \alpha_t)^\top$</td>
+<td style="text-align:left">$o_t = S_t q_t$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Delta 规则 / 可控遗忘家族</strong></td>
+<td style="text-align:left"></td>
+<td style="text-align:left"></td>
+</tr>
+<tr>
+<td style="text-align:left">DeltaNet</td>
+<td style="text-align:left">$S_t = S_{t-1}(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top$</td>
+<td style="text-align:left">$o_t = S_t q_t$</td>
+</tr>
+<tr>
+<td style="text-align:left">Gated DeltaNet</td>
+<td style="text-align:left">$S_t = \alpha_t S_{t-1}(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top$</td>
+<td style="text-align:left">$o_t = S_t q_t$</td>
+</tr>
+</tbody>
+</table></div>
 <ul>
-<li>在 Single-Key、Multi-Key、QA、CWE &amp; FWE 等精确检索/召回（Recall）任务上，纯线性注意力（<code>pure</code>）由于固定尺寸矩阵状态的容量瓶颈，召回率会明显跌落（如曲线右端骤降至 ~0.15–0.20）；</li>
-<li>但只要保留 <strong>3:1 或 6:1</strong> 的小比例全注意力层（<code>GatedDeltaNet</code> 紫线表现最佳），模型在 RULER 上的平均召回率即可<strong>追平甚至略微超越纯 Transformer 基线（虚线 ~0.42）</strong>！</li>
-</ul>
-</li>
+<li><strong>左下四宫格（Figure 4：RULER 子任务随混合比例变化）</strong>：对比 DeltaNet、GLA、GatedDeltaNet、HGRN2 与纯 Transformer 基线（虚线）在 Single-Key、Multi-Key、QA、CWE &amp; FWE 四类子任务上随线性:全量比例（3-1、6-1、12-1、24-1、pure）的准确率变化（注：RetNet 与 HGRN 因召回结果过低未绘制）。</li>
+<li><strong>右下折线图（平均 RULER 召回率 vs 线性:全量比例）</strong>：在 3-1 与 6-1 等较小比例下，Gated DeltaNet 等混合模型可追平甚至略超纯 Transformer 基线（虚线约 0.42）；一旦变为纯线性（pure），召回率显著下滑。</li>
 </ul>
 <hr>
-<h3 id="slide-12混合架构之外的另一条路径-稀疏自适应dsa">Slide 12：混合架构之外的另一条路径 — 稀疏自适应（DSA）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-12.jpg" alt="Slide 12" loading="lazy" /><figcaption>Slide 12</figcaption></figure>
-<p><strong>混合架构的替代方案：稀疏自适应（Alternative to hybrids: sparse adaptation）</strong>：与其把部分层替换成线性状态模型，不如在注意力层<strong>不关注所有历史 token，而是执行细粒度稀疏注意力（DeepSeek Sparse Attention, DSA）</strong>。</p>
+<h3 id="slide-12-混合架构之外的另一路径稀疏适配dsa">Slide 12 · 混合架构之外的另一路径：稀疏适配（DSA）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-12.jpg" alt="Slide 12：DeepSeek Sparse Attention (DSA) 闪电索引器与细粒度 token 选择公式" loading="lazy" /><figcaption>Slide 12：DeepSeek Sparse Attention (DSA) 闪电索引器与细粒度 token 选择公式</figcaption></figure>
+<p><strong>替代混合架构的思路：稀疏适配</strong>（sparse adaptation）——不再对每个历史 token 都做全量注意力，而是执行<strong>稀疏注意力</strong>（DeepSeek Sparse Attention, DSA）。</p>
 <ul>
-<li><strong>原文框精译（DSA 原型设计）</strong>：DSA 原型主要由两个核心组件构成——<strong>闪电索引器（Lightning Indexer）</strong>与<strong>细粒度 token 选择机制（Fine-grained Token Selection Mechanism）</strong>：
-<ol>
-<li><strong>闪电索引器</strong>：计算当前查询 token $h_t \in \mathbb{R}^d$ 与任意前置历史 token $h_s \in \mathbb{R}^d$ 之间的索引打分 $I_{t,s}$，用于决定哪些历史 token 应当被选中：</li>
-</ol>
-</li>
+<li><strong>DSA 原型组成</strong>（摘自原论文描述）：包含两大核心模块——<strong>闪电索引器</strong>（lightning indexer）与<strong>细粒度 token 选择机制</strong>（fine-grained token selection mechanism）。</li>
+<li><strong>闪电索引器得分公式（式 1）</strong>：计算当前查询 token $\mathbf{h}_t \in \mathbb{R}^d$ 与任意历史 token $\mathbf{h}_s \in \mathbb{R}^d$ 之间的索引分数 $I_{t,s}$，用于决定哪些历史 token 被选中：</li>
 </ul>
 <p>\[
-I_{t,s} = \sum_{j=1}^{H^I} w_{t,j}^I \cdot \mathrm{ReLU}\left(q_{t,j}^I \cdot k_s^I\right)
+I_{t,s} = \sum_{j=1}^{H^I} w_{t,j}^I \cdot \mathrm{ReLU}\!\left(\mathbf{q}_{t,j}^I \cdot \mathbf{k}_s^I\right) \qquad (1)
 \]</p>
-<pre><code> 其中 $H^I$ 为索引器头数；$q_{t,j}^I \in \mathbb{R}^{d^I}$ 与权重 $w_{t,j}^I \in \mathbb{R}$ 由 $h_t$ 投影得到，$k_s^I \in \mathbb{R}^{d^I}$ 由 $h_s$ 投影得到。作者选用 &lt;strong&gt;ReLU&lt;/strong&gt; 作为激活函数以最大化硬件吞吐，且索引器头数极少、维度极小并可直接以 &lt;strong&gt;FP8&lt;/strong&gt; 精度执行，因此计算开销微乎其微。
-</code></pre>
-<ol start="2">
-<li><strong>细粒度 token 选择机制</strong>：根据打分 $\{I_{t,s}\}$ 仅检索出 Top-$k$ 个最高分对应的压缩键值条目 $\{c_s\}$，再与 $h_t$ 执行注意力计算：</li>
-</ol>
+<p>其中 $H^I$ 为索引器头数；$\mathbf{q}_{t,j}^I \in \mathbb{R}^{d^I}$ 与标量权重 $w_{t,j}^I \in \mathbb{R}$ 由查询 token $\mathbf{h}_t$ 派生；$\mathbf{k}_s^I \in \mathbb{R}^{d^I}$ 由历史 token $\mathbf{h}_s$ 派生。出于吞吐量考量选用 ReLU 激活；由于索引器头数极少且可直接以 <strong>FP8</strong> 精度实现，其计算效率极高。</p>
+<ul>
+<li><strong>细粒度 token 选择与稀疏注意力输出（式 2）</strong>：对每个查询 token $\mathbf{h}_t$，仅检索索引得分排名前 $k$ 的历史键值条目 $\{\mathbf{c}_s\}$ 参与注意力计算：</li>
+</ul>
 <p>\[
-u_t = \mathrm{Attn}\left(h_t,\; \{c_s \mid I_{t,s} \in \mathrm{Top}\text{-}k(I_{t,:})\}\right)
+\mathbf{u}_t = \mathrm{Attn}\!\left(\mathbf{h}_t, \left\{\mathbf{c}_s \mid I_{t,s} \in \mathrm{Top\text{-}k}(I_{t,:})\right\}\right) \qquad (2)
 \]</p>
 <ul>
 <li><strong>工程亮点</strong>：
 <ul>
-<li>索引器可以做到<strong>极其轻量</strong>，带来显著的推理与长文本加速收益；</li>
-<li>支持在稠密短上下文预训练模型完成后进行<strong>“事后（post hoc）”稀疏适配与继续训练</strong>，无需从头重训基座模型。</li>
+<li>索引器可以做到极其轻量，从而带来可观的速度与成本收益；</li>
+<li>支持在<strong>稠密短上下文预训练完成后进行“事后”适配</strong>（post hoc adapted），无需从零按稀疏结构重训。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h3 id="slide-13dsa-实战成绩-deepseek-v32-与-glm-5">Slide 13：DSA 实战成绩 — DeepSeek-V3.2 与 GLM-5</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-13.jpg" alt="Slide 13" loading="lazy" /><figcaption>Slide 13</figcaption></figure>
-<p><strong>DSA — DeepSeek Sparse Attention 在 DeepSeek-V3.2 与 GLM-5 中的应用</strong>：</p>
+<h3 id="slide-13-dsa-实测表现deepseek-v32-与-glm-5">Slide 13 · DSA 实测表现：DeepSeek-V3.2 与 GLM-5</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-13.jpg" alt="Slide 13：DeepSeek-V3.2 与 GLM-5 基准对比、DSA 成本曲线与 RULER 消融表" loading="lazy" /><figcaption>Slide 13：DeepSeek-V3.2 与 GLM-5 基准对比、DSA 成本曲线与 RULER 消融表</figcaption></figure>
+<p>展示 <strong>DSA（DeepSeek Sparse Attention）</strong> 在 DeepSeek-V3.2 与 GLM-5 等前沿模型中的实际性能与成本收益：</p>
 <ul>
-<li><strong>左上图（DeepSeek-V3.2 推理与 Agent 能力对比）</strong>：DeepSeek-V3.2-Speciale / Thinking 在 AIME 2025（96.0%）、HMMT 2025（99.2%）、HLE（30.6%）、Codeforces（2701 分）、SWE Verified（73.1%）、Terminal Bench 2.0（46.4%）、$\tau^2$-Bench（80.3%）等任务上与 GPT-5-High、Claude-4.5-Sonnet、Gemini-3.0-Pro 正面齐平甚至领先。</li>
-<li><strong>右上图（GLM-5 vs 前沿闭源/开源模型）</strong>：集成类似稀疏注意力机制的 GLM-5 在 Humanity's Last Exam（50.4%）、SWE-bench Verified（77.8%）、SWE-bench Multilingual（73.3%）、Terminal-Bench 2.0（56.2%）、BrowseComp（75.9%）、MCP-Atlas（67.8%）、$\tau^2$-Bench（89.7%）等基准中名列前茅。</li>
-<li><strong>左下图（每百万 Token 推理成本随上下文位置 0K→128K 的变化）</strong>：对比未启用 DSA 的 <code>DeepSeek-V3.1-Terminus</code>（蓝线）与启用 DSA 的 <code>DeepSeek-V3.2</code>（橙线）：
+<li><strong>左上图（DeepSeek-V3.2 基准表现）</strong>：对比 DeepSeek-V3.2-Speciale、DeepSeek-V3.2-Thinking 与 GPT-5-High、Claude-4.5-Sonnet、Gemini-3.0-Pro：
 <ul>
-<li><strong>（a）Prefilling 预填充阶段</strong>：V3.1 成本从 $0.06 线性攀升至约 $0.67/M tokens（因总计算量 $O(n^2)$ 导致单 token 平均成本 $O(n)$），而 <strong>V3.2 在 128K 时降至不足 $0.20/M tokens</strong>；</li>
-<li><strong>（b）Decoding 解码阶段</strong>：V3.1 成本从 $0.15 飙升至约 $2.15/M tokens，而 <strong>V3.2 被压平在约 $0.25/M tokens 以下</strong>（成本降幅近 8–9 倍！）。</li>
+<li><strong>推理能力</strong>：AIME 2025（96.0% / 93.1%）、HMMT 2025（99.2% / 90.2%）、HLE（30.6% / 25.1%）、Codeforces 积分（2701 / 2386）；</li>
+<li><strong>智能体能力</strong>：SWE Verified（73.1%）、Terminal Bench 2.0（46.4%）、$\tau^2$-Bench（80.3%）、Tool Decathlon（35.2%）。</li>
 </ul>
 </li>
-<li><strong>右下 Table 6（GLM-4.7-Flash 启用 DSA 的 RULER 长文本消融）</strong>：
+<li><strong>右上图（GLM-5 基准表现）</strong>：对比 GLM-5 与 DeepSeek-V3.2、Claude Opus 4.5、Gemini 3 Pro、GPT-5.2 (xhigh)：Humanity's Last Exam（带工具 50.4% / 无工具 30.5%）、SWE-bench Verified（77.8%）、SWE-bench Multilingual（73.3%）、Terminal-Bench 2.0（56.2%）、BrowseComp（75.9%）、MCP-Atlas（67.8%）、$\tau^2$-Bench（89.7%）、Vending Bench 2（4,432 美元）。</li>
+<li><strong>左下图（每百万 token 成本 vs token 位置，0K–128K）</strong>：对比稠密基线 DeepSeek-V3.1-Terminus（蓝线）与采用 DSA 的 DeepSeek-V3.2（橙线）：
 <ul>
-<li>仅冻结基座、对索引器进行 warmup 训练（<code>+ DSA warmup</code>）在 128K 处精度略有下降（79.21→71.35）；</li>
-<li>在 150B tokens 上联合微调基座与 DSA 索引器（<code>+ DSA</code>）后，4K–128K 全区间基本无损恢复（128K 达 78.86 vs 原生稠密 79.21，且 16K/32K/64K 甚至反超）。</li>
+<li><strong>(a) Prefilling 预填充阶段</strong>：128K 位置处成本从约 0.67 美元/百万 token 压降至约 0.19 美元/百万 token；</li>
+<li><strong>(b) Decoding 解码阶段</strong>：128K 位置处成本从约 2.15 美元/百万 token 压降至约 0.27 美元/百万 token，随长度增长几乎呈水平趋势。</li>
 </ul>
 </li>
+<li><strong>右下表（Table 6：GLM-4.7-Flash 接入 DSA 后的 RULER 长上下文消融）</strong>：仅预热训练索引器（冻结基座模型）会在 128K 掉点至 71.35，而联合继续训练 150B token 的完整 DSA 几乎无损追平稠密基线，并在 16K–64K 反超：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型变体</th>
+<th style="text-align:center">4K</th>
+<th style="text-align:center">8K</th>
+<th style="text-align:center">16K</th>
+<th style="text-align:center">32K</th>
+<th style="text-align:center">64K</th>
+<th style="text-align:center">128K</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">GLM-4.7-Flash</td>
+<td style="text-align:center">97.44</td>
+<td style="text-align:center">96.72</td>
+<td style="text-align:center">95.83</td>
+<td style="text-align:center">92.96</td>
+<td style="text-align:center">85.34</td>
+<td style="text-align:center">79.21</td>
+</tr>
+<tr>
+<td style="text-align:left">GLM-4.7-Flash + DSA warmup（仅训索引器）</td>
+<td style="text-align:center">97.51</td>
+<td style="text-align:center">96.54</td>
+<td style="text-align:center">95.40</td>
+<td style="text-align:center">90.09</td>
+<td style="text-align:center">84.05</td>
+<td style="text-align:center">71.35</td>
+</tr>
+<tr>
+<td style="text-align:left">GLM-4.7-Flash + DSA（联合训练 150B tokens）</td>
+<td style="text-align:center">96.77</td>
+<td style="text-align:center">96.25</td>
+<td style="text-align:center">96.69</td>
+<td style="text-align:center">93.45</td>
+<td style="text-align:center">87.06</td>
+<td style="text-align:center">78.86</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="二混合专家模型moe动机与实证进展slide-1424">二、混合专家模型（MoE）动机与实证进展（Slide 14–24）</h2>
+<h3 id="slide-14-混合专家模型moe行业全景">Slide 14 · 混合专家模型（MoE）行业全景</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-14.jpg" alt="Slide 14：主流 MoE 大模型生态全景图" loading="lazy" /><figcaption>Slide 14：主流 MoE 大模型生态全景图</figcaption></figure>
+<p>进入本讲第二大部分——<strong>混合专家模型</strong>（Mixture of Experts, MoE），幻灯片汇总了近年来推动 MoE 成为主流范式的代表性工作：</p>
+<ul>
+<li><strong>GPT-4 (?)</strong>：左上图引用社区流传的扩展曲线（标注 <code>GPT-MoE-1.8T</code>，高于 MT-NLG 530B、Chinchilla、GPT3-175B 等），暗示 GPT-4 采用了万亿级稀疏 MoE 架构；</li>
+<li><strong>Mistral AI（Mixtral 8x22B）</strong>：中上方展示 Mistral 官方通过磁力链接（magnet torrent）直接开源 Mixtral-8x22B 的标志性推文；</li>
+<li><strong>xAI Grok</strong>：右上展示 Grok 标识（Grok-1 为 314B 稀疏 MoE）；</li>
+<li><strong>DeepSeek 系列</strong>：中部并列展示 <em>DeepSeekMoE: Towards Ultimate Expert Specialization in Mixture-of-Experts Language Models</em> 与 <em>DeepSeek-V3 Technical Report</em>；</li>
+<li><strong>Meta Llama 4</strong>：左下展示 Llama 4 发布页，包含 <strong>Llama 4 Behemoth</strong>（288B 激活参数、16 专家、2T 总参数）、<strong>Llama 4 Maverick</strong>（17B 激活参数、128 专家、400B 总参数）与 <strong>Llama 4 Scout</strong>；</li>
+<li><strong>OLMoE</strong>：右下展示 AllenAI 等机构发表的完全开源 MoE 论文 <em>OLMoE: Open Mixture-of-Experts Language Models</em>。</li>
 </ul>
 <hr>
-<h2 id="第二部分稀疏混合专家模型moe的动机路由与训练slide-1443">第二部分：稀疏混合专家模型（MoE）的动机、路由与训练（Slide 14–43）</h2>
-<h3 id="slide-14混合专家模型mixture-of-experts-moe全景生态">Slide 14：混合专家模型（Mixture of Experts, MoE）全景生态</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-14.jpg" alt="Slide 14" loading="lazy" /><figcaption>Slide 14</figcaption></figure>
-<p><strong>混合专家模型（Mixture of experts）</strong>：近年来最前沿的闭源与开源大语言模型几乎普遍转向了 MoE 架构，标志性节点包括：</p>
+<h3 id="slide-15-什么是-moe">Slide 15 · 什么是 MoE？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-15.jpg" alt="Slide 15：稠密 Transformer 与稀疏 MoE Transformer 架构对比" loading="lazy" /><figcaption>Slide 15：稠密 Transformer 与稀疏 MoE Transformer 架构对比</figcaption></figure>
 <ul>
-<li><strong>GPT-4（传闻，GPT-MoE-1.8T）</strong>：早期曲线图左上角流传的万亿级稀疏模型节点。</li>
-<li><strong>Mistral AI（Mixtral-8x7B）</strong>：以经典磁力链接（magnet link）形式开源引爆社区的 8 专家 Top-2 MoE 模型。</li>
-<li><strong>xAI Grok（Grok-1）</strong>：开源 314B 总参数量的 MoE 模型。</li>
-<li><strong>DeepSeek 系列（DeepSeekMoE &amp; DeepSeek-V3 Technical Report）</strong>：提出细粒度专家切分与共享专家隔离，并在 V3 推向 671B 规模。</li>
-<li><strong>Meta Llama 4（Llama 4 Behemoth / Maverick / Scout）</strong>：Meta 旗舰多模态模型全面采用 MoE（如 Maverick 总参 400B、激活 17B、128 专家）。</li>
-<li><strong>AI2 OLMoE（Open Mixture-of-Experts Language Models）</strong>：全开源训练细节、代码与消融报告的标杆工作。</li>
-</ul>
-<hr>
-<h3 id="slide-15什么是-moe">Slide 15：什么是 MoE？</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-15.jpg" alt="Slide 15" loading="lazy" /><figcaption>Slide 15</figcaption></figure>
-<p><strong>什么是 MoE（What's a MoE?）</strong>：将 Transformer 块中庞大的单一前馈网络（FFN / MLP），替换为<strong>多个并行的前馈网络（专家，Experts）外加一个轻量级选择器层（路由器，Selector / Router）</strong>。</p>
+<li><strong>核心定义</strong>：将原本单个庞大的前馈网络（FFN）替换为<strong>多个</strong>大型前馈网络（专家），并在前端加一层<strong>选择器</strong>（selector / router）。</li>
+<li><strong>核心特性</strong>：你可以在<strong>不增加单步计算量</strong>（FLOPs）的前提下，大幅扩增专家数量与模型总参数量。</li>
+<li><strong>架构对比图（引自 Fedus et al. 2022）</strong>：
 <ul>
-<li><strong>核心特性</strong>：你可以在<strong>不增加单 token 浮点计算量（FLOPs）的前提下，大幅增加模型的总参数量（# experts）</strong>！</li>
-<li><strong>架构图对比 <code>[Fedus et al. 2022]</code></strong>：
-<ul>
-<li><strong>左（Dense Model 稠密模型）</strong>：在 <code>Self-Attention -&gt; Add + Normalize</code> 之后，输入序列中的每个 token（如 $x_1$ <code>&quot;The&quot;</code> 与 $x_2$ <code>&quot;Dog&quot;</code>）都必须经过<strong>完全相同</strong>的巨大 FFN 层参数。</li>
-<li><strong>右（Sparse Model 稀疏 MoE 模型）</strong>：FFN 层被拆分为多个独立的专家子网络（<code>FFN 1, FFN 2, FFN 3, FFN 4</code>）。对于每个 token，路由器动态选择其中少数几个专家激活（图中 <code>&quot;The&quot;</code> 路由至 <code>FFN 2</code>，<code>&quot;Dog&quot;</code> 路由至 <code>FFN 1</code>），其余专家权重不参与该 token 的前向与反向计算，从而解耦了“总容量（Total Parameters）”与“单次计算成本（Active FLOPs）”。</li>
-</ul>
-</li>
-</ul>
-<hr>
-<h3 id="slide-16为什么-moe-越来越流行原因一同等-flops-下更多参数效果更好">Slide 16：为什么 MoE 越来越流行？（原因一：同等 FLOPs 下更多参数效果更好）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-16.jpg" alt="Slide 16" loading="lazy" /><figcaption>Slide 16</figcaption></figure>
-<p><strong>为什么 MoE 越来越流行？——同算力下参数越多性能越强（Same FLOP, more param does better）</strong> <code>[Fedus et al. 2022]</code>：</p>
-<ul>
-<li><strong>左图（Test Loss vs Sparse Model Parameters）</strong>：保持每个 token 激活的计算量（FLOPs）完全恒定，仅将专家数量从 1 个（<code>1e</code>）指数级扩增至 256 个（<code>256e</code>，总参数量跨越 $3\times 10^8$ 到 $>10^{10}$），模型在测试集上的交叉熵损失（Test Loss）随专家数增加呈现出稳定且显著的单调下降（从 6.0 降至约 4.85）。</li>
-<li><strong>右图（Switch-Base 系列 vs T5-Base 稠密模型训练曲线）</strong>：横轴为训练步数（Training Step，0 至 $4.5\times 10^5$），纵轴为负对数困惑度（Neg Log Perplexity，越高越好）。拥有同等单步 FLOPs 的 Switch-Base-16e/32e/64e/128e 模型，在整个训练周期内全面大幅碾压稠密基线 T5-Base，且专家数越多收敛上限越高。</li>
-</ul>
-<hr>
-<h3 id="slide-17为什么-moe-越来越流行原因二训练收敛速度更快">Slide 17：为什么 MoE 越来越流行？（原因二：训练收敛速度更快）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-17.jpg" alt="Slide 17" loading="lazy" /><figcaption>Slide 17</figcaption></figure>
-<p><strong>为什么 MoE 越来越流行？——更快的训练收敛速度（Faster to train MoEs）</strong>：</p>
-<ul>
-<li><strong>左图（Switch Transformer vs T5-Base 挂钟时间对比）</strong>：横轴为训练耗时（Training Time），达到相同的负对数困惑度（约 -1.53）时，Switch-Base（64e / 128e）仅需约 50 单位时间，而稠密 T5-Base 需要约 350 单位时间——实现了高达 <strong>7× 的训练加速（7x Speedup）</strong>。</li>
-<li><strong>右图（OLMoE 受控对比实验，Figure 4：MoE vs. Dense）</strong>：在 128 张 H100 GPU 上使用完全一致的数据与超参配置，对比一个 <strong>1.3B 稠密模型</strong>与一个 <strong>1.3B 激活参数 / 6.9B 总参数的 MoE 模型</strong>：
-<ul>
-<li>上排（按训练 Tokens 数 10B–130B 衡量）：MoE 在 Training Loss、Validation Loss (C4) 与 HellaSwag 上均大幅领先，达到相同 HellaSwag 精度所需的 <strong>FLOPs 与 Token 数减少约 3×（~3x less FLOPs or tokens）</strong>；</li>
-<li>下排（按实际墙钟训练时间 Training time 1–7 小时衡量）：尽管 MoE 存在额外的路由与跨卡通信开销，达到相同 HellaSwag 精度依然<strong>快约 2×（~2x faster）</strong>！</li>
-</ul>
-</li>
-</ul>
-<hr>
-<h3 id="slide-18为什么-moe-越来越流行原因三与同等激活规模的稠密模型极具竞争力">Slide 18：为什么 MoE 越来越流行？（原因三：与同等激活规模的稠密模型极具竞争力）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-18.jpg" alt="Slide 18" loading="lazy" /><figcaption>Slide 18</figcaption></figure>
-<p><strong>为什么 MoE 越来越流行？——相对稠密模型具备极高性价比（Highly competitive vs dense equivalents）</strong>：</p>
-<ul>
-<li><strong>图表（Performance MMLU vs Activated Parameters in Billions）</strong>：横轴为<strong>激活参数量（十亿，Activated Parameters）</strong>——即直接决定单次推理计算量（FLOPs）的规模，纵轴为 MMLU 得分：
-<ul>
-<li>稠密模型家族（LLaMA 1/2/3、Qwen1.5、Command R）的提升严重依赖推高激活参数（如 LLaMA 3 70B 需激活全部 70B 参数才能达到近 80 分）；</li>
-<li>而稀疏 MoE 模型处于明显的<strong>帕累托前沿左上角</strong>：<strong>DeepSeek-V2（红星）仅激活 21B 参数</strong>即可取得接近 79 分的 MMLU 成绩，与激活 70B 参数的 LLaMA 3 70B 和激活 39B 参数的 Mixtral 8x22B 处于同一梯队，远超同为 ~20–35B 激活参数量的稠密模型（如 LLaMA 2 34B 约 62 分、Qwen1.5 32B 约 73 分）。</li>
-</ul>
-</li>
-</ul>
-<hr>
-<h3 id="slide-19为什么-moe-越来越流行原因四天然适配多设备并行分布">Slide 19：为什么 MoE 越来越流行？（原因四：天然适配多设备并行分布）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-19.jpg" alt="Slide 19" loading="lazy" /><figcaption>Slide 19</figcaption></figure>
-<p><strong>为什么 MoE 越来越流行？——易于跨多设备并行扩展（Parallelizable to many devices）</strong>：</p>
-<ul>
-<li><strong>架构图（MoE Transformer Encoder with device placement）</strong>：
-<ul>
-<li>当模型参数量扩大到单卡无法容纳时，MoE 提供了一种极其自然的并行维度——<strong>专家并行（Expert Parallelism, EP）</strong>。</li>
-<li>如图右侧所示，集群中的每张加速卡（Device 1 ... Device $E$）分别处理不同的输入分片（<code>shard 1 ... shard E</code>），执行各自本地的 Attention 层（数据并行，权重复制）。</li>
-<li>进入 MoE 层时，各设备上的本地门控（Gating）计算路由去向，通过一次 <strong><code>All-to-All Dispatch</code></strong> 集合通信将 token 激活值按目标专家发送至对应设备（例如 <code>FFN_1</code> 驻留在 Device 1，<code>FFN_E</code> 驻留在 Device $E$）；专家计算完成后，再通过一次 <strong><code>All-to-All Combine</code></strong> 将结果传回原设备并做加权求和与残差连接。因此，多卡集群的总显存天然用于承载海量异构专家参数。</li>
+<li><strong>左图（Dense Model 稠密模型）</strong>：token $x_1$（<code>&quot;The&quot;</code>）与 $x_2$（<code>&quot;Dog&quot;</code>）经过 Self-Attention 与 Add + Normalize 后，全部送入同一个共享的 FFN 模块。</li>
+<li><strong>右图（Sparse Model 稀疏 MoE 模型）</strong>：将 FFN 层替换为 Sparse FFN Layer（图中含 FFN 1–FFN 4 四个专家）；token <code>&quot;The&quot;</code> 被路由至 <strong>FFN 2</strong>，token <code>&quot;Dog&quot;</code> 被路由至 <strong>FFN 1</strong>，各 token 仅激活被选中的专家，再经残差连接与归一化输出 $y_1, y_2$。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h3 id="slide-20欧美团队的-moe-代表成果">Slide 20：欧美团队的 MoE 代表成果</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-20.jpg" alt="Slide 20" loading="lazy" /><figcaption>Slide 20</figcaption></figure>
-<p><strong>来自欧美团队的 MoE 成果（Some MoE results – from the west）</strong>：当前性能最顶尖的开源模型绝大多数都是 MoE，而且推理速度非常快。</p>
+<h3 id="slide-16-moe-流行的原因一同-flops-下更多参数效果更好">Slide 16 · MoE 流行的原因（一）：同 FLOPs 下更多参数效果更好</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-16.jpg" alt="Slide 16：Switch Transformer 专家数扩展对测试损失与负对数困惑度的提升" loading="lazy" /><figcaption>Slide 16：Switch Transformer 专家数扩展对测试损失与负对数困惑度的提升</figcaption></figure>
+<p><strong>为什么 MoE 越来越流行？</strong> 第一条理由：<strong>相同 FLOPs 预算下，参数量越多，模型效果越好</strong>（Same FLOP, more param does better）。</p>
 <ul>
-<li><strong>左表（Llama 4 Maverick 对比表）</strong>：对比 Llama 4 Maverick（MoE，17B 激活 / 400B 总参 / 128 专家）、Gemini 2.0 Flash、DeepSeek v3.1 与 GPT-4o：
-<ul>
-<li><strong>推理成本（每百万混合 token 成本）</strong>：Llama 4 Maverick 仅 <strong>$0.19–$0.49</strong>，DeepSeek v3.1 为 <strong>$0.48</strong>，Gemini 2.0 Flash 为 <strong>$0.17</strong>，而推测为大模型体量的 GPT-4o 高达 <strong>$4.38</strong>（贵一个数量级）。</li>
-<li><strong>多模态与推理基准</strong>：Maverick 在 MMMU（73.4）、MathVista（73.7）、ChartQA（90.0）、DocVQA（94.4）、GPQA Diamond（69.8）表现突出；DeepSeek v3.1 在 LiveCodeBench（45.8/49.2）与 MMLU Pro（81.2）领先。</li>
-</ul>
-</li>
-<li><strong>右图（Humanity's Last Exam, HLE 基准）</strong>：展示 OpenAI 开源推理 MoE 模型 <code>gpt-oss-120b</code>（带工具 19%、不带工具 14.9%）与 <code>gpt-oss-20b</code>（17.3% / 10.9%）对比 <code>o3</code>（24.9%）与 <code>o4-mini</code>（17.7%）的表现。</li>
+<li><strong>左图（Test Loss vs Sparse Model Parameters，引自 Fedus et al. 2022）</strong>：保持每个 token 的激活计算量不变，随着专家数量从 <code>1e</code>（稠密基线）依次倍增至 <code>2e</code>、<code>4e</code>、<code>8e</code>、<code>16e</code>、<code>32e</code>、<code>64e</code>、<code>128e</code> 直至 <code>256e</code>（总参数超 $10^{10}$），测试集损失从 6.0 持续单调下降至 4.85 以下。</li>
+<li><strong>右图（Neg Log Perplexity vs Training Step）</strong>：在相同训练步数（最高 $4.5 \times 10^5$ 步）下，Switch-Base（16e、32e、64e、128e）的负对数困惑度（越高越好）全程大幅领先同计算量的稠密基线 T5-Base，且专家越多曲线越高。</li>
 </ul>
 <hr>
-<h3 id="slide-21中国团队早期的中小规模-moe-探索-qwen">Slide 21：中国团队早期的中小规模 MoE 探索 — Qwen</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-21.jpg" alt="Slide 21" loading="lazy" /><figcaption>Slide 21</figcaption></figure>
-<p><strong>来自中国团队的早期 MoE 成果 — Qwen（Earlier MoE results from Chinese groups – Qwen）</strong>：中国大模型公司也在较小激活参数量区间开展了大量卓有成效的 MoE 工作。</p>
+<h3 id="slide-17-moe-流行的原因二训练收敛显著更快">Slide 17 · MoE 流行的原因（二）：训练收敛显著更快</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-17.jpg" alt="Slide 17：Switch Transformer 7 倍墙钟加速与 OLMoE 相比稠密模型的算力与时间优势" loading="lazy" /><figcaption>Slide 17：Switch Transformer 7 倍墙钟加速与 OLMoE 相比稠密模型的算力与时间优势</figcaption></figure>
+<p><strong>为什么 MoE 越来越流行？</strong> 第二条理由：<strong>训练 MoE 模型更快</strong>（Faster to train MoEs）。</p>
 <ul>
-<li><strong>左表（基准测试得分）与右表（总参数量 vs 激活参数量，单位 B）</strong>：
+<li><strong>左图（Switch Transformer 墙钟时间加速）</strong>：以训练时间（Training Time）为横轴、负对数困惑度为纵轴，Switch-Base（32e、64e、128e）达到 T5-Base 训练 350 单位时间才取得的精度仅需约 50 单位时间，实现 <strong>7× 墙钟加速</strong>（7x Speedup）。</li>
+<li><strong>右图（Figure 4，引自 OLMoE）</strong>：在 128 块 H100 GPU 上对比 1.3B 稠密模型（蓝线）与 1.3B 激活 / 6.9B 总参数的 MoE 模型（粉线）：
 <ul>
-<li><strong>Mistral-7B（稠密）</strong>：7.2B 总参 / 7.2B 激活，MMLU 64.1，GSM8K 47.5，HumanEval 27.4，MT-Bench 7.60。</li>
-<li><strong>Qwen1.5-7B（稠密）</strong>：7.7B 总参 / 7.7B 激活，MMLU 61.0，GSM8K 62.5，HumanEval 36.0，MT-Bench 7.60。</li>
-<li><strong>Gemma-7B（稠密）</strong>：8.5B 总参 / 7.8B 激活，MMLU 64.6，GSM8K 50.9，HumanEval 32.3。</li>
-<li><strong>DeepSeekMoE 16B</strong>：16.4B 总参 / <strong>仅 2.8B 激活</strong>，MMLU 45.0，GSM8K 18.8，HumanEval 26.8，MT-Bench 6.93。</li>
-<li><strong>Qwen1.5-MoE-A2.7B</strong>：14.3B 总参 / <strong>仅 2.7B 激活</strong>，在激活计算量不足 7B 稠密模型 40% 的情况下，取得了 <strong>MMLU 62.5、GSM8K 61.5、HumanEval 34.2、MT-Bench 7.17</strong> 的亮眼成绩，全面接近 7B 稠密模型水平。</li>
+<li><strong>按训练 token 数（10B–130B）对比</strong>：MoE 在 Training loss、Validation loss (C4) 与 HellaSwag 上全面领先，达到相同 HellaSwag 分数所需 FLOPs 或 token 数减少约 <strong>3 倍</strong>（~3x less FLOPs or tokens）。</li>
+<li><strong>按实际墙钟训练时间（1–7 小时）对比</strong>：即便计入跨卡路由通信开销，MoE 达到同等 HellaSwag 精度依然快约 <strong>2 倍</strong>（~2x faster）。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h3 id="slide-22中国团队早期的-moe-消融研究-deepseek">Slide 22：中国团队早期的 MoE 消融研究 — DeepSeek</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-22.jpg" alt="Slide 22" loading="lazy" /><figcaption>Slide 22</figcaption></figure>
-<p><strong>来自中国团队的早期 MoE 成果 — DeepSeek（Earlier MoE results from Chinese groups - DeepSeek）</strong>：早期工作中也包含非常扎实的受控消融实验，系统验证了 MoE 相较同算力稠密模型的普适优势。</p>
+<h3 id="slide-18-moe-流行的原因三对比稠密模型极具性价比竞争力">Slide 18 · MoE 流行的原因（三）：对比稠密模型极具性价比竞争力</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-18.jpg" alt="Slide 18：主流模型激活参数量与 MMLU 性能散点图" loading="lazy" /><figcaption>Slide 18：主流模型激活参数量与 MMLU 性能散点图</figcaption></figure>
+<p><strong>为什么 MoE 越来越流行？</strong> 第三条理由：<strong>相比同等算力的稠密模型具有极强竞争力</strong>（Highly competitive vs dense equivalents）。</p>
 <ul>
-<li><strong>严格受控消融表（Dense vs Hash Layer vs Switch）</strong>：三者均采用 <strong>0.2B 激活参数量</strong>、完全相同的 <strong>每 2K tokens 2.9T FLOPs</strong> 与 <strong>100B 训练 tokens</strong>（Hash Layer 与 Switch 总参数量为 2.0B，是 Dense 0.2B 的 10 倍）：
+<li><strong>散点图（纵轴为 MMLU 性能，横轴为激活参数量 Activated Parameters，单位十亿）</strong>：
 <ul>
-<li><strong>Pile 验证集 Loss</strong>：Dense <code>2.060</code> → Hash Layer <code>1.932</code> → Switch <code>1.881</code>（越低越好）；</li>
-<li><strong>常识推理与阅读理解</strong>：HellaSwag 从 <code>38.8</code> 大幅跃升至 <code>49.1</code>（+10.3%），PIQA <code>66.8→70.5</code>，ARC-easy <code>41.0→45.9</code>，ARC-challenge <code>26.0→30.2</code>，RACE-middle <code>38.8→43.6</code>；</li>
-<li><strong>代码与知识问答</strong>：HumanEval 从 <code>0.0→2.4</code>，TriviaQA（5-shot EM）从 <code>4.9→8.9</code>（近翻倍），NaturalQuestions 从 <code>1.4→2.5</code>。学习型路由（Switch）全面超越随机哈希路由（Hash Layer）与稠密基线。</li>
+<li>展示了 LLaMA 1（33B、65B）、LLaMA 2（13B、34B、70B）、LLaMA 3（8B、70B）、Mistral 7B、Qwen1.5（32B、72B）、Command R / R+、DeepSeek 67B 等稠密家族，以及 Mixtral 8x7B / 8x22B、DBRX、Grok-1、DeepSeek-V2 等 MoE 模型。</li>
+<li>处于图最左上角帕累托前沿的是 <strong>DeepSeek-V2</strong>（红星）：仅以约 <strong>21B 激活参数</strong>即取得近 79 的 MMLU 成绩，与需要 70B 激活参数的稠密旗舰 LLaMA 3 70B 几乎持平，同时大幅超越激活量相近的 LLaMA 3 8B（66.6）与 Mixtral 8x7B（70.6）。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h3 id="slide-23近期-moe-巅峰成果-deepseek-v3">Slide 23：近期 MoE 巅峰成果 — DeepSeek-V3</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-23.jpg" alt="Slide 23" loading="lazy" /><figcaption>Slide 23</figcaption></figure>
-<p><strong>近期 MoE 成果 — DeepSeek-V3（Recent MoE results – DeepSeek v3）</strong>：</p>
+<h3 id="slide-19-moe-流行的原因四天然适配多设备并行">Slide 19 · MoE 流行的原因（四）：天然适配多设备并行</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-19.jpg" alt="Slide 19：MoE Transformer 编码器跨多设备专家放置与 All-to-All 通信示意" loading="lazy" /><figcaption>Slide 19：MoE Transformer 编码器跨多设备专家放置与 All-to-All 通信示意</figcaption></figure>
+<p><strong>为什么 MoE 越来越流行？</strong> 第四条理由：<strong>能够优雅地并行扩展到大量设备上</strong>（Parallelizable to many devices）。</p>
 <ul>
-<li><strong>图表展示 DeepSeek-V3（蓝斜纹柱，总参 671B / 激活 37B MoE）在六大权威基准上对比 DeepSeek-V2.5、Qwen2.5-72B-Inst、Llama-3.1-405B-Inst、GPT-4o-0513 与 Claude-3.5-Sonnet-1022</strong>：
+<li><strong>左半图（逻辑视角：MoE Transformer Encoder）</strong>：在标准 Transformer 编码器中，交替排列传统前馈网络层与 MoE 稀疏层（内部包含门控模块 Gating 以及 $\mathrm{FFN}_1 \dots \mathrm{FFN}_E$ 共 $E$ 个专家），堆叠 $(N/2)\times$ 组。</li>
+<li><strong>右半图（多卡物理部署视角：with device placement）</strong>：
 <ul>
-<li><strong>MMLU-Pro (EM)</strong>：<code>75.9%</code>（紧随 Claude-3.5-Sonnet 的 78.0%，超越 Llama-3.1-405B 的 73.3% 与 GPT-4o 的 72.6%）；</li>
-<li><strong>GPQA-Diamond (Pass@1)</strong>：<code>59.1%</code>（超越所有开源及 GPT-4o，仅次于 Claude 的 65.0%）；</li>
-<li><strong>MATH 500 (EM)</strong>：<strong><code>90.2%</code></strong>（大幅领先 Qwen2.5-72B 的 80.0% 与 Claude 的 78.3%）；</li>
-<li><strong>AIME 2024 (Pass@1)</strong>：<strong><code>39.2%</code></strong>（遥遥领先第二名 23.3% 与 GPT-4o 的 9.3%）；</li>
-<li><strong>Codeforces (Percentile)</strong>：<strong><code>51.6%</code></strong>（超越所有对比模型）；</li>
-<li><strong>SWE-bench Verified (Resolved)</strong>：<code>42.0%</code>（仅次于 Claude-3.5-Sonnet 的 50.8%，高于 GPT-4o 的 38.8%）。</li>
+<li>数据分片（shard 1 至 shard $E$）分别落在 Device 1 至 Device $E$ 上，每台设备独立持有完整的 Self-Attention 与普通 FFN 副本（数据并行）；</li>
+<li>而在 MoE 层，每个专家 $\mathrm{FFN}_1 \dots \mathrm{FFN}_E$ 按模型并行（专家并行）切分放置在不同设备上，由各卡上的 Gating 决定目标专家后，通过 <strong>All-to-All Dispatch</strong> 将 token 路由到目标设备计算，完成后再经 <strong>All-to-All Combine</strong> 汇聚回原设备继续后续层计算。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h3 id="slide-24为什么-moe-直到近年才真正普及基础设施与稳定性门槛">Slide 24：为什么 MoE 直到近年才真正普及？（基础设施与稳定性门槛）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-24.jpg" alt="Slide 24" loading="lazy" /><figcaption>Slide 24</figcaption></figure>
-<p><strong>为什么 MoE 之前没有更流行？（Why haven't MoEs been more popular?）</strong>：</p>
+<h3 id="slide-20-西方团队的代表性-moe-成果">Slide 20 · 西方团队的代表性 MoE 成果</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-20.jpg" alt="Slide 20：Llama 4 Maverick 与 OpenAI gpt-oss 系列基准成绩对比" loading="lazy" /><figcaption>Slide 20：Llama 4 Maverick 与 OpenAI gpt-oss 系列基准成绩对比</figcaption></figure>
+<p><strong>MoE 已成为性能最强的开源权重模型主力军，且推理速度极快</strong>（MoEs are most of the highest-performance open models, and are quite quick）。</p>
+<ul>
+<li><strong>左表（Llama 4 Maverick 多模态与推理基准及推理成本对比）</strong>：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">类别 / 基准</th>
+<th style="text-align:center">Llama 4 Maverick</th>
+<th style="text-align:center">Gemini 2.0 Flash</th>
+<th style="text-align:center">DeepSeek v3.1</th>
+<th style="text-align:center">GPT-4o</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">推理成本（每百万输入/输出 token，3:1 混合）</td>
+<td style="text-align:center">0.19–0.49 美元</td>
+<td style="text-align:center"><strong>0.17 美元</strong></td>
+<td style="text-align:center">0.48 美元</td>
+<td style="text-align:center">4.38 美元</td>
+</tr>
+<tr>
+<td style="text-align:left">MMMU（图像推理）</td>
+<td style="text-align:center"><strong>73.4</strong></td>
+<td style="text-align:center">71.7</td>
+<td style="text-align:center">无多模态支持</td>
+<td style="text-align:center">69.1</td>
+</tr>
+<tr>
+<td style="text-align:left">MathVista（图像推理）</td>
+<td style="text-align:center"><strong>73.7</strong></td>
+<td style="text-align:center">73.1</td>
+<td style="text-align:center">无多模态支持</td>
+<td style="text-align:center">63.8</td>
+</tr>
+<tr>
+<td style="text-align:left">ChartQA（图像理解）</td>
+<td style="text-align:center"><strong>90.0</strong></td>
+<td style="text-align:center">88.3</td>
+<td style="text-align:center">无多模态支持</td>
+<td style="text-align:center">85.7</td>
+</tr>
+<tr>
+<td style="text-align:left">DocVQA test（图像理解）</td>
+<td style="text-align:center"><strong>94.4</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">无多模态支持</td>
+<td style="text-align:center">92.8</td>
+</tr>
+<tr>
+<td style="text-align:left">LiveCodeBench（编程）</td>
+<td style="text-align:center">43.4</td>
+<td style="text-align:center">34.5</td>
+<td style="text-align:center"><strong>45.8 / 49.2</strong></td>
+<td style="text-align:center">32.3</td>
+</tr>
+<tr>
+<td style="text-align:left">MMLU Pro（推理与知识）</td>
+<td style="text-align:center">80.5</td>
+<td style="text-align:center">77.6</td>
+<td style="text-align:center"><strong>81.2</strong></td>
+<td style="text-align:center">—</td>
+</tr>
+<tr>
+<td style="text-align:left">GPQA Diamond（推理与知识）</td>
+<td style="text-align:center"><strong>69.8</strong></td>
+<td style="text-align:center">60.1</td>
+<td style="text-align:center">68.4</td>
+<td style="text-align:center">53.6</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>右图（Humanity's Last Exam，OpenAI 开源 MoE 模型对比）</strong>：横轴依次为 <code>gpt-oss-120b (with tools)</code> 19.0%、<code>gpt-oss-120b (without tools)</code> 14.9%、<code>gpt-oss-20b (with tools)</code> 17.3%、<code>gpt-oss-20b (without tools)</code> 10.9%、<code>o3 (with tools)</code> 24.9%、<code>o4-mini (with tools)</code> 17.7%、<code>o3-mini (without tools)</code> 13.4%。</li>
+</ul>
+<hr>
+<h3 id="slide-21-早期中文社区-moe-成果qwen">Slide 21 · 早期中文社区 MoE 成果：Qwen</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-21.jpg" alt="Slide 21：Qwen1.5-MoE-A2.7B 与 7B 稠密模型基准及参数量对比表" loading="lazy" /><figcaption>Slide 21：Qwen1.5-MoE-A2.7B 与 7B 稠密模型基准及参数量对比表</figcaption></figure>
+<p>中国的大模型团队在<strong>较小激活参数规模</strong>上也开展了大量 MoE 探索。</p>
+<ul>
+<li><strong>左表（基准性能对比）</strong>：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">Model</th>
+<th style="text-align:center">MMLU</th>
+<th style="text-align:center">GSM8K</th>
+<th style="text-align:center">HumanEval</th>
+<th style="text-align:center">Multilingual</th>
+<th style="text-align:center">MT-Bench</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">Mistral-7B</td>
+<td style="text-align:center">64.1</td>
+<td style="text-align:center">47.5</td>
+<td style="text-align:center">27.4</td>
+<td style="text-align:center">40.0</td>
+<td style="text-align:center">7.60</td>
+</tr>
+<tr>
+<td style="text-align:left">Gemma-7B</td>
+<td style="text-align:center">64.6</td>
+<td style="text-align:center">50.9</td>
+<td style="text-align:center">32.3</td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">-</td>
+</tr>
+<tr>
+<td style="text-align:left">Qwen1.5-7B</td>
+<td style="text-align:center">61.0</td>
+<td style="text-align:center">62.5</td>
+<td style="text-align:center">36.0</td>
+<td style="text-align:center">45.2</td>
+<td style="text-align:center">7.60</td>
+</tr>
+<tr>
+<td style="text-align:left">DeepSeekMoE 16B</td>
+<td style="text-align:center">45.0</td>
+<td style="text-align:center">18.8</td>
+<td style="text-align:center">26.8</td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">6.93</td>
+</tr>
+<tr>
+<td style="text-align:left">Qwen1.5-MoE-A2.7B</td>
+<td style="text-align:center">62.5</td>
+<td style="text-align:center">61.5</td>
+<td style="text-align:center">34.2</td>
+<td style="text-align:center">40.8</td>
+<td style="text-align:center">7.17</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>右表（总参数与激活参数量，单位十亿）</strong>：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">Model</th>
+<th style="text-align:center">#Parameters</th>
+<th style="text-align:center">#(Activated) Parameters</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">Mistral-7B</td>
+<td style="text-align:center">7.2</td>
+<td style="text-align:center">7.2</td>
+</tr>
+<tr>
+<td style="text-align:left">Qwen1.5-7B</td>
+<td style="text-align:center">7.7</td>
+<td style="text-align:center">7.7</td>
+</tr>
+<tr>
+<td style="text-align:left">Gemma-7B</td>
+<td style="text-align:center">8.5</td>
+<td style="text-align:center">7.8</td>
+</tr>
+<tr>
+<td style="text-align:left">DeepSeekMoE 16B</td>
+<td style="text-align:center">16.4</td>
+<td style="text-align:center">2.8</td>
+</tr>
+<tr>
+<td style="text-align:left">Qwen1.5-MoE-A2.7B</td>
+<td style="text-align:center">14.3</td>
+<td style="text-align:center">2.7</td>
+</tr>
+</tbody>
+</table></div>
+<p>可见 <strong>Qwen1.5-MoE-A2.7B</strong> 仅凭 2.7B 激活参数便在多数基准上追平 7B 级稠密模型。</p>
+<hr>
+<h3 id="slide-22-早期中文社区-moe-消融deepseek">Slide 22 · 早期中文社区 MoE 消融：DeepSeek</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-22.jpg" alt="Slide 22：DeepSeekMoE 同算力下 Dense、Hash Layer 与 Switch 消融对比表" loading="lazy" /><figcaption>Slide 22：DeepSeekMoE 同算力下 Dense、Hash Layer 与 Switch 消融对比表</figcaption></figure>
+<p>同时也有非常扎实的严格受控消融实验表明，MoE 在相同计算量下普遍优于稠密模型：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">指标（Metric）</th>
+<th style="text-align:center"># Shot</th>
+<th style="text-align:center">Dense</th>
+<th style="text-align:center">Hash Layer</th>
+<th style="text-align:center">Switch</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">总参数量（# Total Params）</td>
+<td style="text-align:center">N/A</td>
+<td style="text-align:center">0.2B</td>
+<td style="text-align:center">2.0B</td>
+<td style="text-align:center">2.0B</td>
+</tr>
+<tr>
+<td style="text-align:left">激活参数量（# Activated Params）</td>
+<td style="text-align:center">N/A</td>
+<td style="text-align:center">0.2B</td>
+<td style="text-align:center">0.2B</td>
+<td style="text-align:center">0.2B</td>
+</tr>
+<tr>
+<td style="text-align:left">每 2K token FLOPs</td>
+<td style="text-align:center">N/A</td>
+<td style="text-align:center">2.9T</td>
+<td style="text-align:center">2.9T</td>
+<td style="text-align:center">2.9T</td>
+</tr>
+<tr>
+<td style="text-align:left">训练 token 数</td>
+<td style="text-align:center">N/A</td>
+<td style="text-align:center">100B</td>
+<td style="text-align:center">100B</td>
+<td style="text-align:center">100B</td>
+</tr>
+<tr>
+<td style="text-align:left">Pile (Loss) ↓</td>
+<td style="text-align:center">N/A</td>
+<td style="text-align:center">2.060</td>
+<td style="text-align:center">1.932</td>
+<td style="text-align:center"><strong>1.881</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">HellaSwag (Acc.)</td>
+<td style="text-align:center">0-shot</td>
+<td style="text-align:center">38.8</td>
+<td style="text-align:center">46.2</td>
+<td style="text-align:center"><strong>49.1</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">PIQA (Acc.)</td>
+<td style="text-align:center">0-shot</td>
+<td style="text-align:center">66.8</td>
+<td style="text-align:center">68.4</td>
+<td style="text-align:center"><strong>70.5</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">ARC-easy (Acc.)</td>
+<td style="text-align:center">0-shot</td>
+<td style="text-align:center">41.0</td>
+<td style="text-align:center">45.3</td>
+<td style="text-align:center"><strong>45.9</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">ARC-challenge (Acc.)</td>
+<td style="text-align:center">0-shot</td>
+<td style="text-align:center">26.0</td>
+<td style="text-align:center">28.2</td>
+<td style="text-align:center"><strong>30.2</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">RACE-middle (Acc.)</td>
+<td style="text-align:center">5-shot</td>
+<td style="text-align:center">38.8</td>
+<td style="text-align:center">38.8</td>
+<td style="text-align:center"><strong>43.6</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">RACE-high (Acc.)</td>
+<td style="text-align:center">5-shot</td>
+<td style="text-align:center">29.0</td>
+<td style="text-align:center">30.0</td>
+<td style="text-align:center"><strong>30.9</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">HumanEval (Pass@1)</td>
+<td style="text-align:center">0-shot</td>
+<td style="text-align:center">0.0</td>
+<td style="text-align:center">1.2</td>
+<td style="text-align:center"><strong>2.4</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">MBPP (Pass@1)</td>
+<td style="text-align:center">3-shot</td>
+<td style="text-align:center">0.2</td>
+<td style="text-align:center"><strong>0.6</strong></td>
+<td style="text-align:center">0.4</td>
+</tr>
+<tr>
+<td style="text-align:left">TriviaQA (EM)</td>
+<td style="text-align:center">5-shot</td>
+<td style="text-align:center">4.9</td>
+<td style="text-align:center">6.5</td>
+<td style="text-align:center"><strong>8.9</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">NaturalQuestions (EM)</td>
+<td style="text-align:center">5-shot</td>
+<td style="text-align:center">1.4</td>
+<td style="text-align:center">1.4</td>
+<td style="text-align:center"><strong>2.5</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>在完全锁定激活参数（0.2B）、单步 FLOPs（2.9T）与训练量（100B tokens）的前提下，即便仅使用无学习的静态哈希路由（Hash Layer）也大幅优于 Dense，而引入可学习门控的 Switch MoE 在几乎所有任务上进一步拉开差距。</p>
+<hr>
+<h3 id="slide-23-近期-moe-标杆成果deepseek-v3">Slide 23 · 近期 MoE 标杆成果：DeepSeek-V3</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-23.jpg" alt="Slide 23：DeepSeek-V3 与主流开源及闭源旗舰模型基准对比柱状图" loading="lazy" /><figcaption>Slide 23：DeepSeek-V3 与主流开源及闭源旗舰模型基准对比柱状图</figcaption></figure>
+<p>柱状图对比了 <strong>DeepSeek-V3</strong>（蓝斜纹柱）与 DeepSeek-V2.5、Qwen2.5-72B-Inst、Llama-3.1-405B-Inst、GPT-4o-0513 及 Claude-3.5-Sonnet-1022 六大模型的表现：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">基准测试（指标）</th>
+<th style="text-align:center">DeepSeek-V3</th>
+<th style="text-align:center">DeepSeek-V2.5</th>
+<th style="text-align:center">Qwen2.5-72B-Inst</th>
+<th style="text-align:center">Llama-3.1-405B-Inst</th>
+<th style="text-align:center">GPT-4o-0513</th>
+<th style="text-align:center">Claude-3.5-Sonnet-1022</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">MMLU-Pro (EM)</td>
+<td style="text-align:center"><strong>75.9</strong></td>
+<td style="text-align:center">66.2</td>
+<td style="text-align:center">71.6</td>
+<td style="text-align:center">73.3</td>
+<td style="text-align:center">72.6</td>
+<td style="text-align:center">78.0</td>
+</tr>
+<tr>
+<td style="text-align:left">GPQA-Diamond (Pass@1)</td>
+<td style="text-align:center"><strong>59.1</strong></td>
+<td style="text-align:center">41.3</td>
+<td style="text-align:center">49.0</td>
+<td style="text-align:center">51.1</td>
+<td style="text-align:center">49.9</td>
+<td style="text-align:center">65.0</td>
+</tr>
+<tr>
+<td style="text-align:left">MATH 500 (EM)</td>
+<td style="text-align:center"><strong>90.2</strong></td>
+<td style="text-align:center">74.7</td>
+<td style="text-align:center">80.0</td>
+<td style="text-align:center">73.8</td>
+<td style="text-align:center">74.6</td>
+<td style="text-align:center">78.3</td>
+</tr>
+<tr>
+<td style="text-align:left">AIME 2024 (Pass@1)</td>
+<td style="text-align:center"><strong>39.2</strong></td>
+<td style="text-align:center">16.7</td>
+<td style="text-align:center">23.3</td>
+<td style="text-align:center">23.3</td>
+<td style="text-align:center">9.3</td>
+<td style="text-align:center">16.0</td>
+</tr>
+<tr>
+<td style="text-align:left">Codeforces (Percentile)</td>
+<td style="text-align:center"><strong>51.6</strong></td>
+<td style="text-align:center">35.6</td>
+<td style="text-align:center">24.8</td>
+<td style="text-align:center">25.3</td>
+<td style="text-align:center">23.6</td>
+<td style="text-align:center">20.3</td>
+</tr>
+<tr>
+<td style="text-align:left">SWE-bench Verified (Resolved)</td>
+<td style="text-align:center"><strong>42.0</strong></td>
+<td style="text-align:center">22.6</td>
+<td style="text-align:center">23.8</td>
+<td style="text-align:center">24.5</td>
+<td style="text-align:center">38.8</td>
+<td style="text-align:center">50.8</td>
+</tr>
+</tbody>
+</table></div>
+<p>DeepSeek-V3 在所有开源模型中全面领先，在数学（MATH 500、AIME 2024）与算法竞赛（Codeforces）上显著超越 GPT-4o 与 Claude-3.5-Sonnet。</p>
+<hr>
+<h3 id="slide-24-为何-moe-此前未能更早普及">Slide 24 · 为何 MoE 此前未能更早普及？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-24.jpg" alt="Slide 24：MoE 基础设施复杂度引用与训练不稳定发散曲线" loading="lazy" /><figcaption>Slide 24：MoE 基础设施复杂度引用与训练不稳定发散曲线</figcaption></figure>
+<p>尽管优势显著，MoE 过去存在两大门槛：</p>
 <ol>
-<li><strong>基础设施复杂，且优势高度依赖多节点集群（Infrastructure is complex / advantages on multi node）</strong> <code>[Fedus et al. 2022]</code>：
+<li><strong>基础设施复杂，且优势高度依赖多节点集群</strong>（Infrastructure is complex / advantages on multi node）：
 <ul>
-<li>论文引文精译：<em>“在宏观层面上，当拥有大量加速器（如 GPU/TPU）以承载稀疏化带来的海量额外参数时，稀疏性才具有显著价值。通常模型采用数据并行训练，不同机器处理不同的数据切片；如今这些机器可以同时各自托管一部分独特的模型参数（即专家）。因此，稀疏模型最适合<strong>使用数据并行大规模训练</strong>和/或<strong>高吞吐多机部署</strong>的场景——多台机器联合起来才装得下全部参数。”</em>（若在单机单卡内存受限场景，MoE 反而因巨额静态显存占用而丧失优势。）</li>
+<li><strong>引用框（Fedus et al. 2022）完整中译</strong>：“从宏观来看，只有当你拥有大量加速器（如 GPU/TPU）来承载稀疏性带来的全部额外参数时，稀疏模型才具备优势。通常模型采用数据并行训练，不同机器处理不同的训练/推理数据分片；现在，这些处理不同数据分片的机器可以同时用来托管更多的模型参数。因此，稀疏模型非常适合采用数据并行训练，以及/或者在推理服务时具备高吞吐量需求的场景——即在能够容纳全部参数的多台机器上进行训练与部署。”</li>
 </ul>
 </li>
-<li><strong>训练目标具有启发式色彩，且容易出现训练不稳定（Training objectives are somewhat heuristic and sometimes unstable）</strong> <code>[Zoph et al. 2022]</code>：
+<li><strong>训练目标带有启发式色彩，且有时极不稳定</strong>（Training objectives are somewhat heuristic and sometimes unstable）：
 <ul>
-<li>底部左右两图对比了 ST-MoE 训练损失曲线：左侧未稳定化训练的稀疏模型在约 14,000 步时发生剧烈 Loss 尖峰爆炸（飙升至 350 以上），而右侧经过稳定性工程修复后才能平稳收敛至 2.0 以下。</li>
+<li><strong>底部曲线图（引自 Zoph et al. 2022）</strong>：原文标注“稀疏模型经常遭受比标准稠密激活 Transformer 更严重的训练不稳定问题（Figure 1）”。左图显示训练损失在约 14,000 步时突然从低位垂直飙升至 350 以上并彻底发散；右图为稳定收敛的正常训练损失曲线（平滑降至约 1.8）。</li>
 </ul>
 </li>
 </ol>
 <hr>
-<h3 id="slide-25moe-的典型结构形态">Slide 25：MoE 的典型结构形态</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-25.jpg" alt="Slide 25" loading="lazy" /><figcaption>Slide 25</figcaption></figure>
-<p><strong>MoE 通常长什么样？（What MoEs generally look like）</strong>：</p>
+<h2 id="三moe-架构设计与路由机制slide-2535">三、MoE 架构设计与路由机制（Slide 25–35）</h2>
+<h3 id="slide-25-moe-的常见架构形态">Slide 25 · MoE 的常见架构形态</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-25.jpg" alt="Slide 25：MLP 替换为 MoE 与注意力头 MoE（ModuleFormer/JetMoE）对比" loading="lazy" /><figcaption>Slide 25：MLP 替换为 MoE 与注意力头 MoE（ModuleFormer/JetMoE）对比</figcaption></figure>
 <ul>
-<li><strong>左侧 — 常见做法：仅将 MLP/FFN 替换为 MoE 层（Typical: replace MLP with MoE layer）</strong>：
+<li><strong>典型形态：将 MLP（FFN）替换为 MoE 层</strong>（Typical: replace MLP with MoE layer）：
 <ul>
-<li>注意力层（Self-Attention）保持所有 token 共享且稠密计算，仅在随后的前馈网络位置引入稀疏路由的 <code>FFN 1 ... FFN 4</code>。绝大多数主流 MoE 模型（Switch、Mixtral、DeepSeek、Qwen-MoE、Llama 4）均采用此范式。</li>
+<li>左图展示标准稀疏 Transformer 架构，仅对 Self-Attention 之后的 FFN 子层执行稀疏路由（如 <code>&quot;The&quot;</code> 路由至 FFN 2，<code>&quot;Dog&quot;</code> 路由至 FFN 1），Self-Attention 层仍保持稠密。</li>
 </ul>
 </li>
-<li><strong>右侧 — 较少见探索：注意力头也采用 MoE（Less common: MoE for attention heads）</strong> <code>[ModuleFormer, JetMoE]</code>：
+<li><strong>较少见的形态：对注意力头也使用 MoE</strong>（Less common: MoE for attention heads）：
 <ul>
-<li>不仅对 MLP 层做稀疏路由（<code>MLP 1..4 + Router</code>），也对多头注意力层的不同注意力头或投影组（<code>Att 1..4 + Router</code>）执行条件路由。但因为注意力层的 KV Cache 管理与硬件张量形态在动态稀疏下更难优化，此方案目前尚未成为工业界主流。</li>
+<li>右图（引自 <code>ModuleFormer</code>, <code>JetMoE</code>）在同一个 Transformer 块中，不仅对上方 <code>MLP 1–4</code> 引入 Router，还对下方的注意力子层 <code>Att 1–4</code> 引入独立 Router，实现注意力和前馈网络的双重稀疏路由。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h3 id="slide-26moe-架构设计的三大核心可变维度">Slide 26：MoE 架构设计的三大核心可变维度</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-26.jpg" alt="Slide 26" loading="lazy" /><figcaption>Slide 26</figcaption></figure>
-<p><strong>MoE 的核心设计变体（MoE – what varies?）</strong>：后续课程将围绕以下三个关键维度展开深入剖析：</p>
+<h3 id="slide-26-moe-的核心设计维度">Slide 26 · MoE 的核心设计维度</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-26.jpg" alt="Slide 26：MoE 设计的三大可变维度" loading="lazy" /><figcaption>Slide 26：MoE 设计的三大可变维度</figcaption></figure>
+<p>不同 MoE 架构之间主要在以下三个维度存在差异（MoE – what varies?）：</p>
+<ul>
+<li><strong>路由函数</strong>（Routing function）</li>
+<li><strong>专家规模与切分粒度</strong>（Expert sizes）</li>
+<li><strong>训练目标</strong>（Training objectives）</li>
+</ul>
+<hr>
+<h3 id="slide-27-路由函数总览">Slide 27 · 路由函数总览</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-27.jpg" alt="Slide 27：Token 选专家、专家选 Token 与全局优化路由矩阵示意图" loading="lazy" /><figcaption>Slide 27：Token 选专家、专家选 Token 与全局优化路由矩阵示意图</figcaption></figure>
+<p>绝大多数路由算法归根结底都是在亲和度分数矩阵（行为专家 E1–E5，列为 token T1–T3）上做“<strong>选择 Top-K</strong>”（choose top k）。引自 <code>[Fedus et al. 2022]</code>，分为三大范式：</p>
 <ol>
-<li><strong>路由函数（Routing function）</strong>：如何将 token 分配给专家（Token 选择专家 vs 专家选择 token vs 全局优化、Top-$k$ 门控细节等）；</li>
-<li><strong>专家粒度与尺寸（Expert sizes）</strong>：粗粒度少数大专家 vs 细粒度（Fine-grained）大量小专家 + 共享专家（Shared Experts）；</li>
-<li><strong>训练目标与负载均衡（Training objectives）</strong>：如何在离散不可微路由下优化，以及如何避免路由坍缩并维持硬件负载均衡。</li>
+<li><strong>Token 选专家</strong>（Token chooses expert，左图）：沿每一列（每个 token）独立选出得分最高的 Top-K 个专家。</li>
+<li><strong>专家选 Token</strong>（Expert chooses token，中图）：沿每一行（每个专家）独立选出得分最高的 Top-K 个 token（天然保证每个专家负载绝对均衡，但存在部分 token 被跳过或因果泄露风险）。</li>
+<li><strong>基于优化的全局路由</strong>（Global routing via optimization，右图）：把整个专家–token 亲和度矩阵视作全局指派问题（如线性规划/最优传输），统一决定全局分配方案。</li>
 </ol>
 <hr>
-<h3 id="slide-27路由函数总览-三大路由范式">Slide 27：路由函数总览 — 三大路由范式</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-27.jpg" alt="Slide 27" loading="lazy" /><figcaption>Slide 27</figcaption></figure>
-<p><strong>路由函数总览（Routing function - overview）</strong>：绝大多数路由算法最终都归结为某种形式的“选出前 $k$ 个（choose top $k$）” <code>[Fedus et al. 2022]</code>：</p>
-<p>图中以行代表专家（E1–E5）、列代表 Token（T1–T3）的亲和度矩阵展示三类范式：</p>
-<ol>
-<li><strong>Token 选择专家（Token chooses expert，按列取 Top-$K$）</strong>：每个 token 独立从所有专家中选出分数最高的 $K$ 个专家（最主流范式）。缺点：可能出现多个 token 同时涌向同一个热门专家，导致负载不均甚至溢出丢弃（Token Dropping）。</li>
-<li><strong>专家选择 Token（Expert chooses token，按行取 Top-$K$，即 Expert Choice）</strong>：每个专家固定从当前批次中选择分数最高的 $K$ 个 token。优点：天然实现绝对完美的专家负载均衡，无需辅助均衡损失；缺点：不同 token 被选中的次数不均（某些重要 token 可能一次都未被选中，或自回归推理时因跨未来 token 破坏因果性而难以部署）。</li>
-<li><strong>基于优化的全局路由（Global routing via optimization）</strong>：将整个批次的 token-expert 匹配视为全局最优传输/线性指派问题统一求解分配方案。</li>
-</ol>
-<hr>
-<h3 id="slide-28token-choice-vs-expert-choice-消融对比">Slide 28：Token Choice vs Expert Choice 消融对比</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-28.jpg" alt="Slide 28" loading="lazy" /><figcaption>Slide 28</figcaption></figure>
-<p><strong>路由类型对比（Routing type）</strong>：几乎所有现代 MoE 都采用标准的 <strong>Token Choice Top-$k$</strong> 路由。近期来自 OLMoE 等工作进行了严格消融：</p>
+<h3 id="slide-28-路由类型对比token-choice-vs-expert-choice">Slide 28 · 路由类型对比：Token Choice vs Expert Choice</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-28.jpg" alt="Slide 28：OLMoE 中 Token Choice（TC）与 Expert Choice（EC）消融曲线" loading="lazy" /><figcaption>Slide 28：OLMoE 中 Token Choice（TC）与 Expert Choice（EC）消融曲线</figcaption></figure>
+<p>几乎所有主流 MoE 都采用标准的“<strong>Token 选择 Top-K</strong>”（token choice topk）路由。四组消融曲线（横轴为训练 token 数 10B–200B）对比了 <strong>TC</strong>（Token Choice，粉线）与 <strong>EC</strong>（Expert Choice，蓝线）：</p>
 <ul>
-<li><strong>四联图（TC 粉线 = Token Choice vs EC 蓝线 = Expert Choice，横轴 10B–200B Tokens）</strong>：
-<ul>
-<li><strong>Training loss &amp; Validation loss (C4)</strong>：TC 的训练与验证损失全程显著低于 EC（尽管 TC 在训练中出现过一次短暂的尖峰毛刺但迅速恢复）；</li>
-<li><strong>HellaSwag</strong>：200B tokens 时 TC 接近 59%，明显高于 EC 的约 54%；</li>
-<li><strong>MMLU Var</strong>：TC 也整体略高于 EC。</li>
-</ul>
-</li>
-<li><strong>工程结论</strong>：除了在训练与下游评测上更强外，Expert Choice 在解码推理阶段无法提前看到后续 token 而存在根本性的因果泄漏/批大小耦合限制，因此工业界几乎清一色采用 Token Choice Top-$k$。</li>
+<li><strong>Training loss</strong>：TC 的训练损失略低于 EC（图中约 175B 处出现一次尖峰后迅速恢复）；</li>
+<li><strong>Validation loss (C4)</strong>：TC 在整个 200B 训练过程中稳定优于 EC；</li>
+<li><strong>HellaSwag</strong>：TC 达到近 59%，显著领先 EC（约 54%）；</li>
+<li><strong>MMLU Var</strong>：TC 在后期（100B–200B）同样保持优势（超过 30.5%）。</li>
 </ul>
 <hr>
-<h3 id="slide-29常见路由变体详解-top-k-与哈希路由">Slide 29：常见路由变体详解 — Top-$k$ 与哈希路由</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-29.jpg" alt="Slide 29" loading="lazy" /><figcaption>Slide 29</figcaption></figure>
-<p><strong>常见路由变体详解（Common routing variants in detail）</strong> <code>[Fedus et al. 2022]</code>：</p>
+<h3 id="slide-29-常见路由变体详解top-k-与哈希路由">Slide 29 · 常见路由变体详解：Top-K 与哈希路由</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-29.jpg" alt="Slide 29：Top-2 路由与 Hash 路由结构图及典型模型 k 值列表" loading="lazy" /><figcaption>Slide 29：Top-2 路由与 Hash 路由结构图及典型模型 k 值列表</figcaption></figure>
+<p>引自 <code>[Fedus et al. 2022]</code>，展示两类最常见的路由方式：</p>
 <ol>
-<li><strong>Top-$k$ 路由（Top-k）</strong>：目前<strong>绝大多数</strong> MoE 模型采用的标准方案（如图顶部展示 Top-2 Routing：<code>&quot;The&quot;</code> 以 $p=0.65$ 路由至 FFN 1、$p=0.30$ 路由至 FFN 4；<code>&quot;Dog&quot;</code> 以 $p=0.80$ 路由至 FFN 3、$p=0.15$ 路由至 FFN 1，输出按概率加权相加）：
+<li><strong>Top-K 路由</strong>（绝大多数 MoE 采用）：
 <ul>
-<li>各代表模型的激活专家数 $k$：
+<li>上图（Top-2 Routing）示意：token <code>&quot;The&quot;</code> 经 Router 计算概率后以 $p = 0.65$ 路由至 FFN 1、以 $p = 0.3$ 路由至 FFN 4，两路专家输出分别乘以对应门控概率后相加并进入 Add + Normalize；token <code>&quot;Dog&quot;</code> 则以 $p = 0.8$ 路由至 FFN 1、以 $p = 0.15$ 路由至 FFN 3。</li>
+<li><strong>典型模型激活专家数 $k$</strong>：
 <ul>
-<li><strong>Switch Transformer</strong>（$k=1$）</li>
-<li><strong>GShard</strong>（$k=2$）、<strong>Grok</strong>（$k=2$）、<strong>Mixtral</strong>（$k=2$）</li>
-<li><strong>Qwen</strong>（$k=4$）、<strong>DBRX</strong>（$k=4$）</li>
-<li><strong>DeepSeek</strong>（$k=7$，注：V1 含 6 路由+2 共享、V2 6 路由+2 共享、V3 8 路由+1 共享）</li>
+<li>Switch Transformer（$k = 1$）</li>
+<li>GShard（$k = 2$）、Grok（$2$）、Mixtral（$2$）</li>
+<li>Qwen（$4$）、DBRX（$4$）</li>
+<li>DeepSeek（$7$）</li>
 </ul>
 </li>
 </ul>
 </li>
-<li><strong>哈希路由（Hashing / Hash Routing）</strong>：
+<li><strong>哈希路由</strong>（Hashing，常见基线方法）：
 <ul>
-<li>使用确定的静态哈希函数（如直接根据 token ID 取模或预定义映射）将 token 固定映射至某个专家（图中 <code>&quot;The&quot;</code> 固定进 FFN 2，<code>&quot;Dog&quot;</code> 固定进 FFN 4）。</li>
-<li>无需学习路由器权重且完全无门控参数开销，常作为验证路由学习有效性的<strong>通用基线（Common baseline）</strong>。</li>
+<li>下图（Hash Routing）示意：不使用可学习的 Router，直接通过确定性哈希函数（Hash Function）将 token 映射至固定专家（如 <code>&quot;The&quot;</code> → FFN 2，<code>&quot;Dog&quot;</code> → FFN 4），无门控加权步骤。</li>
 </ul>
 </li>
 </ol>
 <hr>
-<h3 id="slide-30其他历史与优化类路由方法">Slide 30：其他历史与优化类路由方法</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-30.jpg" alt="Slide 30" loading="lazy" /><figcaption>Slide 30</figcaption></figure>
-<p><strong>其他路由方法（Other routing methods）</strong> <code>[Fedus et al. 2022]</code>：</p>
+<h3 id="slide-30-其他路由方法强化学习与线性指派">Slide 30 · 其他路由方法：强化学习与线性指派</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-30.jpg" alt="Slide 30：强化学习路由与 BASE 线性指派路由结构图" loading="lazy" /><figcaption>Slide 30：强化学习路由与 BASE 线性指派路由结构图</figcaption></figure>
+<p>引自 <code>[Fedus et al. 2022]</code>，介绍两类历史或学术界探索的路由机制：</p>
 <ol>
-<li><strong>使用强化学习学习路由（RL to learn routes）</strong>：
+<li><strong>强化学习路由</strong>（RL to learn routes）：
 <ul>
-<li>路由器将选路概率分布视为策略（Policy），通过 REINFORCE 策略梯度（$\mathrm{Loss} \mathrel{+}= -\log(p) \cdot R$）更新路由参数。</li>
-<li>最早见于 Bengio 等人 2013 年的早期探索，由于梯度方差过大、训练复杂，<strong>目前已不常用</strong>。</li>
+<li>见于最早期的条件计算研究（如 Bengio 2013），现已较少使用。</li>
+<li>上图（Reinforcement Learning）示意：Router 按概率分布采样单个专家（如 <code>&quot;The&quot;</code> 选中 FFN 2，<code>&quot;Dog&quot;</code> 选中 FFN 1），再通过策略梯度项 $\text{Loss} \mathrel{+}= -\log(p) \cdot R$ 根据奖励 $R$ 反传更新路由器。</li>
 </ul>
 </li>
-<li><strong>求解匹配问题（Solve a matching problem / BASE Routing）</strong>：
+<li><strong>求解匹配问题 / 线性指派路由</strong>（Solve a matching problem / Linear assignment for routing）：
 <ul>
-<li>路由器输出亲和度矩阵后，在批次内求解一个<strong>线性指派（Linear assignment）</strong>最大化问题（如 Clark et al. 2022 的 BASE Layers / S-BASE），在保证每个专家分配到等量 token 的同时最大化总亲和分。因引入额外组合优化求解开销且非因果批依赖，工业界较少采用。</li>
+<li>见于 Clark '22（BASE Layers）等论文。</li>
+<li>下图（BASE Routing）示意：Router 在整个批次上构建亲和度矩阵并求解<strong>线性指派问题</strong>（Solve Linear Assignment），确保 token 与专家之间满足全局负载均衡的一对一或定额匹配（如 <code>&quot;The&quot;</code> 配 FFN 1、<code>&quot;Dog&quot;</code> 配 FFN 3）。</li>
 </ul>
 </li>
 </ol>
 <hr>
-<h3 id="slide-31top-k-路由的数学细节">Slide 31：Top-$K$ 路由的数学细节</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-31.jpg" alt="Slide 31" loading="lazy" /><figcaption>Slide 31</figcaption></figure>
-<p><strong>Top-$K$ 路由详解（Top-K routing in detail）</strong> <code>[Dai et al. 2024]</code>：绝大多数论文都在使用经典的 Top-$k$ 路由，其精确数学形式如下：</p>
+<h3 id="slide-31-top-k-路由的数学细节">Slide 31 · Top-K 路由的数学细节</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-31.jpg" alt="Slide 31：DeepSeek V1-2 与 Mixtral/DBRX/DeepSeek V3 的 Top-K 门控数学公式" loading="lazy" /><figcaption>Slide 31：DeepSeek V1-2 与 Mixtral/DBRX/DeepSeek V3 的 Top-K 门控数学公式</figcaption></figure>
+<p>绝大多数论文都沿用经典 Top-K 路由。其具体计算流程如下（引自 <code>[Dai et al. 2024]</code>）：</p>
 <p>\[
 \mathbf{h}_t^l = \sum_{i=1}^{N} \left( g_{i,t}\, \mathrm{FFN}_i(\mathbf{u}_t^l) \right) + \mathbf{u}_t^l
 \]</p>
 <p>\[
-g_{i,t} = \begin{cases} s_{i,t}, & s_{i,t} \in \mathrm{Topk}(\{s_{j,t} \mid 1 \le j \le N\},\, K), \\ 0, & \text{otherwise}, \end{cases}
+g_{i,t} = \begin{cases}
+s_{i,t}, & s_{i,t} \in \mathrm{Topk}(\{s_{j,t} \mid 1 \le j \le N\}, K), \\
+0, & \text{otherwise},
+\end{cases}
 \]</p>
 <p>\[
-s_{i,t} = \mathrm{Softmax}_i \left( (\mathbf{u}_t^l)^\top \mathbf{e}_i^l \right)
+s_{i,t} = \mathrm{Softmax}_i\!\left({\mathbf{u}_t^l}^\top \mathbf{e}_i^l\right)
 \]</p>
 <ul>
-<li><strong>关键组件标注</strong>：
+<li><strong>左侧标注解析</strong>：
 <ul>
-<li>$\mathbf{u}_t^l$ 为第 $l$ 层第 $t$ 个 token 的输入隐状态，$\mathbf{e}_i^l$ 为第 $i$ 个专家的质心/门控向量；</li>
-<li>$s_{i,t}$ 由<strong>逻辑回归器 / 线性门控 + Softmax（Gates selected by a logistic regressor）</strong>计算得到；</li>
-<li>$g_{i,t}$ 为最终门控权重（Gating），仅保留前 $K$ 大得分对应的专家输出并置零其余项。</li>
+<li>$g_{i,t}$ 为<strong>门控权重</strong>（Gating）；</li>
+<li>$s_{i,t}$ 由一个<strong>逻辑回归分类器</strong>（logistic regressor，输入隐状态 $\mathbf{u}_t^l$ 与专家质心向量 $\mathbf{e}_i^l$ 做内积后取 Softmax）计算得到。</li>
 </ul>
 </li>
-<li><strong>细节流派差异（右侧批注）</strong>：
+<li><strong>右侧两类实现顺序差异</strong>：
 <ul>
-<li><strong>先 Softmax 后 Top-$K$（不重归一化）</strong>：这是 <strong>DeepSeek（V1–V2）</strong> 路由器所采用的方式（<strong>Grok、Qwen</strong> 早期或部分版本也类似）；</li>
-<li><strong>先 Top-$K$ 后 Softmax（或对 Top-$K$ 权重重归一化）</strong>：<strong>Mixtral、DBRX</strong> 先取 Top-$K$ logits 再做 Softmax，而 <strong>DeepSeek-V3</strong> 则对选出的 Top-$K$ Sigmoid 分数执行归一化。</li>
-</ul>
-</li>
-</ul>
-<hr>
-<h3 id="slide-32细粒度专家切分与共享专家隔离deepseekmoe-qwen">Slide 32：细粒度专家切分与共享专家隔离（DeepSeekMoE / Qwen）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-32.jpg" alt="Slide 32" loading="lazy" /><figcaption>Slide 32</figcaption></figure>
-<p><strong>来自 DeepSeek 等中国大模型团队的近期架构革新（Recent variations from DeepSeek and other Chinese LMs）</strong>：使用<strong>尺寸更小、数量更多的细粒度专家，外加少数始终激活的共享专家</strong>（广泛应用于 DeepSeek / Qwen，共享专家概念最早源于 DeepSpeed-MoE）。</p>
-<ul>
-<li><strong>架构演化三步图</strong>：
-<ul>
-<li><strong>(a) 传统 Top-2 路由（Conventional Top-2 Routing）</strong>：有 $N$ 个大专家，每次激活 $K=2$ 个。由于路由组合受限，不同专家容易各自重复学习通用知识（知识冗余），且单个大专家内部包含过多混杂概念（知识混合）。</li>
-<li><strong>(b) + 细粒度专家切分（Fine-grained Expert Segmentation）</strong>：将每个大专家的隐藏层维度缩小为原来的 $1/m$，专家总数增至 $2N$（或 $mN$），同时激活数等比例提升至 $K=4$（或 $mK$）。总参数量与总激活 FLOPs 保持不变，但组合灵活性呈指数级暴涨，专家专业化程度大幅提高。</li>
-<li><strong>(c) + 共享专家隔离（Shared Expert Isolation, DeepSeekMoE）</strong>：划出 $N_s$ 个<strong>共享专家（图中绿色专家 1）</strong>绕过路由器对所有 token <strong>始终激活</strong>，专门吸收跨领域通用知识（语法、基础事实等）；其余路由器分配的<strong>路由专家（蓝色专家 $2..2N$）</strong>则可彻底卸下通用知识负担，专注极细粒度的领域特化（激活路由数降至 $K=3$ 以保持总算力恒定）。</li>
+<li><strong>先 Softmax 再 Top-K</strong>：这是 <strong>DeepSeek (V1–V2)</strong> 的路由器写法（Grok、Qwen 也采用此写法）；</li>
+<li><strong>先 Top-K 再 Softmax（或归一化）</strong>：<strong>Mixtral、DBRX、DeepSeek V3</strong> 则是在取 Top-K 之后再执行 Softmax/归一化。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h3 id="slide-33deepseekmoe-的细粒度与共享专家消融实验">Slide 33：DeepSeekMoE 的细粒度与共享专家消融实验</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-33.jpg" alt="Slide 33" loading="lazy" /><figcaption>Slide 33</figcaption></figure>
-<p><strong>来自 DeepSeek 论文的多项消融实验（Various ablations from the DeepSeek paper）</strong>：<strong>更多（更细粒度）的专家以及共享专家的引入，总体上都带来了显著增益</strong>。</p>
+<h3 id="slide-32-deepseek-等中文大模型的新变体细粒度切分与共享专家">Slide 32 · DeepSeek 等中文大模型的新变体：细粒度切分与共享专家</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-32.jpg" alt="Slide 32：传统 Top-2、细粒度专家切分与 DeepSeekMoE 共享专家隔离演进图" loading="lazy" /><figcaption>Slide 32：传统 Top-2、细粒度专家切分与 DeepSeekMoE 共享专家隔离演进图</figcaption></figure>
+<p>近期来自 DeepSeek 与其他中文大模型的核心改进：<strong>采用更小、数量更多的细粒度专家，外加少数始终激活的共享专家</strong>（Smaller, larger number of experts + a few shared experts that are always on）。</p>
 <ul>
-<li><strong>Figure 3（严格等总参、等激活参数消融柱状图）</strong>：纵轴为归一化性能（Normalized Performance），对比四组总参数量与激活计算量完全相等的配置：
-<ol>
-<li><code>0 shared + 2/16 routed</code>（经典 <strong>GShard</strong> 配置，深蓝柱）；</li>
-<li><code>1 shared + 1/15 routed</code>（仅加入<strong>共享专家隔离</strong>，橙柱）：在 HellaSwag、ARC-easy、TriviaQA（0.61→0.85）、NaturalQuestions（0.56→0.79）上带来巨大飞跃；</li>
-<li><code>1 shared + 3/31 routed</code>（进一步加入<strong>细粒度切分</strong>，绿柱）：全面继续提升；</li>
-<li><code>1 shared + 7/63 routed</code>（<strong>更细粒度切分</strong>，红柱）：在 HellaSwag、PIQA、ARC-easy、ARC-challenge、TriviaQA、NaturalQuestions <strong>全部六项基准上取得最高分（1.0）</strong>。</li>
-</ol>
+<li><strong>演进架构图三步对比</strong>：
+<ul>
+<li><strong>(a) Conventional Top-2 Routing（传统 Top-2 路由）</strong>：$N$ 个标准尺寸的路由专家，Router 为每个 token 激活 $K = 2$ 个专家。</li>
+<li><strong>(b) + Fine-grained Expert Segmentation（+ 细粒度专家切分）</strong>：将每个专家中间维度减半、总专家数翻倍至 $2N$，Router 激活 $K = 4$ 个更小的专家——总参数量与单步 FLOPs 严格不变，但专家组合空间呈指数级暴增。</li>
+<li><strong>(c) + Shared Expert Isolation (DeepSeekMoE)（+ 共享专家隔离）</strong>：划出绿色模块作为<strong>共享专家</strong>（Shared Expert），绕过 Router 对每个 token 恒定激活，用于捕获跨上下文通用知识；其余路由专家（蓝色）相应减少激活数（如 $K = 3$），专注于高度专业化的细粒度知识。</li>
+</ul>
+</li>
+<li><strong>右下角注记</strong>：该设计广泛用于 DeepSeek 与 Qwen 系列，最早源头可追溯至 <strong>DeepSpeed-MoE</strong>。</li>
+</ul>
+<hr>
+<h3 id="slide-33-deepseekmoe-论文中的架构消融实验">Slide 33 · DeepSeekMoE 论文中的架构消融实验</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-33.jpg" alt="Slide 33：DeepSeekMoE 共享专家与细粒度切分的归一化性能消融柱状图" loading="lazy" /><figcaption>Slide 33：DeepSeekMoE 共享专家与细粒度切分的归一化性能消融柱状图</figcaption></figure>
+<p>整体来看，<strong>更多细粒度专家</strong>与<strong>共享专家</strong>普遍都有助于提升模型性能（More experts, shared experts all seem to generally help）。</p>
+<ul>
+<li><strong>Figure 3（DeepSeekMoE 消融柱状图）</strong>：所有对比模型均严格保持相同的总参数量与激活参数量，纵轴为相对于最优配置的归一化性能（Normalized Performance），横轴涵盖 HellaSwag、PIQA、ARC-easy、ARC-challenge、TriviaQA、NaturalQuestions 六项评测：
+<ul>
+<li><strong>蓝柱</strong>：0 共享专家 + 16 选 2 路由专家（GShard 基线）——在知识密集型问答 TriviaQA（约 0.61）与 NaturalQuestions（约 0.56）上明显偏低；</li>
+<li><strong>橙柱</strong>：1 共享专家 + 15 选 1 路由专家（+ 共享专家隔离）——TriviaQA 跃升至约 0.85，NaturalQuestions 跃升至约 0.79；</li>
+<li><strong>绿柱</strong>：1 共享专家 + 31 选 3 路由专家（+ 细粒度专家切分）——各项任务继续显著抬升；</li>
+<li><strong>红柱</strong>：1 共享专家 + 63 选 7 路由专家（+ 更细粒度专家切分）——在全部 6 个基准上均取得最高分（归一化值 1.0）。</li>
+</ul>
 </li>
 </ul>
 <hr>
-<h3 id="slide-34olmoe-的反向消融发现细粒度有效共享专家未见增益">Slide 34：OLMoE 的反向消融发现（细粒度有效，共享专家未见增益）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-34.jpg" alt="Slide 34" loading="lazy" /><figcaption>Slide 34</figcaption></figure>
-<p><strong>来自 OLMoE 的消融实验（Ablations from OLMoE）</strong>：<strong>细粒度专家带来了明显收益，但在 OLMoE 的设定下，共享专家并未产生增益</strong>。</p>
+<h3 id="slide-34-olmoe-的对照消融实验">Slide 34 · OLMoE 的对照消融实验</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-34.jpg" alt="Slide 34：OLMoE 关于共享专家与细粒度专家数量的训练与评测曲线" loading="lazy" /><figcaption>Slide 34：OLMoE 关于共享专家与细粒度专家数量的训练与评测曲线</figcaption></figure>
+<p>来自 <strong>OLMoE</strong> 的消融结论呈现出细微差别：<strong>细粒度专家带来显著收益，但共享专家未见增益</strong>（Gains from fine-grained experts, none from shared experts）。</p>
 <ul>
-<li><strong>上排图（共享专家消融：32 routed 粉线 vs 31 routed + 1 shared 蓝线，0–130B tokens）</strong>：在 Training loss、Validation loss (C4)、HellaSwag 与 MMLU Var 四项指标上，引入 1 个共享专家反而与无共享专家的 32 路由专家几乎完全重合（HellaSwag 甚至微弱落后），未体现出 DeepSeekMoE 报告的明显提升。</li>
-<li><strong>下排图（细粒度专家数量消融：8 experts 深蓝 vs 32 experts 浅蓝 vs 64 experts 粉线，保持激活计算量一致）</strong>：将专家从 8 个细分为 32 个、64 个时，Training/Validation loss 显著下降，HellaSwag 与 MMLU Var 显著攀升（从 8→32 增益最大，32→64 仍有稳步提升）。</li>
-<li><em>课程启发</em>：学术界对“共享专家”的必要性尚存不同实验结论（可能与总参数规模、超参配比或路由粒度有关），但“细粒度专家切分”则是各方高度一致的正向规律。</li>
+<li><strong>上排四图（共享专家消融：32 路由专家 vs 31 路由 + 1 共享专家）</strong>：在 10B–130B token 训练过程中，两条曲线在 Training loss、Validation loss (C4)、HellaSwag 与 MMLU Var 上几乎完全重合，纯 32 路由专家（粉线）在 HellaSwag 上甚至略优于含 1 个共享专家的配置（蓝线）。</li>
+<li><strong>下排四图（专家粒度消融：8 专家 vs 32 专家 vs 64 专家）</strong>：保持总参数与激活计算量一致，将专家细分为 32 个（浅蓝）和 64 个（粉红）后，相比 8 专家（深蓝）在所有指标上全面胜出，其中 <strong>64 专家</strong>在 MMLU Var（超 37%）与 HellaSwag 上表现最佳。</li>
 </ul>
 <hr>
-<h3 id="slide-35主流-moe-模型的专家与路由配置总表">Slide 35：主流 MoE 模型的专家与路由配置总表</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-35.jpg" alt="Slide 35" loading="lazy" /><figcaption>Slide 35</figcaption></figure>
-<p><strong>近期主流 MoE 模型的专家路由配置（Expert routing setups for recent MoEs）</strong>：</p>
+<h3 id="slide-35-近期主流-moe-模型的专家路由配置一览">Slide 35 · 近期主流 MoE 模型的专家路由配置一览</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-35.jpg" alt="Slide 35：12 个代表性 MoE 模型的路由专家、激活数、共享专家与细粒度比例汇总表" loading="lazy" /><figcaption>Slide 35：12 个代表性 MoE 模型的路由专家、激活数、共享专家与细粒度比例汇总表</figcaption></figure>
+<p>原幻灯片完整对照表（Expert routing setups for recent MoEs）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">模型（Model）</th>
-<th style="text-align:center">路由专家数（Routed）</th>
-<th style="text-align:center">激活路由专家数（Active）</th>
-<th style="text-align:center">共享专家数（Shared）</th>
-<th style="text-align:center">细粒度比例（Fine-grained ratio）</th>
+<th style="text-align:left">Model</th>
+<th style="text-align:center">Routed（路由专家数）</th>
+<th style="text-align:center">Active（激活数）</th>
+<th style="text-align:center">Shared（共享专家数）</th>
+<th style="text-align:center">Fine-grained ratio（细粒度比例）</th>
 </tr>
 </thead>
 <tbody>
@@ -621,182 +1104,211 @@ s_{i,t} = \mathrm{Softmax}_i \left( (\mathbf{u}_t^l)^\top \mathbf{e}_i^l \right)
 <td style="text-align:center">2048</td>
 <td style="text-align:center">2</td>
 <td style="text-align:center">0</td>
-<td style="text-align:center">—</td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
 <td style="text-align:left">Switch Transformer</td>
 <td style="text-align:center">64</td>
 <td style="text-align:center">1</td>
 <td style="text-align:center">0</td>
-<td style="text-align:center">—</td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
 <td style="text-align:left">ST-MOE</td>
 <td style="text-align:center">64</td>
 <td style="text-align:center">2</td>
 <td style="text-align:center">0</td>
-<td style="text-align:center">—</td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
 <td style="text-align:left">Mixtral</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">2</td>
 <td style="text-align:center">0</td>
-<td style="text-align:center">—</td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
 <td style="text-align:left">DBRX</td>
 <td style="text-align:center">16</td>
 <td style="text-align:center">4</td>
 <td style="text-align:center">0</td>
-<td style="text-align:center">—</td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
 <td style="text-align:left">Grok</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">2</td>
 <td style="text-align:center">0</td>
-<td style="text-align:center">—</td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
 <td style="text-align:left">DeepSeek v1</td>
 <td style="text-align:center">64</td>
 <td style="text-align:center">6</td>
 <td style="text-align:center">2</td>
-<td style="text-align:center">$1/4$</td>
+<td style="text-align:center">1/4</td>
 </tr>
 <tr>
 <td style="text-align:left">Qwen 1.5</td>
 <td style="text-align:center">60</td>
 <td style="text-align:center">4</td>
 <td style="text-align:center">4</td>
-<td style="text-align:center">$1/8$</td>
+<td style="text-align:center">1/8</td>
 </tr>
 <tr>
 <td style="text-align:left">DeepSeek v3</td>
 <td style="text-align:center">256</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">1</td>
-<td style="text-align:center">$1/14$</td>
+<td style="text-align:center">1/14</td>
 </tr>
 <tr>
-<td style="text-align:left">OLMoE</td>
+<td style="text-align:left">OlMoE</td>
 <td style="text-align:center">64</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">0</td>
-<td style="text-align:center">$1/8$</td>
+<td style="text-align:center">1/8</td>
 </tr>
 <tr>
 <td style="text-align:left">MiniMax</td>
 <td style="text-align:center">32</td>
 <td style="text-align:center">2</td>
 <td style="text-align:center">0</td>
-<td style="text-align:center">$\sim 1/4$</td>
+<td style="text-align:center">~1/4</td>
 </tr>
 <tr>
 <td style="text-align:left">Llama 4 (maverick)</td>
 <td style="text-align:center">128</td>
 <td style="text-align:center">1</td>
 <td style="text-align:center">1</td>
-<td style="text-align:center">$1/2$</td>
+<td style="text-align:center">1/2</td>
 </tr>
 </tbody>
 </table></div>
-<p><em>注</em>：表中“细粒度比例（Fine-grained ratio）”衡量单个专家的隐层维度相对于同等激活量下标准稠密 FFN 维度的缩放比（例如 DeepSeek-V3 每个专家仅约为标准 FFN 宽度的 $1/14$，但每次同时激活 $8+1=9$ 个细粒度专家）。</p>
 <hr>
-<h3 id="slide-36如何训练-moe离散路由的不可微难题">Slide 36：如何训练 MoE？（离散路由的不可微难题）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-36.jpg" alt="Slide 36" loading="lazy" /><figcaption>Slide 36</figcaption></figure>
-<p><strong>我们如何训练 MoE？（How do we train MoEs?）</strong>：</p>
+<h2 id="四moe-训练目标与负载均衡slide-3643">四、MoE 训练目标与负载均衡（Slide 36–43）</h2>
+<h3 id="slide-36-如何训练-moe">Slide 36 · 如何训练 MoE？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-36.jpg" alt="Slide 36：MoE 离散路由不可微挑战与三类解决方案" loading="lazy" /><figcaption>Slide 36：MoE 离散路由不可微挑战与三类解决方案</figcaption></figure>
 <ul>
-<li><strong>核心挑战</strong>：为了获得训练期的计算效率，我们必须使用<strong>稀疏性</strong>（只计算被选中的专家）；<strong>但稀疏门控的离散选择决策（Top-$k$ argmax / 指示函数）本身是不可微的（not differentiable）！</strong></li>
-<li><strong>三大候选方案</strong>：
+<li><strong>核心挑战</strong>（Major challenge）：为了获得训练期效率，我们必须保持计算稀疏性……但<strong>稀疏门控的离散选择决策是不可微的</strong>（sparse gating decisions are not differentiable）！</li>
+<li><strong>三类解决思路</strong>（Solutions?）：
 <ol>
-<li><strong>强化学习（Reinforcement learning）</strong>：将路由决策视作动作策略直接优化（如 REINFORCE）；</li>
-<li><strong>随机扰动近似（Stochastic perturbations）</strong>：向路由 logits 注入高斯噪声或均匀抖动噪声；</li>
-<li><strong>启发式“均衡”损失（Heuristic 'balancing' losses）</strong>：直接利用门控概率乘以离散选路比例构造可微代理损失，结合直通/局部概率梯度更新路由器。</li>
+<li>使用<strong>强化学习</strong>优化门控策略（Reinforcement learning to optimize gating policies）；</li>
+<li><strong>随机扰动</strong>（Stochastic perturbations）；</li>
+<li><strong>启发式“负载均衡”损失</strong>（Heuristic 'balancing' losses）。</li>
 </ol>
 </li>
-<li><strong>课堂提问</strong>：猜猜工程实践中大家最终普遍用哪一种？（答案：第 3 种启发式均衡损失，或其在 DeepSeek-V3 中的无辅助损失偏置演化版。）</li>
+<li><strong>课堂设问</strong>：猜一猜大家在工程实践中真正用的是哪一种？（答案：第 3 种启发式负载均衡损失为主，有时结合轻微扰动或偏置调节。）</li>
 </ul>
 <hr>
-<h3 id="slide-37方法一-使用强化学习训练-moe-路由">Slide 37：方法一 — 使用强化学习训练 MoE 路由</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-37.jpg" alt="Slide 37" loading="lazy" /><figcaption>Slide 37</figcaption></figure>
-<p><strong>用于 MoE 的强化学习（RL for MoEs）</strong>：通过 <strong>REINFORCE</strong> 进行强化学习确实能工作，但表现并没有比启发式方法好到成为压倒性赢家的程度。</p>
+<h3 id="slide-37-用强化学习训练-moe-路由">Slide 37 · 用强化学习训练 MoE 路由</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-37.jpg" alt="Slide 37：S-BASE、RL-R（REINFORCE）与 Hash 路由随专家数与模型规模的验证损失曲线" loading="lazy" /><figcaption>Slide 37：S-BASE、RL-R（REINFORCE）与 Hash 路由随专家数与模型规模的验证损失曲线</figcaption></figure>
+<p>通过 <strong>REINFORCE</strong> 进行强化学习路由确实可行，但相比简单基线并未拉开决定性优势（RL via REINFORCE does work, but not so much better that it's a clear win）。</p>
 <ul>
-<li><strong>四联图（Clark et al. 2020，横轴 Expert Count 1 至 512，纵轴 Validation Loss，多条曲线对应 15M 至 1.3B 不同模型规模）</strong>：
+<li><strong>四组缩放曲线（引自 Clark et al. 2020 / 2022，REINFORCE baseline approach）</strong>：
 <ul>
-<li>对比 <code>S-BASE</code>（Sinkhorn/线性指派负载均衡）、<code>RL-R</code>（带基线的 REINFORCE 路由）与 <code>Hash</code>（静态哈希路由），在 <code>Comparisons</code> 右图中可以看到：随着专家数从 1 增至 512，三种方法呈现出几乎平行的对数线性 Scaling 曲线，S-BASE 略优，RL-R 与之极其接近。</li>
+<li>横轴为专家数量（1 至 512），纵轴为验证损失（Validation Loss，2.0–3.2），6 条曲线分别对应 15M、25M、55M、130M、370M、1.3B 六档模型规模；</li>
+<li>依次对比 <strong>S-BASE</strong>（Sinkhorn 均衡路由，蓝色）、<strong>RL-R</strong>（REINFORCE 路由，绿色）、<strong>Hash</strong>（哈希路由，橙色），最右图 <code>Comparisons</code> 将三者叠加对比：RL-R 与 S-BASE 明显优于 Hash，但 RL-R 并不优于 S-BASE，在 1.3B 规模下 S-BASE 甚至略胜。</li>
 </ul>
 </li>
-<li><strong>核心结论</strong>：从数学原理上讲，RL 是处理离散决策最“正确”的端到端解法，但<strong>过高的梯度方差（gradient variances）与系统实现复杂度</strong>意味着它在实际大模型训练中并未被广泛采用。</li>
+<li><strong>核心结论</strong>：RL 在理论上堪称“<strong>最正统的解法</strong>”（the 'right solution'），但过高的<strong>梯度方差与实现复杂度</strong>导致它在实践中并未被广泛采用。</li>
 </ul>
 <hr>
-<h3 id="slide-38方法二-随机扰动近似shazeer-et-al-2017">Slide 38：方法二 — 随机扰动近似（Shazeer et al. 2017）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-38.jpg" alt="Slide 38" loading="lazy" /><figcaption>Slide 38</figcaption></figure>
-<p><strong>随机近似（Stochastic approximations）</strong> — 源自 Shazeer et al. 2017（<em>Outrageously Large Neural Networks</em>）的经典 Noisy Top-$K$ Gating，通过在路由中注入可学习的高斯扰动使决策随机化：</p>
+<h3 id="slide-38-随机近似一高斯噪声门控shazeer-et-al-2017">Slide 38 · 随机近似（一）：高斯噪声门控（Shazeer et al. 2017）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-38.jpg" alt="Slide 38：Shazeer et al. 2017 带可学习高斯噪声的 Noisy Top-K 门控公式" loading="lazy" /><figcaption>Slide 38：Shazeer et al. 2017 带可学习高斯噪声的 Noisy Top-K 门控公式</figcaption></figure>
+<p>引自 <strong>Shazeer et al. 2017</strong>，路由决策通过叠加可学习的高斯噪声变为随机过程：</p>
 <p>\[
-G(x) = \mathrm{Softmax}(\mathrm{KeepTopK}(H(x),\, k))
+G(x) = \mathrm{Softmax}\!\left(\mathrm{KeepTopK}(H(x), k)\right)
 \]</p>
 <p>\[
-H(x)_i = (x \cdot W_g)_i + \mathrm{StandardNormal}() \cdot \mathrm{Softplus}((x \cdot W_{\mathrm{noise}})_i)
+H(x)_i = (x \cdot W_g)_i + \mathrm{StandardNormal}() \cdot \mathrm{Softplus}\!\left((x \cdot W_{\text{noise}})_i\right)
 \]</p>
 <p>\[
-\mathrm{KeepTopK}(v, k)_i = \begin{cases} v_i & \text{if } v_i \text{ is in the top } k \text{ elements of } v, \\ -\infty & \text{otherwise.} \end{cases}
+\mathrm{KeepTopK}(v, k)_i = \begin{cases}
+v_i & \text{if } v_i \text{ is in the top } k \text{ elements of } v, \\
+-\infty & \text{otherwise.}
+\end{cases}
 \]</p>
 <ul>
-<li><strong>两大作用</strong>：
+<li><strong>两点作用</strong>：
 <ol>
-<li>噪声扰动促使 token 有机会探索不同专家，自然训练出<strong>更具鲁棒性、不脆弱的专家（more robust）</strong>；</li>
-<li>$\mathrm{KeepTopK}$ 之后的 Softmax（以及噪声边界梯度）使模型能够学习<strong>如何对前 $K$ 个专家进行排序与加权</strong>。</li>
+<li>噪声探索自然促使各个专家具备更强的鲁棒性；</li>
+<li>外层 Softmax 使得模型能够学习如何对选出的 $K$ 个专家进行排序与加权。</li>
 </ol>
 </li>
 </ul>
 <hr>
-<h3 id="slide-39方法二演化-随机抖动噪声switch-transformer-amp-st-moe">Slide 39：方法二演化 — 随机抖动噪声（Switch Transformer &amp; ST-MoE）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-39.jpg" alt="Slide 39" loading="lazy" /><figcaption>Slide 39</figcaption></figure>
-<p><strong>随机近似的演进（Stochastic approximations）</strong>：Fedus et al. 2022（Switch Transformer）使用了<strong>随机抖动（Stochastic jitter）</strong>——在 <code>is_training</code> 时对路由器 logits 乘以/加上均匀随机扰动（代码框中展示 <code>router_logits += mtf.random_uniform(..., minval=1-eps, maxval=1+eps)</code>，并在 Softmax 前转成 <code>float32</code> 以保证数值稳定），目标同样是获得不易过拟合或坍缩的鲁棒专家。</p>
-<ul>
-<li><strong>后来的发现（Zoph et al. 2022, ST-MoE）</strong>：这一抖动技巧后来在 ST-MoE 中<strong>被移除</strong>了。</li>
-<li><strong>下表（Method vs Fraction Stable vs Quality ↑）</strong>：
-<ul>
-<li><code>Baseline</code>（无抖动）：稳定性 4/6，质量 <strong>-1.755 ± 0.02</strong>（最高）；</li>
-<li><code>Input jitter (10^-2)</code>：稳定性 3/3，质量 -1.777 ± 0.03（略降）；</li>
-<li><code>Dropout (0.1)</code>：稳定性 3/3，质量 -1.822 ± 0.11（明显变差）。
-说明在配合更优的精度（float32 router）与 z-loss 后，无需依赖破坏路由确定性的抖动噪声。</li>
-</ul>
-</li>
-</ul>
+<h3 id="slide-39-随机近似二switch-transformer-的均匀乘性抖动">Slide 39 · 随机近似（二）：Switch Transformer 的均匀乘性抖动</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-39.jpg" alt="Slide 39：Switch Transformer 路由抖动代码与 ST-MoE 稳定性及质量消融表" loading="lazy" /><figcaption>Slide 39：Switch Transformer 路由抖动代码与 ST-MoE 稳定性及质量消融表</figcaption></figure>
+<p><strong>Fedus et al. 2022（Switch Transformer）</strong> 中的随机抖动（Stochastic jitter）采用均匀分布乘性扰动（uniform multiplicative perturbation），目的同样是降低专家的脆弱性并促进探索：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">if</span> is_training:
+    <span class="hljs-comment"># Add noise for exploration across experts.</span>
+    router_logits *= mtf.random_uniform(shape=router_logits.shape, minval=<span class="hljs-number">1</span>-eps, maxval=<span class="hljs-number">1</span>+eps)
+
+<span class="hljs-comment"># Convert input to softmax operation from bfloat16 to float32 for stability.</span>
+router_logits = mtf.to_float32(router_logits)
+
+<span class="hljs-comment"># Probabilities for each token of what expert it should be sent to.</span>
+router_probs = mtf.softmax(router_logits, axis=-<span class="hljs-number">1</span>)
+</code></pre>
+<p>但该乘性抖动后来在 <strong>Zoph et al. 2022（ST-MoE）</strong> 中被移除——如下方消融表所示，虽然输入抖动（Input jitter）和 Dropout 能将稳定率从 4/6 提高到 3/3，但都会显著损害模型质量（Quality 越高越好）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">Method</th>
+<th style="text-align:center">Fraction Stable（稳定比例）</th>
+<th style="text-align:center">Quality (↑)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">Baseline</td>
+<td style="text-align:center">4/6</td>
+<td style="text-align:center"><strong>-1.755</strong> ± 0.02</td>
+</tr>
+<tr>
+<td style="text-align:left">Input jitter ($10^{-2}$)</td>
+<td style="text-align:center">3/3</td>
+<td style="text-align:center">-1.777 ± 0.03</td>
+</tr>
+<tr>
+<td style="text-align:left">Dropout (0.1)</td>
+<td style="text-align:center">3/3</td>
+<td style="text-align:center">-1.822 ± 0.11</td>
+</tr>
+</tbody>
+</table></div>
 <hr>
-<h3 id="slide-40方法三-启发式负载均衡损失switch-transformer">Slide 40：方法三 — 启发式负载均衡损失（Switch Transformer）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-40.jpg" alt="Slide 40" loading="lazy" /><figcaption>Slide 40</figcaption></figure>
-<p><strong>启发式均衡损失（Heuristic balancing losses）</strong>：另一个核心工程诉求是——<strong>系统执行效率要求我们必须均匀地使用所有专家（防止出现少数过载热点导致木桶效应拖慢全部设备）</strong> <code>[Fedus et al. 2022]</code>。</p>
+<h3 id="slide-40-启发式负载均衡损失switch-transformer">Slide 40 · 启发式负载均衡损失（Switch Transformer）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-40.jpg" alt="Slide 40：Switch Transformer 辅助负载均衡损失公式与梯度推导" loading="lazy" /><figcaption>Slide 40：Switch Transformer 辅助负载均衡损失公式与梯度推导</figcaption></figure>
+<p>另一大关键痛点在于：<strong>系统效率要求所有专家被均匀使用</strong>（否则会出现单卡计算瓶颈与专家坍缩）。</p>
 <ul>
-<li><strong>Switch Transformer 辅助均衡损失公式</strong>：给定 $N$ 个专家（$i=1\dots N$）和包含 $T$ 个 token 的批次 $\mathcal{B}$，辅助损失为分配比例向量 $f$ 与路由概率均值向量 $P$ 的缩放点积：</li>
+<li><strong>原论文公式摘录（引自 Switch Transformer, Fedus et al. 2022）</strong>：对每一层 Switch 层，在训练总损失中加入如下辅助损失。给定 $N$ 个专家（索引 $i = 1, \dots, N$）与包含 $T$ 个 token 的批次 $\mathcal{B}$，辅助损失定义为向量 $f$ 与 $P$ 的缩放内积：</li>
 </ul>
 <p>\[
 \mathrm{loss} = \alpha \cdot N \cdot \sum_{i=1}^{N} f_i \cdot P_i \qquad (4)
 \]</p>
-<p>其中 $f_i$ 是实际被路由到专家 $i$ 的 token 比例（不可微统计量）：</p>
+<p>其中 $f_i$ 是实际分发给专家 $i$ 的 token 比例（不可微）：</p>
 <p>\[
 f_i = \frac{1}{T} \sum_{x \in \mathcal{B}} \mathbb{1}\{\arg\max p(x) = i\} \qquad (5)
 \]</p>
-<p>而 $P_i$ 是路由器分配给专家 $i$ 的平均概率质量（可微连续量）：</p>
+<p>而 $P_i$ 是路由器分配给专家 $i$ 的平均概率质量（可微）：</p>
 <p>\[
 P_i = \frac{1}{T} \sum_{x \in \mathcal{B}} p_i(x) \qquad (6)
 \]</p>
 <ul>
-<li><strong>梯度机制解析（底部推导）</strong>：由于 $f_i$ 被视作无梯度的常数比例，该损失对单个样本概率 $p_i(x)$ 的偏导数为：</li>
+<li><strong>梯度直觉</strong>：该损失关于 $p_i(x)$ 的偏导数为：</li>
 </ul>
 <p>\[
-\frac{\partial\, \mathrm{loss}}{\partial p_i(x)} = \frac{\alpha N}{T} f_i = \frac{\alpha N}{T^2} \sum_{x' \in \mathcal{B}} \mathbb{1}\{\arg\max p(x') = i\}
+\frac{\alpha N}{T^2} \sum \mathbb{1}_{\arg\max p(x) = i}
 \]</p>
-<p>当所有专家完全均衡时 $f_i = P_i = 1/N$，此时 $\mathrm{loss} = \alpha \cdot N \cdot \sum_{i=1}^N (1/N)^2 = \alpha$ 达到全局极小值；反之，<strong>某个专家 $i$ 被选中越频繁（$f_i$ 越大），对其路由概率 $p_i(x)$ 的惩罚负梯度就越强（stronger downweighting）</strong>，从而迫使路由器将部分流量分流给负载较低的专家。</p>
+<p>因此，<strong>某个专家被选中的次数越频繁，其路由概率受到的下压惩罚梯度就越强</strong>（more frequent use = stronger downweighting），从而将负载推向均匀分布。</p>
 <hr>
-<h3 id="slide-41deepseek-v1v2-的专家级与设备级均衡损失">Slide 41：DeepSeek (V1–V2) 的专家级与设备级均衡损失</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-41.jpg" alt="Slide 41" loading="lazy" /><figcaption>Slide 41</figcaption></figure>
-<p><strong>DeepSeek（V1–V2）的均衡损失示例（Example from deepseek v1-2）</strong>：将 Switch Transformer 的思想推广到 Top-$K'$ 路由与多机多卡分布式部署场景：</p>
+<h3 id="slide-41-负载均衡实例deepseek-v1v2">Slide 41 · 负载均衡实例：DeepSeek (V1–V2)</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-41.jpg" alt="Slide 41：DeepSeek V1-V2 专家级与设备级负载均衡损失公式" loading="lazy" /><figcaption>Slide 41：DeepSeek V1-V2 专家级与设备级负载均衡损失公式</figcaption></figure>
+<p>DeepSeek V1–V2 同时施加了<strong>专家级</strong>与<strong>设备级</strong>两层辅助负载均衡损失：</p>
 <ol>
-<li><strong>专家级均衡损失（Per-expert balancing，与 Switch Transformer 原理相同）</strong>：</li>
+<li><strong>专家级均衡</strong>（Per-expert balancing，与 Switch Transformer 相同思想，适配 Top-$K'$ 路由）：</li>
 </ol>
 <p>\[
 \mathcal{L}_{\mathrm{ExpBal}} = \alpha_1 \sum_{i=1}^{N'} f_i P_i \qquad (12)
@@ -807,311 +1319,515 @@ f_i = \frac{N'}{K' T} \sum_{t=1}^{T} \mathbb{1}(\text{Token } t \text{ selects E
 <p>\[
 P_i = \frac{1}{T} \sum_{t=1}^{T} s_{i,t} \qquad (14)
 \]</p>
-<p><em>注</em>：系数 $\frac{N'}{K' T}$ 使得均衡状态下 $f_i = 1$（而非 $1/N'$），保证无论 $N'$ 和 $K'$ 如何取，最优均衡下 $\sum f_i P_i = 1$ 的尺度恒定。
-2. <strong>设备级均衡损失（Per-device balancing，按物理计算设备聚合）</strong>：为了防止同一台机器/同一张卡上的所有专家同时变热门导致物理节点算力与显存带宽瓶颈，将所有 $N'$ 个专家划分为 $D$ 个设备组 $\mathcal{E}_1, \dots, \mathcal{E}_D$ 并按设备求和：</p>
+<ol start="2">
+<li><strong>设备级均衡</strong>（Per-device balancing，将上述目标按物理设备聚合，防止所有热门专家挤在同一张卡上造成计算热点）：</li>
+</ol>
 <p>\[
-\mathcal{L}_{\mathrm{DevBal}} = \alpha_2 \sum_{i=1}^{D} f_i' P_i' \qquad (15)
+\mathcal{L}_{\mathrm{DevBal}} = \alpha_2 \sum_{i=1}^{D} f'_i P'_i \qquad (15)
 \]</p>
 <p>\[
-f_i' = \frac{1}{|\mathcal{E}_i|} \sum_{j \in \mathcal{E}_i} f_j, \qquad P_i' = \sum_{j \in \mathcal{E}_i} P_j \qquad (16\text{–}17)
+f'_i = \frac{1}{|\mathcal{E}_i|} \sum_{j \in \mathcal{E}_i} f_j \qquad (16)
 \]</p>
+<p>\[
+P'_i = \sum_{j \in \mathcal{E}_i} P_j \qquad (17)
+\]</p>
+<p>其中 $D$ 为设备总数，$\mathcal{E}_i$ 为部署在第 $i$ 台设备上的专家集合。</p>
 <hr>
-<h3 id="slide-42deepseek-v3-的无辅助损失均衡per-expert-biases">Slide 42：DeepSeek-V3 的无辅助损失均衡（Per-Expert Biases）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-42.jpg" alt="Slide 42" loading="lazy" /><figcaption>Slide 42</figcaption></figure>
-<p><strong>DeepSeek-V3 变体 — 逐专家偏置项（DeepSeek v3 variation – per-expert biases）</strong>：传统的辅助均衡损失会向主语言建模损失注入与任务无关的梯度噪声，强迫本应专精某类 token 的专家分散注意力，从而损害模型收敛质量。</p>
+<h3 id="slide-42-deepseek-v3-变体专家级动态偏置无辅助损失均衡">Slide 42 · DeepSeek-V3 变体：专家级动态偏置（无辅助损失均衡）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-42.jpg" alt="Slide 42：DeepSeek-V3 专家偏置在线更新与补充序列级辅助均衡损失公式" loading="lazy" /><figcaption>Slide 42：DeepSeek-V3 专家偏置在线更新与补充序列级辅助均衡损失公式</figcaption></figure>
+<p>为避免过强的辅助负载均衡损失干扰语言建模主目标，DeepSeek-V3 为每个专家设置一个<strong>独立偏置项 $b_i$</strong>（增大或减小该专家拿到 token 的概率），并通过<strong>在线学习</strong>在每步后根据实际负载动态微调 $b_i$（过载则减 $\gamma$，欠载则加 $\gamma$），且偏置仅用于 Top-K 选路，不参与最终门控加权：</p>
+<p>\[
+g'_{i,t} = \begin{cases}
+s_{i,t}, & s_{i,t} + b_i \in \mathrm{Topk}\!\left(\{s_{j,t} + b_j \mid 1 \le j \le N_r\},\, K_r\right), \\
+0, & \text{otherwise.}
+\end{cases}
+\]</p>
 <ul>
-<li><strong>核心创新</strong>：为每个路由专家引入一个<strong>不参与反向传播、仅通过在线规则动态调节的偏置项 $b_i$</strong>（提高或降低专家被选中的倾向）：</li>
+<li>论文将此策略称为“<strong>无辅助损失负载均衡</strong>”（auxiliary-loss-free balancing）。</li>
+<li><strong>但实际上该方法并非完全不含辅助损失</strong>：原论文摘录显示，为防止单个序列内部出现极端不均衡，DeepSeek-V3 仍然保留了一个极小权重的<strong>补充序列级辅助均衡损失</strong>（Complementary Sequence-Wise Auxiliary Loss）：</li>
 </ul>
 <p>\[
-g_{i,t}' = \begin{cases} s_{i,t}, & s_{i,t} + b_i \in \mathrm{Topk}(\{s_{j,t} + b_j \mid 1 \le j \le N_r\},\, K_r), \\ 0, & \text{otherwise.} \end{cases}
+\mathcal{L}_{\mathrm{Bal}} = \alpha \sum_{i=1}^{N_r} f_i P_i \qquad (17)
 \]</p>
-<p>注意精妙之处：<strong>$b_i$ 仅用于决定 Top-$K_r$ 选路集合（改变决策边界），但被选中专家的加权系数依然使用原始无偏置的亲和分 $s_{i,t}$！</strong> 若某专家在当前训练步过载（分配 token 数高于均值），则将其 $b_i$ 减小 $\gamma_{\mathrm{bias}}$；若欠载，则增大 $\gamma_{\mathrm{bias}}$。</p>
-<ul>
-<li><strong>DeepSeek 将其称为“无辅助损失负载均衡（Auxiliary-Loss-Free Balancing）”</strong>。</li>
-<li><strong>严谨补充（并非 100% 完全无辅助损失）</strong>：为防止在极少数极端情况下<strong>单个序列内部（within any single sequence）</strong>出现极端负载倾斜（batch 级偏置只能保证全局平均，无法阻止单条序列内所有 token 挤向同一专家），DeepSeek-V3 仍保留了一个权重极小（$\alpha \approx 10^{-4}$）的<strong>互补序列级辅助均衡损失（Complementary Sequence-Wise Auxiliary Loss）</strong>：</li>
-</ul>
 <p>\[
-\mathcal{L}_{\mathrm{Bal}} = \alpha \sum_{i=1}^{N_r} f_i P_i, \qquad f_i = \frac{N_r}{K_r T} \sum_{t=1}^{T} \mathbb{1}(s_{i,t} \in \mathrm{Topk}(\{s_{j,t}\}, K_r)), \qquad s'_{i,t} = \frac{s_{i,t}}{\sum_{j=1}^{N_r} s_{j,t}}, \qquad P_i = \frac{1}{T} \sum_{t=1}^{T} s'_{i,t}
+f_i = \frac{N_r}{K_r T} \sum_{t=1}^{T} \mathbb{1}\!\left(s_{i,t} \in \mathrm{Topk}(\{s_{j,t} \mid 1 \le j \le N_r\}, K_r)\right) \qquad (18)
+\]</p>
+<p>\[
+s'_{i,t} = \frac{s_{i,t}}{\sum_{j=1}^{N_r} s_{j,t}}, \qquad (19) \qquad\qquad P_i = \frac{1}{T} \sum_{t=1}^{T} s'_{i,t} \qquad (20)
 \]</p>
 <hr>
-<h3 id="slide-43如果完全移除负载均衡损失会发生什么">Slide 43：如果完全移除负载均衡损失会发生什么？</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-43.jpg" alt="Slide 43" loading="lazy" /><figcaption>Slide 43</figcaption></figure>
-<p><strong>移除负载均衡损失后会发生什么？（What happens when removing load balancing losses?）</strong> — 来自 OLMoE 的实验观测：</p>
+<h3 id="slide-43-移除负载均衡损失会发生什么">Slide 43 · 移除负载均衡损失会发生什么？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-43.jpg" alt="Slide 43：OLMoE 移除负载均衡损失后的损失退化与专家坍缩可视化" loading="lazy" /><figcaption>Slide 43：OLMoE 移除负载均衡损失后的损失退化与专家坍缩可视化</figcaption></figure>
+<p>引自 OLMoE 消融实验（1B–10B tokens），直观看见去掉负载均衡损失（LBL）的严重后果：</p>
 <ul>
-<li><strong>Figure 9（上排图，对比有 LBL 粉线 vs 无 LBL 蓝线，训练至 10B tokens）</strong>：
+<li><strong>Figure 9（是否施加 LBL 对模型性能的影响）</strong>：对比使用 LBL（粉线）与移除 LBL（蓝线）。注意训练损失曲线已排除辅助损失项本身：
 <ul>
-<li>在<strong>纯语言模型训练损失（剔除 LBL 本身）</strong>、C4 验证损失与 Pile 验证损失上，<strong>有负载均衡损失（LBL）的模型均优于无 LBL 的模型</strong>！原因在于无 LBL 时大量专家根本得不到梯度更新而“死亡”，导致有效参数容量大幅缩水。</li>
+<li><strong>Training loss、Validation loss (C4) 与 Validation loss (Pile)</strong>：施加 LBL 的模型全程明显更低（更好），说明均衡利用全部专家容量直接有益于模型收敛；</li>
+<li><strong>Load balancing loss 监控值</strong>：有 LBL 时紧贴理论下界 0.1；无 LBL 时冲高至 0.4 以上并长期滞留在约 0.3。</li>
 </ul>
 </li>
-<li><strong>Figure 10（下排图，第一层 MoE 各个专家分摊到的 batch token 百分比）</strong>：
+<li><strong>Figure 10（第一层 MoE 在训练中各专家获得的 token 占比）</strong>：
 <ul>
-<li><strong>左（No load balancing，发生路由坍缩 Routing Collapse）</strong>：前 1B tokens 内，几乎 <strong>100% 的 token 涌向单一专家（Expert 6，粉线）</strong>；直到 5B–10B tokens 时也仅有 Expert 6 和 Expert 1 瓜分全部流量（各约 50%），其余 6 个专家完全死掉（分配比例为 0%）。</li>
-<li><strong>右（Load balancing，完美均衡）</strong>：8 个专家各自稳定分摊约 $12.5\%$（$1/8$）的 token 流量，所有专家均得到充分训练且硬件计算负载完全对称。</li>
+<li><strong>左图（No load balancing）</strong>：发生严重的<strong>路由坍缩</strong>（routing collapse）——绝大多数 token 被 Expert 6（粉线）与 Expert 1（黄线）瓜分（各自长期占据 30%–70%，初期 Expert 6 甚至接近 100%），其余 6 个专家的分配比例几乎跌至 <strong>0%</strong>，彻底退化浪费。</li>
+<li><strong>右图（Load balancing）</strong>：全部 8 个专家（Expert 0–7）迅速收敛并稳定维持在约 <strong>12.5%</strong> 的均匀负载水平。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h2 id="第三部分moe-系统并行稳定性与工程化训练slide-4453">第三部分：MoE 系统并行、稳定性与工程化训练（Slide 44–53）</h2>
-<h3 id="slide-44moe-训练的系统层面优势-专家并行与混合并行维度">Slide 44：MoE 训练的系统层面优势 — 专家并行与混合并行维度</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-44.jpg" alt="Slide 44" loading="lazy" /><figcaption>Slide 44</figcaption></figure>
-<p><strong>训练 MoE — 系统侧视角（Training MoEs – the systems side）</strong>：MoE 天然易于并行化——每个 FFN 专家可以恰好放入单台设备（或节点），从而解锁了传统稠密模型之外的<strong>额外并行维度（Enables additional kinds of parallelism）</strong>。</p>
+<h2 id="五moe-系统并行稳定性微调与升级训练slide-4453">五、MoE 系统并行、稳定性、微调与升级训练（Slide 44–53）</h2>
+<h3 id="slide-44-训练-moe-的系统视角一多维并行组合">Slide 44 · 训练 MoE 的系统视角（一）：多维并行组合</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-44.jpg" alt="Slide 44：MoE 跨设备专家放置与数据/模型/专家并行权重与数据切分矩阵" loading="lazy" /><figcaption>Slide 44：MoE 跨设备专家放置与数据/模型/专家并行权重与数据切分矩阵</figcaption></figure>
+<p>MoE 具备极佳的并行友好性——每个专家 FFN 都可以完整放入单台设备，并解锁了全新的并行维度组合（Enables additional kinds of parallelism）：</p>
 <ul>
-<li><strong>左图</strong>：复用前文多卡 <code>All-to-All Dispatch</code> / <code>All-to-All Combine</code> 专家并行放置图。</li>
-<li><strong>右图（4×4 核心网格上的权重切分与数据切分对照，源自 Switch Transformer）</strong>：对比五种并行策略：
+<li><strong>左图</strong>：复用 Slide 19 的多设备 MoE 编码器部署图，展示非专家层数据并行 + MoE 层通过 All-to-All Dispatch / Combine 实现模型并行的拓扑。</li>
+<li><strong>右图（4×4 计算核心网格上“模型权重切分”与“数据切分”的五种组合对比）</strong>：
 <ol>
-<li><strong>数据并行（Data Parallelism, DP）</strong>：所有核心保留相同的完整权重副本（上），各自处理不同的数据切分（下）。</li>
-<li><strong>模型并行（Model / Tensor Parallelism, MP）</strong>：单个巨型权重矩阵切分跨越全部 16 个核心（上），所有核心协同处理同一个数据批次（下）。</li>
-<li><strong>模型 + 数据并行（MP + DP）</strong>：每组 4 个核心做模型并行（4 份权重副本），4 组之间做数据并行。</li>
-<li><strong>专家 + 数据并行（Expert + Data Parallelism, EP + DP）</strong>：16 个核心在非 MoE 层做纯数据并行（下，16 份数据分片），而在 MoE 层每个核心各自持有不同的独立专家权重（上，16 种不同颜色的 FFN 专家）。</li>
-<li><strong>专家 + 模型 + 数据三维混合并行（Expert, Model and Data Parallelism）</strong>：当单个专家过大或总数据批量极大时，将专家权重在局部核心组内进一步切分（上），数据跨组并行（下）。</li>
+<li><strong>Data Parallelism（数据并行）</strong>：16 核各存一份相同权重，整批数据切分到 16 核；</li>
+<li><strong>Model Parallelism（模型并行）</strong>：整份权重跨 16 核切分，16 核处理同一份数据；</li>
+<li><strong>Model and Data Parallelism（模型 + 数据并行）</strong>：每 4 核组成一组切分权重，共 4 组各自处理 4 份不同颜色的数据分片；</li>
+<li><strong>Expert and Data Parallelism（专家 + 数据并行）</strong>：16 个不同颜色方块代表 16 个独立专家分别驻留 16 核，同时输入数据以数据并行切分；</li>
+<li><strong>Expert, Model and Data Parallelism（专家 + 模型 + 数据三维混合并行）</strong>：每 4 核联合承载一个大专家（4 种专家颜色），数据同样按 4 组切分，适配超大专家与超大规模集群。</li>
 </ol>
 </li>
 </ul>
 <hr>
-<h3 id="slide-45moe-系统算子的底层复杂度-从分批块对角到-megablocks-块稀疏矩阵乘">Slide 45：MoE 系统算子的底层复杂度 — 从分批/块对角到 MegaBlocks 块稀疏矩阵乘</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-45.jpg" alt="Slide 45" loading="lazy" /><figcaption>Slide 45</figcaption></figure>
-<p><strong>训练 MoE — 系统侧的算子实现复杂度（Training MoEs – the systems side）</strong>：MoE 的动态路由虽然带来了并行红利，但也给 GPU Tensor Core 带来了不规则访存与负载倾斜难题。</p>
+<h3 id="slide-45-训练-moe-的系统视角二稀疏矩阵乘与-megablocks">Slide 45 · 训练 MoE 的系统视角（二）：稀疏矩阵乘与 MegaBlocks</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-45.jpg" alt="Slide 45：批量矩阵乘、块对角矩阵乘与 MegaBlocks 块稀疏矩阵乘对比" loading="lazy" /><figcaption>Slide 45：批量矩阵乘、块对角矩阵乘与 MegaBlocks 块稀疏矩阵乘对比</figcaption></figure>
+<p>MoE 的动态路由虽有利于多卡并行，但也带来底层算子执行的复杂性——每个专家收到的 token 数量动态不均。现代算子库如 <strong>MegaBlocks</strong>（已被众多开源 MoE 广泛采用）通过更智能的<strong>块稀疏矩阵乘</strong>（Block Sparse Matrix Multiplication）彻底摆脱固定容量限制与 token 丢弃：</p>
 <ul>
-<li><strong>三种矩阵乘法实现范式对比（MegaBlocks 论文图解）</strong>：
-<ul>
-<li><strong>(A) 分批矩阵乘（Batched Matrix Multiplication）</strong>：要求每个专家分配完全相同大小的矩阵缓冲区（<code>expert_capacity × hidden_size</code>）。如果某个专家分到的 token 不足容量，必须填充零（Padding 浪费算力）；如果超过容量，则必须丢弃多余 token（Token Dropping 损害精度）。</li>
-<li><strong>(B) 等长块对角矩阵乘（Block Diagonal Matrix Multiplication）</strong>：将所有专家输入拼接成大矩阵，将所有专家权重按对角线排布，本质上仍要求每个对角块大小相等，依旧受制于容量因子与丢弃/填充矛盾。</li>
-<li><strong>(C) 块稀疏矩阵乘（Block Sparse Matrix Multiplication — MegaBlocks 核心方案）</strong>：将变长、负载不均的各专家激活分片打包为连续的物理 Tile（例如 $128 \times 128$ 的块），表达为一个<strong>可变块大小的块稀疏矩阵乘法（Block-Sparse MatMul / Grouped GEMM）</strong>。</li>
-</ul>
-</li>
-<li><strong>工程效果</strong>：以 <strong>MegaBlocks</strong> 为代表的现代稀疏算子库（已被众多开源 MoE 框架采用）完全<strong>无需设置硬性容量上限与丢弃 token（Dropless MoE）</strong>，同时保持极高的 Tensor Core 硬件利用率。</li>
+<li><strong>(A) Batched Matrix Multiplication（批量矩阵乘）</strong>：将每个专家的输入强行填充（padding）或截断（dropping）至相同的固定尺寸 <code>expert_capacity × hidden_size</code>，再并行做等尺寸的批量矩阵乘；浪费算力或丢失 token。</li>
+<li><strong>(B) Block Diagonal Matrix Multiplication（块对角矩阵乘）</strong>：等价地将等大专家矩阵拼成块对角矩阵计算。</li>
+<li><strong>(C) Block Sparse Matrix Multiplication（MegaBlocks 块稀疏矩阵乘）</strong>：将不均衡路由与可变尺寸的专家计算统一表达为<strong>块稀疏矩阵乘</strong>——图中 Expert-0 分配 3 块、Expert-1 分配 2 块、Expert-2 分配 1 块，无需填零填充，也无需丢弃任何 token，高效压榨 GPU Tensor Core。</li>
 </ul>
 <hr>
-<h3 id="slide-46moe-并行与架构联合改进-nemotron-3-的-latentmoe">Slide 46：MoE 并行与架构联合改进 — Nemotron 3 的 LatentMoE</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-46.jpg" alt="Slide 46" loading="lazy" /><figcaption>Slide 46</figcaption></figure>
-<p><strong>MoE 并行与架构协同修改（MoE parallelism and architecture modifications）</strong>：来自 <strong>Nemotron 3</strong> 的最新硬件感知架构设计——<strong>对送入专家的激活向量先做低维下投影，以成倍降低 All-to-All 通信量</strong>（<code>LatentMoE: Hardware-Aware Expert Design for Improved Accuracy per Byte</code>）。</p>
+<h3 id="slide-46-moe-并行与架构联合改进latentmoenemotron-3">Slide 46 · MoE 并行与架构联合改进：LatentMoE（Nemotron 3）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-46.jpg" alt="Slide 46：标准 MoE 与 Nemotron 3 LatentMoE 潜空间降维通信架构对比" loading="lazy" /><figcaption>Slide 46：标准 MoE 与 Nemotron 3 LatentMoE 潜空间降维通信架构对比</figcaption></figure>
+<p>来自 <strong>Nemotron 3</strong> 的新思路（原图节标题：<code>2.2. LatentMoE: Hardware-Aware Expert Design for Improved Accuracy per Byte</code>）：<strong>在跨卡分发前对激活值做低维投影（down-projecting），以大幅压缩 All-to-All 通信字节数</strong>，实现硬件感知的“每字节更高精度”。</p>
 <ul>
-<li><strong>左右架构图对比</strong>：
+<li><strong>(a) Standard MoE architecture（标准 MoE 架构）</strong>：Self-Attention 后的高维激活直接送入 Router、共享专家（SE）以及 <strong>All-to-All dispatch</strong>，在全维度上传输至选中专家（如 E2、E3），计算后再经全维度 <strong>All-to-All combine</strong> 汇总。</li>
+<li><strong>(b) LatentMoE architecture（潜空间 MoE 架构）</strong>：
 <ul>
-<li><strong>(a) 标准 MoE 架构（Standard MoE）</strong>：隐状态向量直接经过 <code>All-to-All dispatch</code> 发送到各设备上的专家（E1–E4），计算后再通过 <code>All-to-All combine</code> 回传，跨卡通信数据量与隐藏维度 $d_{\mathrm{model}}$ 及 Top-$K$ 均成正比。</li>
-<li><strong>(b) LatentMoE 架构</strong>：在 <code>All-to-All dispatch</code> 之前插入一个共享的 <strong><code>Latent down-proj</code>（绿色下投影层）</strong>，将维度 $d_{\mathrm{model}}$ 压缩至更小的潜在维度 $d_{\mathrm{latent}}$；随后跨卡传输压缩后的窄向量，各细粒度专家（E1–E8）直接在潜在空间完成计算并经 <code>All-to-All combine</code> 聚合，最后通过 <strong><code>Latent up-proj</code>（绿色上投影层）</strong>恢复至 $d_{\mathrm{model}}$（同时共享专家 SE 仍在本地原维度并行运行）。由于通信带宽往往是跨节点 MoE 推理/训练的硬瓶颈，此举以“每字节通信更高精度（Improved Accuracy per Byte）”显著压缩了 All-to-All 耗时。</li>
+<li>在 All-to-All dispatch 之前新增绿色模块 <strong>Latent down-proj</strong>，将 token 激活压缩至更低的潜空间维度后再跨卡通信；</li>
+<li>在低维潜空间内完成更多细粒度专家（图中 E1–E8 激活 4 个）的计算与加权，并在 <strong>All-to-All combine</strong> 之后再通过 <strong>Latent up-proj</strong> 投影回原始隐藏维度与残差及共享专家输出相加。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h3 id="slide-47一个有趣的副效应-moe-模型的批内随机性batch-level-stochasticity">Slide 47：一个有趣的副效应 — MoE 模型的批内随机性（Batch-Level Stochasticity）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-47.jpg" alt="Slide 47" loading="lazy" /><figcaption>Slide 47</figcaption></figure>
-<p><strong>有趣的旁支问题 — MoE 模型的额外随机性（Fun side issue – stochasticity of MoE models）</strong>：即使在推理阶段将采样温度设为 $T=0$（贪心解码），传统有容量限制的 MoE 模型依然可能表现得比普通稠密模型更具非确定性（即使使用同一套权重与完全相同的输入 Prompt）。</p>
+<h3 id="slide-47-有趣的衍生现象moe-推理的额外随机性">Slide 47 · 有趣的衍生现象：MoE 推理的额外随机性</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-47.jpg" alt="Slide 47：带固定容量因子的 MoE 路由、重排、丢弃与反重排四步流程图" loading="lazy" /><figcaption>Slide 47：带固定容量因子的 MoE 路由、重排、丢弃与反重排四步流程图</figcaption></figure>
+<p>MoE 模型可能表现出超越普通稠密模型的额外随机性（stochasticity）——即使设 <code>temperature = 0</code>（贪心解码），同一条提示词多次请求的结果仍可能不同。<strong>原因何在？</strong></p>
 <ul>
-<li><strong>为什么 MoE 会产生额外随机性？</strong>
-<ul>
-<li>观察底部经典的四步容量限制路由流程：<code>(1) Routing -&gt; (2) Permutation（按 capacity_factor=1 分配槽位） -&gt; (3) Computation -&gt; (4) Un-Permutation</code>。</li>
-<li>在图中第 <code>(2)</code> 步中，由于每个专家最多只能接收 <code>capacity_factor = 1</code> 个（即 2 个）token：Expert-1 接收了 <code>&quot;the&quot;</code> 和 <code>&quot;jumped&quot;</code>；Expert-0 的两个槽位被 <code>&quot;quick&quot;</code> 和 <code>&quot;fox&quot;</code> 填满，导致原本也想路由到 Expert-0 的第 6 个 token <code>&quot;over&quot;</code> <strong>被直接丢弃（dropped，红叉标注）</strong>！</li>
-</ul>
-</li>
-<li><strong>惊人工程后果</strong>：<strong>基于容量限制的 Token Dropping 是在整个推理 Batch 维度上共同竞争发生的——这意味着同一批次里“其他用户的请求”可能会挤占你的专家槽位并把你的 token 丢弃</strong>，从而使你的输出结果随并发批处理中的相邻请求动态变化！（采用无丢弃的 MegaBlocks / 动态分组 GEMM 可以彻底根除此现象，但极小数值浮点非结合律误差仍存在。）</li>
-</ul>
-<hr>
-<h3 id="slide-48moe-的核心痛点-训练数值稳定性router-float32-与-z-loss">Slide 48：MoE 的核心痛点 — 训练数值稳定性（Router Float32 与 Z-Loss）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-48.jpg" alt="Slide 48" loading="lazy" /><figcaption>Slide 48</figcaption></figure>
-<p><strong>MoE 的问题 — 训练稳定性（Issues with MoEs - stability）</strong> <code>[Zoph et al. 2022, ST-MoE]</code>：</p>
-<ul>
-<li><strong>为什么 MoE 在 <code>bfloat16</code> 下比稠密 Transformer 更容易崩溃？（脚注 7 精译）</strong>：
-<ul>
-<li>指数函数 $\exp(\cdot)$ 对微小输入扰动极其敏感。举个例子：考虑向 Softmax 输入 10 个值为 <code>128</code> 的 logits 和 1 个值为 <code>128.5</code> 的 logit。在 <code>bfloat16</code>（仅 7 位尾数）精度下，数值范围在 128 附近时相邻可表示浮点数的间隔为 $1.0$（或 $0.5$ 舍入边界），仅 <code>0.5</code> 的舍入误差就会导致 <code>128.5</code> 被舍入为 <code>128</code>，使所有 logits 变得完全相等！经过稳定化减去最大值后，Softmax 概率从 $\frac{\exp(0)}{\exp(0)+10\cdot\exp(-0.5)} \approx 0.142$ 剧烈跳变为 $\frac{\exp(0)}{\exp(0)+10\cdot\exp(0)} \approx 0.091$——<strong>单次精度舍入就造成了高达 36% 的概率输出剧变！</strong>（即便是 <code>float32</code>，当 logits 漂移到极大值域时也会出现类似退化。）</li>
-</ul>
-</li>
-<li><strong>两大工程解决方案</strong>：
+<li><strong>核心机制</strong>：采用固定容量限制的 MoE 路由是在<strong>批次（batch）级别</strong>执行 token 丢弃（token dropping）的——这意味着<strong>同一批次里其他用户的请求可能会把你的 token 挤掉！</strong></li>
+<li><strong>图示四步执行流（capacity_factor = 1，共 6 个 token、3 个专家，每专家容量上限为 2）</strong>：
 <ol>
-<li><strong>Router 局部高精度</strong>：<strong>仅对专家路由器（Expert Router）强制使用 <code>float32</code> 精度</strong>（相比主干计算开销几乎为零），避免选路边界抖动；</li>
-<li><strong>路由器 Z-Loss（Aux z-loss）</strong>：惩罚路由器 logits 的对数配分函数（Log-Sum-Exp）的平方，直接抑制 logits 绝对值无界漂移：</li>
+<li><strong>(1) Routing</strong>：Router 为 <code>&quot;the&quot;, &quot;quick&quot;, &quot;brown&quot;, &quot;fox&quot;, &quot;jumped&quot;, &quot;over&quot;</code> 分配目标专家索引 <code>[1, 2, 0, 2, 1, 2]</code> 及对应概率；</li>
+<li><strong>(2) Permutation</strong>：按目标专家重排分组——Expert-2 收到 <code>&quot;brown&quot;</code>（占 1 槽，余 1 空槽），Expert-1 收到 <code>&quot;the&quot;, &quot;jumped&quot;</code>（满额），Expert-0 收到 <code>&quot;quick&quot;, &quot;fox&quot;</code>（满额），而第 6 个 token <code>&quot;over&quot;</code> 超出容量上限，被标红叉 <strong>dropped</strong>；</li>
+<li><strong>(3) Computation</strong>：各专家并行处理已入槽的 token；</li>
+<li><strong>(4) Un-Permutation</strong>：反重排恢复原顺序并乘以路由概率，被丢弃的 <code>&quot;over&quot;</code> 对应位置输出补零 <code>0</code>（仅靠残差连接透传）。</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-48-moe-的稳定性难题与-router-z-loss">Slide 48 · MoE 的稳定性难题与 Router Z-Loss</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-48.jpg" alt="Slide 48：bfloat16 Softmax 舍入误差分析与 Zoph 2022 Router Z-Loss 公式" loading="lazy" /><figcaption>Slide 48：bfloat16 Softmax 舍入误差分析与 Zoph 2022 Router Z-Loss 公式</figcaption></figure>
+<ul>
+<li><strong>数值不稳定根源（引自 Zoph 2022 脚注 7 完整中译）</strong>：
+<ul>
+<li>“指数函数具有微小输入扰动即可导致巨大输出差异的性质。例如，向 Softmax 输入 10 个值为 128 的 logit 和 1 个值为 128.5 的 logit。在 <code>bfloat16</code> 下，仅 0.5 的舍入误差就会使 Softmax 输出改变 <strong>36%</strong>，并错误地将所有 logit 抹平为相等——计算结果从 $\frac{\exp(0)}{\exp(0) + 10 \cdot \exp(-0.5)} \approx 0.142$ 跌至 $\frac{\exp(0)}{\exp(0) + 10 \cdot \exp(0)} \approx 0.091$。这是因为 Softmax 为数值稳定会先减去最大值，而舍入误差把 128.5 变成了 128。该示例基于 <code>bfloat16</code>，但当 logit 数值更大时，类似问题在 <code>float32</code> 中同样会发生。”</li>
+</ul>
+</li>
+<li><strong>工程解决方案</strong>（Solution）：
+<ol>
+<li><strong>仅对专家路由器（expert router）单独启用 <code>float32</code> 精度</strong>；</li>
+<li>有时叠加一个辅助 <strong>Router z-loss</strong>（式 5），显式惩罚路由器 logit 的指数和漂移过大：</li>
 </ol>
 </li>
 </ul>
 <p>\[
 L_z(x) = \frac{1}{B} \sum_{i=1}^{B} \left( \log \sum_{j=1}^{N} e^{x_j^{(i)}} \right)^2 \qquad (5)
 \]</p>
+<p>其中 $B$ 为 token 数量，$N$ 为专家数量，$x_j^{(i)}$ 为路由器输出 logit。左上小图展示了启用该方案后平稳收敛至约 1.8 的训练损失曲线。</p>
 <hr>
-<h3 id="slide-49z-loss-对路由器稳定性的实证效果">Slide 49：Z-Loss 对路由器稳定性的实证效果</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-49.jpg" alt="Slide 49" loading="lazy" /><figcaption>Slide 49</figcaption></figure>
-<p><strong>Z-Loss 对路由器的稳定作用（Z-loss stability for the router）</strong>：如果我们移除 Z-loss 会发生什么？</p>
+<h3 id="slide-49-路由器-z-loss-稳定性消融实验">Slide 49 · 路由器 Z-Loss 稳定性消融实验</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-49.jpg" alt="Slide 49：OLMoE 中启用与移除 Router Z-Loss 的 750B token 训练与评测对比曲线" loading="lazy" /><figcaption>Slide 49：OLMoE 中启用与移除 Router Z-Loss 的 750B token 训练与评测对比曲线</figcaption></figure>
+<p><strong>如果移除 z-loss 会发生什么？</strong>（What happens when we remove the z-loss?）</p>
 <ul>
-<li><strong>Figure 11（OLMoE 训练至 750B tokens 的对比监控，粉线 = 添加权重 0.001 的 Z-loss，蓝线 = 无 Z-loss）</strong>：
+<li><strong>Figure 11（引自 OLMoE，训练至 750B tokens）</strong>：对比施加权重为 <code>0.001</code> 的 <strong>Router z-loss</strong>（粉线）与 <strong>No z-loss</strong>（蓝线）：
 <ul>
-<li><strong>Training loss</strong>：无 Z-loss（蓝线）在 250B 至 750B tokens 期间频繁爆发几十次剧烈的 Loss Spike（冲高至 4.0 甚至更高）；而加上权重仅 $0.001$ 的 Z-loss（粉线）后，尖峰大幅减少，曲线底部也更平稳更低；</li>
-<li><strong>Validation loss (C4) / HellaSwag / MMLU Var</strong>：无 Z-loss 组在 C4 验证损失和下游评测上均出现多次断崖式跌落波动，且最终性能（粉线）稳定高于蓝线。Z-loss 以几乎可忽略的惩罚项显著平滑了 MoE 的长周期训练稳定性。</li>
+<li><strong>Training loss</strong>：移除 z-loss 后，训练损失在整个 750B token 过程中频繁爆发密密麻麻的剧烈尖峰（冲破 4.0）；启用 z-loss 后训练过程大幅平稳且收敛损失更低。</li>
+<li><strong>Validation loss (C4)</strong>：无 z-loss 在 250B–750B 区间出现多次高达 4.0+ 的验证损失尖刺，而有 z-loss 曲线平滑单调下降。</li>
+<li><strong>HellaSwag 与 MMLU Var</strong>：无 z-loss 频繁伴随下游评测分数暴跌（剧烈下探毛刺），而启用 z-loss 不仅大幅抑制抖动，最终准确率也稳定更高。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h3 id="slide-50moe-的另一大痛点-小数据集微调过拟合fine-tuning-overfitting">Slide 50：MoE 的另一大痛点 — 小数据集微调过拟合（Fine-tuning Overfitting）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-50.jpg" alt="Slide 50" loading="lazy" /><figcaption>Slide 50</figcaption></figure>
-<p><strong>MoE 的问题 — 微调过拟合（Issues with MoEs – fine-tuning）</strong>：稀疏 MoE 拥有极庞大的总参数量，因此在规模较小的下游微调（SFT）数据集上<strong>极易发生过拟合</strong>。</p>
+<h3 id="slide-50-moe-的微调过拟合问题与对策">Slide 50 · MoE 的微调过拟合问题与对策</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-50.jpg" alt="Slide 50：SuperGLUE CB 稀疏过拟合曲线、Zoph 非 MoE 微调方案与 DeepSeek 1.4M SFT 方案" loading="lazy" /><figcaption>Slide 50：SuperGLUE CB 稀疏过拟合曲线、Zoph 非 MoE 微调方案与 DeepSeek 1.4M SFT 方案</figcaption></figure>
+<p><strong>问题本质</strong>：由于总参数量远大于单步激活量，<strong>稀疏 MoE 在规模较小的微调数据集上极易过拟合</strong>（Sparse MoEs can overfit on smaller fine-tuning data）。</p>
 <ul>
-<li><strong>顶部曲线图（SuperGLUE CB Task）</strong>：<code>Sparse train_eval</code>（蓝线）以极快速度冲上 100% 训练集准确率，但其 <code>Sparse validation_eval</code>（橙线）早早停滞在 91% 附近；反观参数量小得多的稠密模型（红线），验证集准确率反而稳步攀升至 ~95.5%。</li>
-<li><strong>两种工程解法</strong>：
+<li><strong>中上图（SuperGLUE CB Task）</strong>：Sparse 模型（蓝线）的训练指标迅速冲至 100%，但验证指标（橙线）早早停滞在 91% 左右；相比之下，Dense 模型虽然训练收敛稍慢（绿线），验证指标（红线）却攀升至 95.5%，泛化明显更好。</li>
+<li><strong>两类实用对策</strong>：
 <ol>
-<li><strong>Zoph et al. (ST-MoE) 方案 — 仅微调非 MoE 参数（Finetune non-MoE MLPs）</strong>：左下柱状图对比在 SuperGLUE 上仅更新不同子模块的效果——全参数微调（All）与仅微调非 MoE 层（Non MoE，约 86.2）远胜于仅微调 MoE 层（MoE，骤降至 82.7），从而防止海量稀疏专家权重死记硬背小样本噪声；</li>
-<li><strong>DeepSeek 方案 — 暴力扩大高质量 SFT 数据规模（Use lots of data: 1.4M SFT）</strong>：右下引用 DeepSeek-LLM/MoE 原文，通过构建高达 <strong>140 万条（1.4M）</strong>覆盖数学、代码、写作、问答、推理、摘要的中英双语精选指令微调样本，以充足的数据量直接喂饱稀疏参数容量。</li>
+<li><strong>Zoph et al. 方案：仅微调非 MoE 参数（或非 MoE MLP）</strong>：
+<ul>
+<li>左下柱状图（SuperGLUE Score vs 更新的参数子集）：全参数微调（All，~86.2）、仅更新非 MoE 参数（Non MoE，~86.2）与仅更新普通 FFN（~86.4）效果最好；反观<strong>仅微调 MoE 专家参数</strong>（MoE）得分骤降至约 <strong>82.7</strong> 且方差极大（Attention 约 85.7）。</li>
+</ul>
+</li>
+<li><strong>DeepSeek 方案：使用海量微调数据（1.4M SFT）</strong>：
+<ul>
+<li>右下原文摘录中译：“训练数据。为训练对话模型，我们在内部精选数据集上开展有监督微调（SFT），共包含 <strong>140 万（1.4M）条训练样本</strong>，广泛覆盖数学、代码、写作、问答、推理、摘要等类别。绝大多数 SFT 数据为中英双语，使对话模型在双语场景中具备高度通用性。”</li>
+</ul>
+</li>
 </ol>
 </li>
 </ul>
 <hr>
-<h3 id="slide-51其他训练方法-稀疏升级-升维改造upcycling">Slide 51：其他训练方法 — 稀疏升级 / 升维改造（Upcycling）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-51.jpg" alt="Slide 51" loading="lazy" /><figcaption>Slide 51</figcaption></figure>
-<p><strong>其他训练方法 — 稠密模型升维改造为 MoE（Other training methods - upcycling）</strong>：我们能否直接利用一个<strong>已经预训练好的稠密语言模型</strong>来初始化一个 MoE 模型，从而节省从零训练高昂的算力成本？</p>
+<h3 id="slide-51-其他训练方法稠密模型升级upcycling">Slide 51 · 其他训练方法：稠密模型升级（Upcycling）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-51.jpg" alt="Slide 51：Sparse Upcycling 从预训练稠密块复制到 MoE 块的示意图与 C4 验证准确率曲线" loading="lazy" /><figcaption>Slide 51：Sparse Upcycling 从预训练稠密块复制到 MoE 块的示意图与 C4 验证准确率曲线</figcaption></figure>
+<p><strong>能否直接利用现成的预训练稠密语言模型来初始化一个 MoE 模型？</strong>（Can we use a pre-trained LM to initialize a MoE?）答案是 <strong>Sparse Upcycling（稀疏升级训练）</strong>。</p>
 <ul>
-<li><strong>左图（Sparse Upcycling 架构初始化流程，Komatsuzaki et al.）</strong>：
+<li><strong>左图（从 Original Dense Block 升级为 Upcycled MoE Block）</strong>：
 <ul>
-<li>保留原稠密块（Original Dense Block）中的 <code>Layer Norm</code> 与 <code>Attention</code> 权重直接拷贝（<code>copy weights</code>）到新的 MoE 块；</li>
-<li>将原有的单个 <code>MLP</code> 权重直接<strong>复制 $E$ 份</strong>（<code>Make E MLP copies</code>），作为 MoE 层中 <code>MLP 1 ... MLP E</code> 的初始权重；</li>
-<li>仅<strong>从零随机初始化一个轻量的路由器（<code>Router from scratch</code>）</strong>，随后在后续预训练步数中让各专家权重自然分化（Differentiation）。</li>
+<li>将原稠密块的 <code>Layer Norm</code>、<code>Attention</code> 以及第二个 <code>Layer Norm</code> 的权重直接复制（copy weights）到 MoE 块；</li>
+<li>将原稠密 <code>MLP</code> 的权重<strong>复制 $E$ 份</strong>（Make $E$ MLP copies）作为 <code>MLP 1</code> 至 <code>MLP E</code> 共 $E$ 个专家的初始权重；</li>
+<li>仅需将 <strong>Router</strong> 从零随机初始化（Router from scratch），后续再继续预训练即可实现各专家分化。</li>
 </ul>
 </li>
-<li><strong>右图（C4 验证集 Token 准确率 vs 额外预训练时间 TPU-core-days）</strong>：对比从零继续训练的稠密模型（蓝点）与 Upcycling 改造的 MoE 模型（橙点），在 Base、Large、XL 三种体量下，Upcycling 仅消耗极少的额外算力（通常不到原稠密模型预训练成本的一半甚至五分之一）就实现了跨越式精度提升（例如 Base 级别直接跨过 Large 水平线）。</li>
+<li><strong>右图（C4 Validation Token Accuracy vs 额外预训练算力 TPU-core-days）</strong>：在 Base、Large、XL 三档模型规模下，橙点（Upcycling 升级后的 MoE）在相同额外算力预算下，验证准确率全面且显著高于继续训练的原稠密模型（蓝点），甚至 Large 级 Upcycling 在百核天级算力下已迫近 XL 稠密基线。</li>
 </ul>
 <hr>
-<h3 id="slide-52upcycling-实战案例-minicpm-moe">Slide 52：Upcycling 实战案例 — MiniCPM-MoE</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-52.jpg" alt="Slide 52" loading="lazy" /><figcaption>Slide 52</figcaption></figure>
-<p><strong>Upcycling 实例 — MiniCPM（Upcycling example - MiniCPM）</strong>：基于稠密基座 <strong>MiniCPM-2.4B</strong> 进行稀疏升级改造，构建了 <code>top-k=2</code>、共 8 个专家、约 <strong>4B 激活参数</strong> / 13.6B 总参数的 <code>MiniCPM-MoE</code>。</p>
+<h3 id="slide-52-升级训练案例一minicpm-moe">Slide 52 · 升级训练案例一：MiniCPM-MoE</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-52.jpg" alt="Slide 52：MiniCPM-MoE (13.6B) 基准对比表" loading="lazy" /><figcaption>Slide 52：MiniCPM-MoE (13.6B) 基准对比表</figcaption></figure>
 <ul>
-<li><strong>Table 6（MiniCPM-MoE 基准测试对比）</strong>：
+<li><strong>架构配置</strong>：基于 MiniCPM-2.4B 稠密基座升级而来，采用 <strong>Top-k = 2、8 专家、约 4B 激活参数</strong>（总参数 13.6B）。</li>
+<li><strong>核心结论</strong>：结构极为简洁的 MoE，仅需约 <strong>520B token</strong> 的继续训练，即可相比原稠密基座取得全面增益。</li>
+<li><strong>Table 6（MiniCPM-MoE 基准评测汇总）</strong>：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">Model</th>
+<th style="text-align:center">C-Eval</th>
+<th style="text-align:center">CMMLU</th>
+<th style="text-align:center">MMLU</th>
+<th style="text-align:center">HumanEval</th>
+<th style="text-align:center">MBPP</th>
+<th style="text-align:center">GSM8K</th>
+<th style="text-align:center">MATH</th>
+<th style="text-align:center">BBH</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">Llama2-34B</td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">62.6</td>
+<td style="text-align:center">22.6</td>
+<td style="text-align:center">33.0†</td>
+<td style="text-align:center">42.2</td>
+<td style="text-align:center">6.24</td>
+<td style="text-align:center"><strong>44.1</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">Deepseek-MoE (16B)</td>
+<td style="text-align:center">40.6</td>
+<td style="text-align:center">42.5</td>
+<td style="text-align:center">45.0</td>
+<td style="text-align:center">26.8</td>
+<td style="text-align:center">39.2</td>
+<td style="text-align:center">18.8</td>
+<td style="text-align:center">4.3</td>
+<td style="text-align:center">-</td>
+</tr>
+<tr>
+<td style="text-align:left">Mistral-7B</td>
+<td style="text-align:center">46.12</td>
+<td style="text-align:center">42.96</td>
+<td style="text-align:center"><strong>62.69</strong></td>
+<td style="text-align:center">27.44</td>
+<td style="text-align:center">45.20</td>
+<td style="text-align:center">33.13</td>
+<td style="text-align:center">5.0</td>
+<td style="text-align:center">41.06</td>
+</tr>
+<tr>
+<td style="text-align:left">Gemma-7B</td>
+<td style="text-align:center">42.57</td>
+<td style="text-align:center">44.20</td>
+<td style="text-align:center">60.83</td>
+<td style="text-align:center">38.41</td>
+<td style="text-align:center">50.12</td>
+<td style="text-align:center">47.31</td>
+<td style="text-align:center">6.18</td>
+<td style="text-align:center">39.19</td>
+</tr>
+<tr>
+<td style="text-align:left">MiniCPM-2.4B</td>
+<td style="text-align:center">51.13</td>
+<td style="text-align:center">51.07</td>
+<td style="text-align:center">53.46</td>
+<td style="text-align:center">50.00</td>
+<td style="text-align:center">47.31</td>
+<td style="text-align:center">53.83</td>
+<td style="text-align:center">10.24</td>
+<td style="text-align:center">36.87</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>MiniCPM-MoE (13.6B)</strong></td>
+<td style="text-align:center"><strong>58.11</strong></td>
+<td style="text-align:center"><strong>58.80</strong></td>
+<td style="text-align:center">58.90</td>
+<td style="text-align:center"><strong>56.71</strong></td>
+<td style="text-align:center"><strong>51.05</strong></td>
+<td style="text-align:center"><strong>61.56</strong></td>
+<td style="text-align:center"><strong>10.52</strong></td>
+<td style="text-align:center">39.22</td>
+</tr>
+</tbody>
+</table></div>
 <ul>
-<li>仅用约 <strong>520B tokens</strong> 继续训练，<strong>MiniCPM-MoE (13.6B)</strong> 相对于原始 <strong>MiniCPM-2.4B</strong> 实现了全面暴涨：C-Eval <code>51.13 → 58.11</code>，CMMLU <code>51.07 → 58.80</code>，MMLU <code>53.46 → 58.90</code>，HumanEval <code>50.00 → 56.71</code>，MBPP <code>47.31 → 51.05</code>，GSM8K <code>53.83 → 61.56</code>，MATH <code>10.24 → 10.52</code>，BBH <code>36.87 → 39.22</code>。</li>
-<li>在中文与代码/数学推理指标上全面超越了 16B 总参的 DeepSeek-MoE、7B 稠密强基线 Mistral-7B/Gemma-7B，甚至在 HumanEval（56.71 vs 22.6）与 GSM8K（61.56 vs 42.2）上大幅超越体量数倍于己的 Llama2-34B。</li>
+<li><strong>表注</strong>：† 表示在 MBPP 完整测试集而非人工校验子集（Austin et al., 2021）上的评测结果；Llama2-34B 与 Qwen1.5-7B 数据引自各自技术报告。</li>
+</ul>
+<hr>
+<h3 id="slide-53-升级训练案例二qwen15-moe">Slide 53 · 升级训练案例二：Qwen1.5-MoE</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-53.jpg" alt="Slide 53：Qwen1.5-MoE-A2.7B 参数量与基准表现汇总表" loading="lazy" /><figcaption>Slide 53：Qwen1.5-MoE-A2.7B 参数量与基准表现汇总表</figcaption></figure>
+<ul>
+<li><strong>架构配置</strong>：<strong>Qwen MoE</strong> 从 <strong>Qwen 1.8B</strong> 稠密模型升级初始化而来，配置为 <strong>Top-k = 4、60 个路由专家 + 4 个共享专家</strong>（总参数 14.3B，激活 2.7B）。</li>
+<li><strong>行业地位</strong>：架构配置与 DeepSeekMoE 高度相似，但属于最早一批<strong>经公开证实的大规模 Upcycling 成功案例</strong>之一。</li>
+<li><strong>幻灯片展示表格</strong>（注：原幻灯片将 Slide 21 左右两张表直接拼接时，第 2 行与第 3 行的 <code>Qwen1.5-7B</code> 和 <code>Gemma-7B</code> 评测列未对齐调换，下方按原图忠实转录并请对照 Slide 21 核验）：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">Model</th>
+<th style="text-align:center">#Parameters</th>
+<th style="text-align:center">#(Activated) Parameters</th>
+<th style="text-align:center">MMLU</th>
+<th style="text-align:center">GSM8K</th>
+<th style="text-align:center">HumanEval</th>
+<th style="text-align:center">Multilingual</th>
+<th style="text-align:center">MT-Bench</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">Mistral-7B</td>
+<td style="text-align:center">7.2</td>
+<td style="text-align:center">7.2</td>
+<td style="text-align:center">64.1</td>
+<td style="text-align:center">47.5</td>
+<td style="text-align:center">27.4</td>
+<td style="text-align:center">40.0</td>
+<td style="text-align:center">7.60</td>
+</tr>
+<tr>
+<td style="text-align:left">Qwen1.5-7B</td>
+<td style="text-align:center">7.7</td>
+<td style="text-align:center">7.7</td>
+<td style="text-align:center">64.6</td>
+<td style="text-align:center">50.9</td>
+<td style="text-align:center">32.3</td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">-</td>
+</tr>
+<tr>
+<td style="text-align:left">Gemma-7B</td>
+<td style="text-align:center">8.5</td>
+<td style="text-align:center">7.8</td>
+<td style="text-align:center">61.0</td>
+<td style="text-align:center">62.5</td>
+<td style="text-align:center">36.0</td>
+<td style="text-align:center">45.2</td>
+<td style="text-align:center">7.60</td>
+</tr>
+<tr>
+<td style="text-align:left">DeepSeekMoE 16B</td>
+<td style="text-align:center">16.4</td>
+<td style="text-align:center">2.8</td>
+<td style="text-align:center">45.0</td>
+<td style="text-align:center">18.8</td>
+<td style="text-align:center">26.8</td>
+<td style="text-align:center">-</td>
+<td style="text-align:center">6.93</td>
+</tr>
+<tr>
+<td style="text-align:left">Qwen1.5-MoE-A2.7B</td>
+<td style="text-align:center">14.3</td>
+<td style="text-align:center">2.7</td>
+<td style="text-align:center">62.5</td>
+<td style="text-align:center">61.5</td>
+<td style="text-align:center">34.2</td>
+<td style="text-align:center">40.8</td>
+<td style="text-align:center">7.17</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="六deepseek-moe-演进与核心扩展组件slide-5460">六、DeepSeek MoE 演进与核心扩展组件（Slide 54–60）</h2>
+<h3 id="slide-54-deepseek-moe-架构演进v116b-28b-激活">Slide 54 · DeepSeek MoE 架构演进：V1（16B / 2.8B 激活）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-54.jpg" alt="Slide 54：DeepSeek MoE V1 架构图、标准 Top-K 路由与辅助负载均衡公式" loading="lazy" /><figcaption>Slide 54：DeepSeek MoE V1 架构图、标准 Top-K 路由与辅助负载均衡公式</figcaption></figure>
+<p>课程收尾阶段完整梳理 <strong>DeepSeek MoE 从 V1 到 V2 再到 V3 的全栈演进</strong>。首先看 <strong>V1（总参数 16B，激活参数 2.8B）</strong>：</p>
+<ul>
+<li><strong>专家配置</strong>：<strong>2 个共享专家 + 64 个细粒度路由专家</strong>（切分粒度为标准 FFN 的 $1/4$，记作 <code>64/4</code>，每次激活 6 个路由专家）。架构图展示了 <code>RMS Norm → DeepSeekMoE</code>（$N_s$ 个绿色共享专家恒定并行 + Router 从 $N_r$ 个蓝色路由专家中选出 Top-$K_r$ 加权求和 + 残差连接）。</li>
+<li><strong>标准 Top-K 路由公式</strong>：</li>
+</ul>
+<p>\[
+\mathbf{h}'_t = \mathbf{u}_t + \sum_{i=1}^{N_s} \mathrm{FFN}_i^{(s)}(\mathbf{u}_t) + \sum_{i=1}^{N_r} g_{i,t}\, \mathrm{FFN}_i^{(r)}(\mathbf{u}_t)
+\]</p>
+<p>\[
+g_{i,t} = \begin{cases}
+s_{i,t}, & s_{i,t} \in \mathrm{Topk}(\{s_{j,t} \mid 1 \le j \le N_r\}, K_r), \\
+0, & \text{otherwise},
+\end{cases}
+\qquad
+s_{i,t} = \mathrm{Softmax}_i(\mathbf{u}_t^\top \mathbf{e}_i)
+\]</p>
+<ul>
+<li><strong>标准辅助损失均衡</strong>（专家级 + 设备级）：</li>
+</ul>
+<p>\[
+\mathcal{L}_{\mathrm{ExpBal}} = \alpha_1 \sum_{i=1}^{N_r} f_i P_i, \qquad f_i = \frac{N_r}{K_r T} \sum_{t=1}^{T} \mathbb{1}(\text{Token } t \text{ selects Expert } i), \qquad P_i = \frac{1}{T} \sum_{t=1}^{T} s_{i,t}
+\]</p>
+<hr>
+<h3 id="slide-55-deepseek-moe-架构演进v2236b-21b-激活">Slide 55 · DeepSeek MoE 架构演进：V2（236B / 21B 激活）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-55.jpg" alt="Slide 55：DeepSeek MoE V2 架构、Top-M 设备受限路由与通信均衡损失" loading="lazy" /><figcaption>Slide 55：DeepSeek MoE V2 架构、Top-M 设备受限路由与通信均衡损失</figcaption></figure>
+<p><strong>DeepSeek MoE V2（总参数 236B，激活参数 21B）</strong>：</p>
+<ul>
+<li><strong>专家配置</strong>：<strong>2 个共享专家 + 160 个细粒度路由专家</strong>（原图记作 <code>160/10</code>），每次激活 <strong>6</strong> 个路由专家。</li>
+<li><strong>两项核心新增机制</strong>（New things）：
+<ol>
+<li><strong>Top-M 设备受限路由</strong>（Top-M device routing）：
+<ul>
+<li>左下原文摘录中译：“在 DeepSeek-V2 中，除了常规的 Top-K 路由专家选择外，我们还额外保证每个 token 的目标专家最多分布在 $M$ 台设备上。具体而言，对每个 token，首先选出包含最高亲和度专家的前 $M$ 台设备，随后仅在这 $M$ 台设备的专家集合中执行 Top-K 选择。实践表明，当 $M \ge 3$ 时，设备受限路由能够取得与无限制 Top-K 路由基本持平的性能。”（借此将跨节点 All-to-All 通信上界锁死在 $M$ 台设备内。）</li>
 </ul>
 </li>
-</ul>
-<hr>
-<h3 id="slide-53upcycling-实战案例-qwen15-moe">Slide 53：Upcycling 实战案例 — Qwen1.5-MoE</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-53.jpg" alt="Slide 53" loading="lazy" /><figcaption>Slide 53</figcaption></figure>
-<p><strong>Upcycling 实例 — Qwen MoE（Upcycling example – Qwen MoE）</strong>：<strong>Qwen1.5-MoE-A2.7B</strong> 从预训练好的稠密 <strong>Qwen 1.8B</strong> 模型初始化升级而来，采用 <code>top-k=4</code>、<strong>60 个细粒度路由专家 + 4 个共享专家</strong>的架构。</p>
-<ul>
-<li><strong>架构与成绩对比表</strong>：尽管其总体架构与切分思路和 DeepSeekMoE 非常相似，但它是工业界<strong>首批被公开证实获得巨大成功的 Upcycling 实践之一</strong>——在仅 <strong>2.7B 激活参数（14.3B 总参）</strong>下取得了 MMLU 62.5、GSM8K 61.5、HumanEval 34.2 的优异表现，逼近全量激活 7.7B 的 Qwen1.5-7B。</li>
-</ul>
-<hr>
-<h2 id="第四部分deepseek-v1v2v3-架构全景mla-与-mtpslide-5460">第四部分：DeepSeek-V1/V2/V3 架构全景、MLA 与 MTP（Slide 54–60）</h2>
-<h3 id="slide-54deepseek-moe-演进复盘-v116b-总参-28b-激活">Slide 54：DeepSeek MoE 演进复盘 — V1（16B 总参 / 2.8B 激活）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-54.jpg" alt="Slide 54" loading="lazy" /><figcaption>Slide 54</figcaption></figure>
-<p><strong>DeepSeek MoE v1-v2-v3 演进拆解</strong>：在课程最后，我们通过 DeepSeek MoE 三代架构的连续演进，把前面所有知识点串成完整的工程系统。</p>
-<ul>
-<li><strong>DeepSeekMoE V1（总参 16B — 激活 2.8B）</strong>：
-<ul>
-<li><strong>专家切分策略</strong>：<strong>2 个共享专家 + 64 个细粒度路由专家（切分粒度 $1/4$）</strong>，每次激活 6 个路由专家（加 2 个共享专家共 8 个四分之一尺寸专家，等效 2 个标准 FFN 的计算量）。</li>
-<li><strong>路由公式（标准 Top-$K$ 路由 + 共享专家累加）</strong>：</li>
-</ul>
+<li><strong>通信均衡损失</strong>（Communication balancing loss，同时均衡入站与出站通信）：</li>
+</ol>
 </li>
 </ul>
 <p>\[
-\mathbf{h}_t' = \mathbf{u}_t + \sum_{i=1}^{N_s} \mathrm{FFN}_i^{(s)}(\mathbf{u}_t) + \sum_{i=1}^{N_r} g_{i,t}\, \mathrm{FFN}_i^{(r)}(\mathbf{u}_t)
+\mathcal{L}_{\mathrm{CommBal}} = \alpha_3 \sum_{i=1}^{D} f''_i P''_i \qquad (29)
 \]</p>
 <p>\[
-g_{i,t} = \begin{cases} s_{i,t}, & s_{i,t} \in \mathrm{Topk}(\{s_{j,t} \mid 1 \le j \le N_r\},\, K_r), \\ 0, & \text{otherwise}, \end{cases} \qquad s_{i,t} = \mathrm{Softmax}_i(\mathbf{u}_t^\top \mathbf{e}_i)
+f''_i = \frac{D}{M T} \sum_{t=1}^{T} \mathbb{1}(\text{Token } t \text{ is sent to Device } i), \qquad (30) \qquad\qquad P''_i = \sum_{j \in \mathcal{E}_i} P_j \qquad (31)
 \]</p>
 <ul>
-<li><strong>均衡策略</strong>：采用标准的<strong>辅助均衡损失</strong>（专家级均衡 $\mathcal{L}_{\mathrm{ExpBal}}$ + 设备级均衡 $\mathcal{L}_{\mathrm{DevBal}}$）。</li>
+<li>右下原文说明：$\alpha_3$ 为通信均衡超参数。设备受限路由保证了每台设备最多向其他设备<strong>发送</strong> $MT$ 个隐状态；同时，通信均衡损失鼓励每台设备从其他设备<strong>接收</strong>约 $MT$ 个隐状态，从而实现双向信息交换均衡与高效通信。</li>
 </ul>
 <hr>
-<h3 id="slide-55deepseek-moe-演进复盘-v2236b-总参-21b-激活">Slide 55：DeepSeek MoE 演进复盘 — V2（236B 总参 / 21B 激活）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-55.jpg" alt="Slide 55" loading="lazy" /><figcaption>Slide 55</figcaption></figure>
-<p><strong>DeepSeek MoE V2（总参 236B — 激活 21B）</strong>：面向超大规模多节点集群的新增设计与关键创新：</p>
+<h3 id="slide-56-deepseek-moe-架构演进v3671b-37b-激活">Slide 56 · DeepSeek MoE 架构演进：V3（671B / 37B 激活）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-56.jpg" alt="Slide 56：DeepSeek MoE V3 Sigmoid 门控、Top-M 路由与无辅助损失均衡公式" loading="lazy" /><figcaption>Slide 56：DeepSeek MoE V3 Sigmoid 门控、Top-M 路由与无辅助损失均衡公式</figcaption></figure>
+<p><strong>DeepSeek MoE V3（总参数 671B，激活参数 37B）</strong>：（注：原幻灯片标题正下方笔误印作 <code>V2 (671B – 37 active)</code> 与 <code>Fine-grained (258)</code>，实际对应 DeepSeek-V3 的 671B 总参数、37B 激活参数以及 256 个细粒度路由专家。）</p>
 <ul>
-<li><strong>专家切分策略</strong>：<strong>2 个共享专家 + 160 个细粒度路由专家（切分粒度 $1/10$）</strong>，每次激活 6 个路由专家。</li>
-<li><strong>新特性一 — 设备限制路由（Top-$M$ device routing）</strong>：
-<ul>
-<li>为了严格限制单 token 在多卡专家并行时的 <code>All-to-All</code> 跨机通信扇出，不再允许一个 token 的 6 个目标专家任意散落在全局所有设备上，而是先选出包含最高亲和分专家的 <strong>至多 $M$ 台设备（实践中 $M \ge 3$ 即可与无限制 Top-$K$ 取得相近精度）</strong>，再仅在这 $M$ 台设备所承载的专家集合内执行 Top-$K$ 路由。</li>
-</ul>
-</li>
-<li><strong>新特性二 — 通信均衡损失（Communication balancing loss）</strong>：
-<ul>
-<li>设备限制路由保障了每个设备向外部发送（out）的隐状态不超过 $MT$ 个，但无法阻止多台设备同时集中向某一台热门设备发送数据；因此新增通信均衡损失，<strong>同时均衡每台设备的入站（in）与出站（out）通信带宽</strong>：</li>
-</ul>
+<li><strong>专家配置</strong>：<strong>1 个共享专家 + 256 个细粒度路由专家</strong>（幻灯片原文写 <code>258</code>），每次激活 <strong>8</strong> 个路由专家。</li>
+<li><strong>两项核心新增机制</strong>（New things）：
+<ol>
+<li><strong>Sigmoid 亲和度 + Top-K 后归一化 + Top-M 节点受限路由</strong>（Sigmoid + Softmax/Norm topK + topM）：</li>
+</ol>
 </li>
 </ul>
 <p>\[
-\mathcal{L}_{\mathrm{CommBal}} = \alpha_3 \sum_{i=1}^{D} f_i'' P_i'', \qquad f_i'' = \frac{D}{MT} \sum_{t=1}^{T} \mathbb{1}(\text{Token } t \text{ is sent to Device } i), \qquad P_i'' = \sum_{j \in \mathcal{E}_i} P_j
+\mathbf{h}'_t = \mathbf{u}_t + \sum_{i=1}^{N_s} \mathrm{FFN}_i^{(s)}(\mathbf{u}_t) + \sum_{i=1}^{N_r} g_{i,t}\, \mathrm{FFN}_i^{(r)}(\mathbf{u}_t)
+\]</p>
+<p>\[
+g_{i,t} = \frac{g'_{i,t}}{\sum_{j=1}^{N_r} g'_{j,t}}, \qquad g'_{i,t} = \begin{cases}
+s_{i,t}, & s_{i,t} \in \mathrm{Topk}(\{s_{j,t} \mid 1 \le j \le N_r\}, K_r), \\
+0, & \text{otherwise},
+\end{cases}
+\qquad
+s_{i,t} = \mathrm{Sigmoid}(\mathbf{u}_t^\top \mathbf{e}_i)
+\]</p>
+<ol start="2">
+<li><strong>无辅助损失偏置均衡 + 轻量序列级辅助损失</strong>（Aux-loss-free + seq-wise aux）：在 Top-K 选路判定时叠加在线更新的专家偏置 $b_i$：</li>
+</ol>
+<p>\[
+g'_{i,t} = \begin{cases}
+s_{i,t}, & s_{i,t} + b_i \in \mathrm{Topk}\!\left(\{s_{j,t} + b_j \mid 1 \le j \le N_r\},\, K_r\right), \\
+0, & \text{otherwise.}
+\end{cases}
 \]</p>
 <hr>
-<h3 id="slide-56deepseek-moe-演进复盘-v3671b-总参-37b-激活">Slide 56：DeepSeek MoE 演进复盘 — V3（671B 总参 / 37B 激活）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-56.jpg" alt="Slide 56" loading="lazy" /><figcaption>Slide 56</figcaption></figure>
-<p><strong>DeepSeek MoE V3（总参 671B — 激活 37B）</strong> <em>（注：原幻灯片标题笔误写作 <code>V2 (671B – 37 active)</code> 与 <code>258</code> 专家，实际对应 DeepSeek-V3 模型，配置为 1 个共享专家 + 256 个细粒度路由专家，每次激活 8 个路由专家，见 Slide 35）</em>：</p>
+<h3 id="slide-57-进阶扩展一deepseek-v3-的-mla多头潜空间注意力">Slide 57 · 进阶扩展一：DeepSeek-V3 的 MLA（多头潜空间注意力）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-57.jpg" alt="Slide 57：多头潜空间注意力（MLA）完整架构与推理缓存标记图" loading="lazy" /><figcaption>Slide 57：多头潜空间注意力（MLA）完整架构与推理缓存标记图</figcaption></figure>
+<p><strong>进阶问题：除了 MoE 本身，打造 DeepSeek-V3 还需要哪些关键组件？</strong>（Bonus: What else do you need to make DeepSeek MoE v3?）</p>
 <ul>
-<li><strong>新特性一 — Sigmoid 门控 + Top-$K$ 后重归一化 + 节点限制路由（Top-$M$）</strong>：
+<li><strong>组件一：MLA（Multi-Head Latent Attention，多头潜空间注意力）</strong>。</li>
+<li><strong>基本思想</strong>：将查询 $Q$、键 $K$、值 $V$ 均表示为某个更低维度“<strong>潜空间</strong>”（latent）激活向量的线性函数。</li>
+<li><strong>架构图解析</strong>：
 <ul>
-<li>不再在全部 256 个专家间做竞争性的 Softmax，而是用彼此独立的 <strong>$\mathrm{Sigmoid}(\mathbf{u}_t^\top \mathbf{e}_i)$</strong> 计算亲和分 $s_{i,t}$；选出 Top-$K_r$ 后再执行<strong>求和归一化</strong>得到最终权重 $g_{i,t} = \frac{g'_{i,t}}{\sum_{j=1}^{N_r} g'_{j,t}}$。</li>
-</ul>
-</li>
-<li><strong>新特性二 — 无辅助损失均衡（Aux-loss-free） + 极小序列级均衡损失（Seq-wise aux）</strong>：
-<ul>
-<li>引入动态在线调节的逐专家偏置 $b_i$ 仅在选路判断 $s_{i,t} + b_i \in \mathrm{Topk}(\dots)$ 中生效，而权重输出保持无偏置的 $s_{i,t}$；同时辅以极轻量的序列级平衡损失防止单条序列内的极端局部拥塞。</li>
-</ul>
-</li>
-</ul>
-<hr>
-<h3 id="slide-57deepseek-v3-背后不可或缺的另一大支柱-mla多头潜在注意力">Slide 57：DeepSeek-V3 背后不可或缺的另一大支柱 — MLA（多头潜在注意力）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-57.jpg" alt="Slide 57" loading="lazy" /><figcaption>Slide 57</figcaption></figure>
-<p><strong>额外拼图：打造 DeepSeek-V3 还需要什么？—— MLA：多头潜在注意力（Multi-head Latent Attention）</strong>：</p>
-<ul>
-<li><strong>核心思想</strong>：<strong>将所有注意力头的 Query、Key、Value 表示为一个低维“潜在（Latent）”激活向量的函数</strong>，从而将推理期庞大的 KV Cache 压缩至极致。</li>
-<li><strong>架构图解析（Multi-Head Latent Attention）</strong>：
-<ul>
-<li>输入隐状态 $\mathbf{h}_t$ 首先通过低秩下投影生成压缩的潜在键值向量 $\mathbf{c}_t^{KV}$（<strong>图中带斜线的圆形即“Cached During Inference”，推理时整层只需缓存这一条窄向量 $\mathbf{c}_t^{KV}$ 和一条极窄的旋转位置键向量 $\mathbf{k}_t^R$！</strong>）；</li>
-<li>随后在计算时通过各自的上投影矩阵还原出多头 Key $\{\mathbf{k}_{t,i}^C\}$ 与 Value $\{\mathbf{v}_{t,i}^C\}$，并与解耦的旋转位置键 $\mathbf{k}_t^R$（经过 RoPE，所有头共享）拼接为完整的 Key；</li>
-<li>Query 侧同样先压缩为潜在向量 $\mathbf{c}_t^Q$ 再升维还原为内容查询 $\{\mathbf{q}_{t,i}^C\}$ 与旋转位置查询 $\{\mathbf{q}_{t,i}^R\}$，拼接后送入多头注意力。</li>
+<li>输入隐状态 $\mathbf{h}_t$ 向下压缩为两支低维潜向量：查询潜向量 $\mathbf{c}_t^Q$ 与键值联合潜向量 $\mathbf{c}_t^{KV}$；</li>
+<li>从 $\mathbf{c}_t^Q$ 上升投影出内容查询 $\{\mathbf{q}_{t,i}^C\}$ 与需施加 RoPE 的查询分支 $\{\mathbf{q}_{t,i}^R\}$，拼接得到 $\{[\mathbf{q}_{t,i}^C; \mathbf{q}_{t,i}^R]\}$；</li>
+<li>从 $\mathbf{c}_t^{KV}$ 上升投影出内容键 $\{\mathbf{k}_{t,i}^C\}$ 与值 $\{\mathbf{v}_{t,i}^C\}$，另由 $\mathbf{h}_t$ 直接生成一支共享的旋转键向量 $\mathbf{k}_t^R$ 并施加 RoPE，拼接得到 $\{[\mathbf{k}_{t,i}^C; \mathbf{k}_t^R]\}$ 后送入多头注意力输出 $\mathbf{u}_t$；</li>
+<li><strong>斜纹阴影图例</strong>（Cached During Inference）：推理阶段 KV Cache 只需缓存极低维的 $\mathbf{c}_t^{KV}$ 与单个共享向量 $\mathbf{k}_t^R$，大幅压缩显存占用。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h3 id="slide-58mla-的数学原理矩阵吸收技巧与解耦-rope-冲突解决">Slide 58：MLA 的数学原理、矩阵吸收技巧与解耦 RoPE 冲突解决</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-58.jpg" alt="Slide 58" loading="lazy" /><figcaption>Slide 58</figcaption></figure>
-<p><strong>MLA 数学原理与 RoPE 兼容性拆解</strong>：</p>
-<ul>
-<li><strong>低秩压缩与升维投影公式</strong>：</li>
-</ul>
+<h3 id="slide-58-mla-的数学推导矩阵吸收与解耦-rope">Slide 58 · MLA 的数学推导、矩阵吸收与解耦 RoPE</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-58.jpg" alt="Slide 58：MLA 低秩投影公式、权重吸收与 RoPE 冲突解法" loading="lazy" /><figcaption>Slide 58：MLA 低秩投影公式、权重吸收与 RoPE 冲突解法</figcaption></figure>
+<p><strong>基本思想</strong>：将 $Q, K, V$ 表示为低维潜激活的函数：</p>
 <p>\[
 \mathbf{c}_t^{KV} = W^{DKV} \mathbf{h}_t, \qquad \mathbf{k}_t^C = W^{UK} \mathbf{c}_t^{KV}, \qquad \mathbf{v}_t^C = W^{UV} \mathbf{c}_t^{KV}
 \]</p>
-<p>（同时他们也对 Query 进行压缩：$\mathbf{c}_t^Q = W^{DQ}\mathbf{h}_t,\; \mathbf{q}_t^C = W^{UQ}\mathbf{c}_t^Q$，用于显著节省<strong>训练期激活值显存</strong>。）</p>
 <ul>
-<li><strong>核心收益（KV Cache 压缩与矩阵吸收）</strong>：
+<li><strong>推理收益</strong>（Benefits）：
 <ul>
-<li>在推理阶段进行 KV Cache 缓存时，<strong>我们只需存储低维向量 $\mathbf{c}_t^{KV}$</strong>，其显存占用远小于存储完整的多头 Key 与 Value；</li>
-<li>更妙的是，在自回归解码计算注意力分数时，<strong>上投影矩阵 $W^{UK}$ 可以直接通过矩阵结合律“吸收（merged）”进 Query 投影矩阵中</strong>，从而连 $\mathbf{k}_t^C$ 都不必在推理时显式还原出来！</li>
+<li>在 KV 缓存时，只需存储低维潜向量 $\mathbf{c}_t^{KV}$，体积远小于完整多头 Key/Value 缓存；</li>
+<li>推理时上投影矩阵 $W^{UK}$ 可直接<strong>吸收合并</strong>（merged）到 $Q$ 的投影矩阵中（同理 $W^{UV}$ 可合并至输出投影 $W^O$），免去显式还原高维 $K, V$ 的开销；</li>
+<li>（同时，DeepSeek 还对 Query 做了低秩压缩 $\mathbf{c}_t^Q = W^{DQ} \mathbf{h}_t$、$\mathbf{q}_t^C = W^{UQ} \mathbf{c}_t^Q$，用于在训练期间节省激活显存。）</li>
 </ul>
 </li>
-<li><strong>复杂性所在 — RoPE 与 MLA 矩阵吸收发生冲突</strong>：
+<li><strong>复杂性与冲突</strong>（Complexity）：<strong>RoPE 与 MLA 风格的矩阵吸收缓存存在冲突</strong>：
 <ul>
-<li><strong>若不使用 RoPE</strong>：$\langle Q, K \rangle = \langle h W^Q,\; W^{UK} c_t^{KV} \rangle = \langle h\, \textcolor{red}{W^Q W^{UK}},\; c_t^{KV} \rangle$，红色部分完全不随位置变化，可离线预先合并为一个矩阵！</li>
-<li><strong>若直接对融合矩阵施加 RoPE</strong>：不同位置 $q$ 与 $k$ 之间夹入了与相对位置相关的旋转矩阵 $R_q, R_k$，即 $\langle Q R_q,\; R_k K \rangle = \langle h\, \textcolor{red}{W^Q R_q R_k W^{UK}},\; c_t^{KV} \rangle$。由于 $R_q^\top R_k = R_{k-q}$ 随两两 token 的相对距离 $(k-q)$ 变化，无法离线把 $W^{UK}$ 合并进 $W^Q$，强行还原所有历史 $K$ 又会失去算力与访存优势！</li>
-</ul>
-</li>
-<li><strong>DeepSeek 的优雅解法（Decoupled RoPE）</strong>：<strong>专门划出极少几个“非潜在（non-latent）”维度专门用于施加 RoPE 旋转位置编码</strong>（即 Slide 57 中的 $\mathbf{k}_t^R$ 与 $\mathbf{q}_{t,i}^R$，各头共享仅 64 维的 $\mathbf{k}_t^R$ 缓存），而其余高维内容特征 $\mathbf{c}_t^{KV}$ 与 $\mathbf{q}_{t,i}^C$ 不带 RoPE，从而完美保留矩阵吸收加速！</li>
-</ul>
-<hr>
-<h3 id="slide-59deepseek-v3-另一大核心组件-mtp多-token-预测">Slide 59：DeepSeek-V3 另一大核心组件 — MTP（多 Token 预测）</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-59.jpg" alt="Slide 59" loading="lazy" /><figcaption>Slide 59</figcaption></figure>
-<p><strong>打造 DeepSeek-V3 还需要什么？—— MTP（Multi-Token Prediction，多 Token 预测）</strong>：训练轻量级的小型预测模块，提前预测未来多步 token。</p>
-<ul>
-<li><strong>左图（DeepSeek-V3 MTP 串行预测模块）</strong>：
-<ul>
-<li>在主模型（Main Model，预测 $t_{i+1}$）之后，级联若干轻量级 MTP Module（共享主模型的 Embedding Layer 与 Output Head）：</li>
-<li>在第 $k$ 步预测模块中，将第 $k-1$ 层隐状态 $\mathbf{h}_i^{k-1}$ 与目标未来一步真实 token 嵌入 $\mathrm{Emb}(t_{i+k})$ 各自经过 RMSNorm 后拼接，通过线性投影矩阵 $M_k$ 降维，送入单层轻量级 Transformer 块 $\mathrm{TRM}_k$ 得到 $\mathbf{h}_i^k$，最终计算交叉熵损失 $\mathcal{L}_{\mathrm{MTP}}^k$：</li>
+<li><strong>无 RoPE 时</strong>，矩阵 $W^Q$ 与 $W^{UK}$ 直接相邻，可离线合并吸收：</li>
 </ul>
 </li>
 </ul>
 <p>\[
-\mathbf{h}_i'^k = M_k \left[\mathrm{RMSNorm}(\mathbf{h}_i^{k-1});\; \mathrm{RMSNorm}(\mathrm{Emb}(t_{i+k}))\right]
-\]</p>
-<p>\[
-\mathbf{h}_{1:T-k}^k = \mathrm{TRM}_k(\mathbf{h}_{1:T-k}'^k), \qquad P_{i+k+1}^k = \mathrm{OutHead}(\mathbf{h}_i^k)
+\langle Q, K \rangle = \langle h W^Q,\, W^{UK} c_t^{KV} \rangle = \langle h\, {\color{red} W^Q W^{UK}},\, c_t^{KV} \rangle
 \]</p>
 <ul>
-<li><em>注</em>：不同于传统同时并行多头预测，DeepSeek-V3 保持了<strong>因果链式依赖</strong>；虽然框架支持任意步数，但 DeepSeek-V3 在实际预训练中<strong>仅启用了向前多预测 1 个 token（$k=1$）</strong>，用于加密训练监督信号并可直接在推理时充当<strong>投机采样（Speculative Decoding）</strong>的草稿头（可参见原论文消融实验）。</li>
-<li><strong>右图（EAGLE 投机解码对比）</strong>：展示自回归草稿头（One Auto-regression Head）如何结合主模型特征 $f$ 与候选采样 token 嵌入 $e$ 连续前推草稿树，再交由主模型单步并行验证以成倍加速解码。</li>
+<li><strong>有 RoPE 时</strong>，位置相关的旋转矩阵 $R_q, R_k$ 夹在 $W^Q$ 与 $W^{UK}$ 中间，导致无法脱离位置预先合并矩阵：</li>
+</ul>
+<p>\[
+\langle Q R_q, R_k K \rangle = \langle h W^Q R_q,\, R_k W^{UK} c_t^{KV} \rangle = \langle h\, {\color{red} W^Q R_q R_k W^{UK}},\, c_t^{KV} \rangle
+\]</p>
+<ul>
+<li><strong>解法（解耦 RoPE）</strong>：单独保留少量<strong>非潜空间的键维度</strong>（non-latent key dimensions，即 $\mathbf{k}_t^R$）专门用于施加 RoPE 旋转位置编码，与负责内容匹配的低秩潜向量 $\mathbf{c}_t^{KV}$ 拼接解耦。</li>
 </ul>
 <hr>
-<h3 id="slide-60moe-全课总结">Slide 60：MoE 全课总结</h3>
-<figure class="book-figure"><img src="../assets/slides/lec04/slide-60.jpg" alt="Slide 60" loading="lazy" /><figcaption>Slide 60</figcaption></figure>
-<p><strong>MoE 总结（MoE summary）</strong>：</p>
+<h3 id="slide-59-进阶扩展二mtp多-token-预测">Slide 59 · 进阶扩展二：MTP（多 Token 预测）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-59.jpg" alt="Slide 59：DeepSeek-V3 多 Token 预测（MTP）模块与 EAGLE 投机草稿头对比图" loading="lazy" /><figcaption>Slide 59：DeepSeek-V3 多 Token 预测（MTP）模块与 EAGLE 投机草稿头对比图</figcaption></figure>
+<p><strong>组件二：MTP（Multi-Token Prediction，多 token 预测）</strong>——附加轻量级子模块，提前多步预测后续 token。</p>
 <ul>
-<li><strong>稀疏性红利</strong>：MoE 充分利用了计算稀疏性——并不是所有输入 token 都需要激活整个模型的全部参数；</li>
-<li><strong>启发式路由有效</strong>：尽管离散路由在理论优化上极具挑战，但结合负载均衡机制的 Top-$k$ 启发式方法在工程上被证明十分有效；</li>
-<li><strong>充分的实证支撑</strong>：如今已有大量跨尺度、跨机构的严密实验与前沿模型（DeepSeek-V3、Mixtral、Qwen-MoE、Llama 4、OLMoE 等）证实 MoE 不仅能稳定收敛，而且在训练与推理成本上都具有极高的性价比。</li>
+<li><strong>左图（DeepSeek-V3 的顺序 MTP 架构）</strong>：
+<ul>
+<li>主模型（Main Model，含 $L$ 层 Transformer）执行标准下一 token 预测（损失 $\mathcal{L}_{\mathrm{Main}}$）；</li>
+<li>后续串联 <code>MTP Module 1</code>（预测 $t_{i+2}$，损失 $\mathcal{L}_{\mathrm{MTP}}^1$）、<code>MTP Module 2</code>（预测 $t_{i+3}$，损失 $\mathcal{L}_{\mathrm{MTP}}^2$）等轻量模块，各模块<strong>共享</strong>主模型的 <code>Embedding Layer</code> 与 <code>Output Head</code>，仅包含一层归一化拼接投影与单层 Transformer Block。</li>
+<li><strong>括号备注</strong>：尽管架构支持多步扩展，DeepSeek-V3 实际训练中<strong>仅采用提前预测 1 个额外 token 的 MTP</strong>（即深度 $D = 1$）；更多消融结果可参见原论文。</li>
+</ul>
+</li>
+<li><strong>右图（EAGLE 草稿模型对比）</strong>：展示自回归特征级投机解码框架 EAGLE——利用目标大模型前向输出的隐藏特征 $f_{\text{how}}, f_{\text{can}}$ 与下一步词嵌入拼接，通过单层自回归头连续展开树状候选草稿供主模型并行验证（MTP 模块在推理时同样可直接复用为投机解码草稿头以加速生成）。</li>
+<li><strong>底部 MTP 前向公式</strong>：第 $k$ 个 MTP 模块将上一层隐状态 $\mathbf{h}_i^{k-1}$ 与偏移 $k$ 步的真实 token 嵌入 $\mathrm{Emb}(t_{i+k})$ 分别做 RMSNorm 后拼接并经线性矩阵 $M_k$ 降维，送入单层 Transformer 块 $\mathrm{TRM}_k$ 与共享输出头得到预测分布 $P_{i+k+1}^k$：</li>
+</ul>
+<p>\[
+\mathbf{h}'^k_i = M_k \left[\mathrm{RMSNorm}(\mathbf{h}_i^{k-1});\, \mathrm{RMSNorm}(\mathrm{Emb}(t_{i+k}))\right]
+\]</p>
+<p>\[
+\mathbf{h}^k_{1:T-k} = \mathrm{TRM}_k\!\left(\mathbf{h}'^k_{1:T-k}\right)
+\]</p>
+<p>\[
+P^k_{i+k+1} = \mathrm{OutHead}(\mathbf{h}_i^k)
+\]</p>
+<hr>
+<h3 id="slide-60-moe-核心总结">Slide 60 · MoE 核心总结</h3>
+<figure class="book-figure"><img src="../assets/slides/lec04/slide-60.jpg" alt="Slide 60：混合专家模型三大核心结论总结" loading="lazy" /><figcaption>Slide 60：混合专家模型三大核心结论总结</figcaption></figure>
+<p><strong>MoE 总结</strong>（MoE summary）：</p>
+<ul>
+<li><strong>利用计算稀疏性</strong>：并非所有输入 token 都需要激活整个庞大的模型；</li>
+<li><strong>启发式路由行之有效</strong>：离散路由在理论上难以精确优化，但 Top-K 等启发式方法在实践中效果出色；</li>
+<li><strong>充分的实证支撑</strong>：如今已有海量实验与工业级模型证明，MoE 不仅切实有效，而且极具成本效益（cost-effective）。</li>
 </ul>
 </article>
       
@@ -1120,7 +1836,7 @@ g_{i,t} = \begin{cases} s_{i,t}, & s_{i,t} \in \mathrm{Topk}(\{s_{j,t} \mid 1 \l
         <a class="pager-card next" href="../lec05-gpus-tpus/"><span class="pager-dir">下一章 (L05) →</span><span class="pager-title">L05 GPU 与 TPU 微架构</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#第一部分注意力机制替代方案与长上下文演进slide-0113">第一部分：注意力机制替代方案与长上下文演进（Slide 01–13）</a></li><li class="toc-h3"><a href="#slide-01课程标题与主题概览">Slide 01：课程标题与主题概览</a></li><li class="toc-h3"><a href="#slide-02长上下文下的注意力计算代价">Slide 02：长上下文下的注意力计算代价</a></li><li class="toc-h3"><a href="#slide-03控制注意力开销的基础工具箱">Slide 03：控制注意力开销的“基础工具箱”</a></li><li class="toc-h3"><a href="#slide-04线性注意力linear-attention的矩阵结合律魔法">Slide 04：线性注意力（Linear Attention）的矩阵结合律魔法</a></li><li class="toc-h3"><a href="#slide-05线性注意力的循环rnn等价形式与训练-推理二象性">Slide 05：线性注意力的循环（RNN）等价形式与训练-推理二象性</a></li><li class="toc-h3"><a href="#slide-06minimax-m1-与-71-混合线性注意力实践">Slide 06：Minimax M1 与 7:1 混合线性注意力实践</a></li><li class="toc-h3"><a href="#slide-07从线性注意力到-mamba-2状态空间对偶">Slide 07：从线性注意力到 Mamba-2（状态空间对偶）</a></li><li class="toc-h3"><a href="#slide-08nemotron-3-mamba-attention-moe-混合架构">Slide 08：Nemotron 3 — Mamba-Attention-MoE 混合架构</a></li><li class="toc-h3"><a href="#slide-09gated-deltanet门控增量网络及其变体">Slide 09：Gated DeltaNet（门控增量网络）及其变体</a></li><li class="toc-h3"><a href="#slide-10qwen-35-qwen-next-31-gdn-与-attention-混合架构">Slide 10：Qwen 3.5 / Qwen Next — 3:1 GDN 与 Attention 混合架构</a></li><li class="toc-h3"><a href="#slide-11混合线性注意力的系统化消融分析hybrid-performance">Slide 11：混合线性注意力的系统化消融分析（Hybrid Performance）</a></li><li class="toc-h3"><a href="#slide-12混合架构之外的另一条路径-稀疏自适应dsa">Slide 12：混合架构之外的另一条路径 — 稀疏自适应（DSA）</a></li><li class="toc-h3"><a href="#slide-13dsa-实战成绩-deepseek-v32-与-glm-5">Slide 13：DSA 实战成绩 — DeepSeek-V3.2 与 GLM-5</a></li><li class="toc-h2"><a href="#第二部分稀疏混合专家模型moe的动机路由与训练slide-1443">第二部分：稀疏混合专家模型（MoE）的动机、路由与训练（Slide 14–43）</a></li><li class="toc-h3"><a href="#slide-14混合专家模型mixture-of-experts-moe全景生态">Slide 14：混合专家模型（Mixture of Experts, MoE）全景生态</a></li><li class="toc-h3"><a href="#slide-15什么是-moe">Slide 15：什么是 MoE？</a></li><li class="toc-h3"><a href="#slide-16为什么-moe-越来越流行原因一同等-flops-下更多参数效果更好">Slide 16：为什么 MoE 越来越流行？（原因一：同等 FLOPs 下更多参数效果更好）</a></li><li class="toc-h3"><a href="#slide-17为什么-moe-越来越流行原因二训练收敛速度更快">Slide 17：为什么 MoE 越来越流行？（原因二：训练收敛速度更快）</a></li><li class="toc-h3"><a href="#slide-18为什么-moe-越来越流行原因三与同等激活规模的稠密模型极具竞争力">Slide 18：为什么 MoE 越来越流行？（原因三：与同等激活规模的稠密模型极具竞争力）</a></li><li class="toc-h3"><a href="#slide-19为什么-moe-越来越流行原因四天然适配多设备并行分布">Slide 19：为什么 MoE 越来越流行？（原因四：天然适配多设备并行分布）</a></li><li class="toc-h3"><a href="#slide-20欧美团队的-moe-代表成果">Slide 20：欧美团队的 MoE 代表成果</a></li><li class="toc-h3"><a href="#slide-21中国团队早期的中小规模-moe-探索-qwen">Slide 21：中国团队早期的中小规模 MoE 探索 — Qwen</a></li><li class="toc-h3"><a href="#slide-22中国团队早期的-moe-消融研究-deepseek">Slide 22：中国团队早期的 MoE 消融研究 — DeepSeek</a></li><li class="toc-h3"><a href="#slide-23近期-moe-巅峰成果-deepseek-v3">Slide 23：近期 MoE 巅峰成果 — DeepSeek-V3</a></li><li class="toc-h3"><a href="#slide-24为什么-moe-直到近年才真正普及基础设施与稳定性门槛">Slide 24：为什么 MoE 直到近年才真正普及？（基础设施与稳定性门槛）</a></li><li class="toc-h3"><a href="#slide-25moe-的典型结构形态">Slide 25：MoE 的典型结构形态</a></li><li class="toc-h3"><a href="#slide-26moe-架构设计的三大核心可变维度">Slide 26：MoE 架构设计的三大核心可变维度</a></li><li class="toc-h3"><a href="#slide-27路由函数总览-三大路由范式">Slide 27：路由函数总览 — 三大路由范式</a></li><li class="toc-h3"><a href="#slide-28token-choice-vs-expert-choice-消融对比">Slide 28：Token Choice vs Expert Choice 消融对比</a></li><li class="toc-h3"><a href="#slide-29常见路由变体详解-top-k-与哈希路由">Slide 29：常见路由变体详解 — Top-$k$ 与哈希路由</a></li><li class="toc-h3"><a href="#slide-30其他历史与优化类路由方法">Slide 30：其他历史与优化类路由方法</a></li><li class="toc-h3"><a href="#slide-31top-k-路由的数学细节">Slide 31：Top-$K$ 路由的数学细节</a></li><li class="toc-h3"><a href="#slide-32细粒度专家切分与共享专家隔离deepseekmoe-qwen">Slide 32：细粒度专家切分与共享专家隔离（DeepSeekMoE / Qwen）</a></li><li class="toc-h3"><a href="#slide-33deepseekmoe-的细粒度与共享专家消融实验">Slide 33：DeepSeekMoE 的细粒度与共享专家消融实验</a></li><li class="toc-h3"><a href="#slide-34olmoe-的反向消融发现细粒度有效共享专家未见增益">Slide 34：OLMoE 的反向消融发现（细粒度有效，共享专家未见增益）</a></li><li class="toc-h3"><a href="#slide-35主流-moe-模型的专家与路由配置总表">Slide 35：主流 MoE 模型的专家与路由配置总表</a></li><li class="toc-h3"><a href="#slide-36如何训练-moe离散路由的不可微难题">Slide 36：如何训练 MoE？（离散路由的不可微难题）</a></li><li class="toc-h3"><a href="#slide-37方法一-使用强化学习训练-moe-路由">Slide 37：方法一 — 使用强化学习训练 MoE 路由</a></li><li class="toc-h3"><a href="#slide-38方法二-随机扰动近似shazeer-et-al-2017">Slide 38：方法二 — 随机扰动近似（Shazeer et al. 2017）</a></li><li class="toc-h3"><a href="#slide-39方法二演化-随机抖动噪声switch-transformer-amp-st-moe">Slide 39：方法二演化 — 随机抖动噪声（Switch Transformer &amp;amp; ST-MoE）</a></li><li class="toc-h3"><a href="#slide-40方法三-启发式负载均衡损失switch-transformer">Slide 40：方法三 — 启发式负载均衡损失（Switch Transformer）</a></li><li class="toc-h3"><a href="#slide-41deepseek-v1v2-的专家级与设备级均衡损失">Slide 41：DeepSeek (V1–V2) 的专家级与设备级均衡损失</a></li><li class="toc-h3"><a href="#slide-42deepseek-v3-的无辅助损失均衡per-expert-biases">Slide 42：DeepSeek-V3 的无辅助损失均衡（Per-Expert Biases）</a></li><li class="toc-h3"><a href="#slide-43如果完全移除负载均衡损失会发生什么">Slide 43：如果完全移除负载均衡损失会发生什么？</a></li><li class="toc-h2"><a href="#第三部分moe-系统并行稳定性与工程化训练slide-4453">第三部分：MoE 系统并行、稳定性与工程化训练（Slide 44–53）</a></li><li class="toc-h3"><a href="#slide-44moe-训练的系统层面优势-专家并行与混合并行维度">Slide 44：MoE 训练的系统层面优势 — 专家并行与混合并行维度</a></li><li class="toc-h3"><a href="#slide-45moe-系统算子的底层复杂度-从分批块对角到-megablocks-块稀疏矩阵乘">Slide 45：MoE 系统算子的底层复杂度 — 从分批/块对角到 MegaBlocks 块稀疏矩阵乘</a></li><li class="toc-h3"><a href="#slide-46moe-并行与架构联合改进-nemotron-3-的-latentmoe">Slide 46：MoE 并行与架构联合改进 — Nemotron 3 的 LatentMoE</a></li><li class="toc-h3"><a href="#slide-47一个有趣的副效应-moe-模型的批内随机性batch-level-stochasticity">Slide 47：一个有趣的副效应 — MoE 模型的批内随机性（Batch-Level Stochasticity）</a></li><li class="toc-h3"><a href="#slide-48moe-的核心痛点-训练数值稳定性router-float32-与-z-loss">Slide 48：MoE 的核心痛点 — 训练数值稳定性（Router Float32 与 Z-Loss）</a></li><li class="toc-h3"><a href="#slide-49z-loss-对路由器稳定性的实证效果">Slide 49：Z-Loss 对路由器稳定性的实证效果</a></li><li class="toc-h3"><a href="#slide-50moe-的另一大痛点-小数据集微调过拟合fine-tuning-overfitting">Slide 50：MoE 的另一大痛点 — 小数据集微调过拟合（Fine-tuning Overfitting）</a></li><li class="toc-h3"><a href="#slide-51其他训练方法-稀疏升级-升维改造upcycling">Slide 51：其他训练方法 — 稀疏升级 / 升维改造（Upcycling）</a></li><li class="toc-h3"><a href="#slide-52upcycling-实战案例-minicpm-moe">Slide 52：Upcycling 实战案例 — MiniCPM-MoE</a></li><li class="toc-h3"><a href="#slide-53upcycling-实战案例-qwen15-moe">Slide 53：Upcycling 实战案例 — Qwen1.5-MoE</a></li><li class="toc-h2"><a href="#第四部分deepseek-v1v2v3-架构全景mla-与-mtpslide-5460">第四部分：DeepSeek-V1/V2/V3 架构全景、MLA 与 MTP（Slide 54–60）</a></li><li class="toc-h3"><a href="#slide-54deepseek-moe-演进复盘-v116b-总参-28b-激活">Slide 54：DeepSeek MoE 演进复盘 — V1（16B 总参 / 2.8B 激活）</a></li><li class="toc-h3"><a href="#slide-55deepseek-moe-演进复盘-v2236b-总参-21b-激活">Slide 55：DeepSeek MoE 演进复盘 — V2（236B 总参 / 21B 激活）</a></li><li class="toc-h3"><a href="#slide-56deepseek-moe-演进复盘-v3671b-总参-37b-激活">Slide 56：DeepSeek MoE 演进复盘 — V3（671B 总参 / 37B 激活）</a></li><li class="toc-h3"><a href="#slide-57deepseek-v3-背后不可或缺的另一大支柱-mla多头潜在注意力">Slide 57：DeepSeek-V3 背后不可或缺的另一大支柱 — MLA（多头潜在注意力）</a></li><li class="toc-h3"><a href="#slide-58mla-的数学原理矩阵吸收技巧与解耦-rope-冲突解决">Slide 58：MLA 的数学原理、矩阵吸收技巧与解耦 RoPE 冲突解决</a></li><li class="toc-h3"><a href="#slide-59deepseek-v3-另一大核心组件-mtp多-token-预测">Slide 59：DeepSeek-V3 另一大核心组件 — MTP（多 Token 预测）</a></li><li class="toc-h3"><a href="#slide-60moe-全课总结">Slide 60：MoE 全课总结</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一注意力替代方案与长上下文演进slide-0113">一、注意力替代方案与长上下文演进（Slide 01–13）</a></li><li class="toc-h3"><a href="#slide-01-课程标题与主题">Slide 01 · 课程标题与主题</a></li><li class="toc-h3"><a href="#slide-02-长上下文下的注意力开销">Slide 02 · 长上下文下的注意力开销</a></li><li class="toc-h3"><a href="#slide-03-控制注意力成本的基础工具箱">Slide 03 · 控制注意力成本的“基础”工具箱</a></li><li class="toc-h3"><a href="#slide-04-线性注意力的矩阵结合律重排">Slide 04 · 线性注意力的矩阵结合律重排</a></li><li class="toc-h3"><a href="#slide-05-线性注意力的循环形式与二象性">Slide 05 · 线性注意力的循环形式与二象性</a></li><li class="toc-h3"><a href="#slide-06-minimax-m171-混合线性注意力实践">Slide 06 · MiniMax-M1：7:1 混合线性注意力实践</a></li><li class="toc-h3"><a href="#slide-07-从线性注意力到-mamba-2">Slide 07 · 从线性注意力到 Mamba-2</a></li><li class="toc-h3"><a href="#slide-08-nemotron-3mamba-2-与注意力混合架构">Slide 08 · Nemotron 3：Mamba-2 与注意力混合架构</a></li><li class="toc-h3"><a href="#slide-09-gated-deltanet-及其家族">Slide 09 · Gated DeltaNet 及其家族</a></li><li class="toc-h3"><a href="#slide-10-qwen-35-qwen3-next31-gdn-混合架构">Slide 10 · Qwen 3.5 / Qwen3-Next：3:1 GDN 混合架构</a></li><li class="toc-h3"><a href="#slide-11-混合线性注意力的系统性消融分析">Slide 11 · 混合线性注意力的系统性消融分析</a></li><li class="toc-h3"><a href="#slide-12-混合架构之外的另一路径稀疏适配dsa">Slide 12 · 混合架构之外的另一路径：稀疏适配（DSA）</a></li><li class="toc-h3"><a href="#slide-13-dsa-实测表现deepseek-v32-与-glm-5">Slide 13 · DSA 实测表现：DeepSeek-V3.2 与 GLM-5</a></li><li class="toc-h2"><a href="#二混合专家模型moe动机与实证进展slide-1424">二、混合专家模型（MoE）动机与实证进展（Slide 14–24）</a></li><li class="toc-h3"><a href="#slide-14-混合专家模型moe行业全景">Slide 14 · 混合专家模型（MoE）行业全景</a></li><li class="toc-h3"><a href="#slide-15-什么是-moe">Slide 15 · 什么是 MoE？</a></li><li class="toc-h3"><a href="#slide-16-moe-流行的原因一同-flops-下更多参数效果更好">Slide 16 · MoE 流行的原因（一）：同 FLOPs 下更多参数效果更好</a></li><li class="toc-h3"><a href="#slide-17-moe-流行的原因二训练收敛显著更快">Slide 17 · MoE 流行的原因（二）：训练收敛显著更快</a></li><li class="toc-h3"><a href="#slide-18-moe-流行的原因三对比稠密模型极具性价比竞争力">Slide 18 · MoE 流行的原因（三）：对比稠密模型极具性价比竞争力</a></li><li class="toc-h3"><a href="#slide-19-moe-流行的原因四天然适配多设备并行">Slide 19 · MoE 流行的原因（四）：天然适配多设备并行</a></li><li class="toc-h3"><a href="#slide-20-西方团队的代表性-moe-成果">Slide 20 · 西方团队的代表性 MoE 成果</a></li><li class="toc-h3"><a href="#slide-21-早期中文社区-moe-成果qwen">Slide 21 · 早期中文社区 MoE 成果：Qwen</a></li><li class="toc-h3"><a href="#slide-22-早期中文社区-moe-消融deepseek">Slide 22 · 早期中文社区 MoE 消融：DeepSeek</a></li><li class="toc-h3"><a href="#slide-23-近期-moe-标杆成果deepseek-v3">Slide 23 · 近期 MoE 标杆成果：DeepSeek-V3</a></li><li class="toc-h3"><a href="#slide-24-为何-moe-此前未能更早普及">Slide 24 · 为何 MoE 此前未能更早普及？</a></li><li class="toc-h2"><a href="#三moe-架构设计与路由机制slide-2535">三、MoE 架构设计与路由机制（Slide 25–35）</a></li><li class="toc-h3"><a href="#slide-25-moe-的常见架构形态">Slide 25 · MoE 的常见架构形态</a></li><li class="toc-h3"><a href="#slide-26-moe-的核心设计维度">Slide 26 · MoE 的核心设计维度</a></li><li class="toc-h3"><a href="#slide-27-路由函数总览">Slide 27 · 路由函数总览</a></li><li class="toc-h3"><a href="#slide-28-路由类型对比token-choice-vs-expert-choice">Slide 28 · 路由类型对比：Token Choice vs Expert Choice</a></li><li class="toc-h3"><a href="#slide-29-常见路由变体详解top-k-与哈希路由">Slide 29 · 常见路由变体详解：Top-K 与哈希路由</a></li><li class="toc-h3"><a href="#slide-30-其他路由方法强化学习与线性指派">Slide 30 · 其他路由方法：强化学习与线性指派</a></li><li class="toc-h3"><a href="#slide-31-top-k-路由的数学细节">Slide 31 · Top-K 路由的数学细节</a></li><li class="toc-h3"><a href="#slide-32-deepseek-等中文大模型的新变体细粒度切分与共享专家">Slide 32 · DeepSeek 等中文大模型的新变体：细粒度切分与共享专家</a></li><li class="toc-h3"><a href="#slide-33-deepseekmoe-论文中的架构消融实验">Slide 33 · DeepSeekMoE 论文中的架构消融实验</a></li><li class="toc-h3"><a href="#slide-34-olmoe-的对照消融实验">Slide 34 · OLMoE 的对照消融实验</a></li><li class="toc-h3"><a href="#slide-35-近期主流-moe-模型的专家路由配置一览">Slide 35 · 近期主流 MoE 模型的专家路由配置一览</a></li><li class="toc-h2"><a href="#四moe-训练目标与负载均衡slide-3643">四、MoE 训练目标与负载均衡（Slide 36–43）</a></li><li class="toc-h3"><a href="#slide-36-如何训练-moe">Slide 36 · 如何训练 MoE？</a></li><li class="toc-h3"><a href="#slide-37-用强化学习训练-moe-路由">Slide 37 · 用强化学习训练 MoE 路由</a></li><li class="toc-h3"><a href="#slide-38-随机近似一高斯噪声门控shazeer-et-al-2017">Slide 38 · 随机近似（一）：高斯噪声门控（Shazeer et al. 2017）</a></li><li class="toc-h3"><a href="#slide-39-随机近似二switch-transformer-的均匀乘性抖动">Slide 39 · 随机近似（二）：Switch Transformer 的均匀乘性抖动</a></li><li class="toc-h3"><a href="#slide-40-启发式负载均衡损失switch-transformer">Slide 40 · 启发式负载均衡损失（Switch Transformer）</a></li><li class="toc-h3"><a href="#slide-41-负载均衡实例deepseek-v1v2">Slide 41 · 负载均衡实例：DeepSeek (V1–V2)</a></li><li class="toc-h3"><a href="#slide-42-deepseek-v3-变体专家级动态偏置无辅助损失均衡">Slide 42 · DeepSeek-V3 变体：专家级动态偏置（无辅助损失均衡）</a></li><li class="toc-h3"><a href="#slide-43-移除负载均衡损失会发生什么">Slide 43 · 移除负载均衡损失会发生什么？</a></li><li class="toc-h2"><a href="#五moe-系统并行稳定性微调与升级训练slide-4453">五、MoE 系统并行、稳定性、微调与升级训练（Slide 44–53）</a></li><li class="toc-h3"><a href="#slide-44-训练-moe-的系统视角一多维并行组合">Slide 44 · 训练 MoE 的系统视角（一）：多维并行组合</a></li><li class="toc-h3"><a href="#slide-45-训练-moe-的系统视角二稀疏矩阵乘与-megablocks">Slide 45 · 训练 MoE 的系统视角（二）：稀疏矩阵乘与 MegaBlocks</a></li><li class="toc-h3"><a href="#slide-46-moe-并行与架构联合改进latentmoenemotron-3">Slide 46 · MoE 并行与架构联合改进：LatentMoE（Nemotron 3）</a></li><li class="toc-h3"><a href="#slide-47-有趣的衍生现象moe-推理的额外随机性">Slide 47 · 有趣的衍生现象：MoE 推理的额外随机性</a></li><li class="toc-h3"><a href="#slide-48-moe-的稳定性难题与-router-z-loss">Slide 48 · MoE 的稳定性难题与 Router Z-Loss</a></li><li class="toc-h3"><a href="#slide-49-路由器-z-loss-稳定性消融实验">Slide 49 · 路由器 Z-Loss 稳定性消融实验</a></li><li class="toc-h3"><a href="#slide-50-moe-的微调过拟合问题与对策">Slide 50 · MoE 的微调过拟合问题与对策</a></li><li class="toc-h3"><a href="#slide-51-其他训练方法稠密模型升级upcycling">Slide 51 · 其他训练方法：稠密模型升级（Upcycling）</a></li><li class="toc-h3"><a href="#slide-52-升级训练案例一minicpm-moe">Slide 52 · 升级训练案例一：MiniCPM-MoE</a></li><li class="toc-h3"><a href="#slide-53-升级训练案例二qwen15-moe">Slide 53 · 升级训练案例二：Qwen1.5-MoE</a></li><li class="toc-h2"><a href="#六deepseek-moe-演进与核心扩展组件slide-5460">六、DeepSeek MoE 演进与核心扩展组件（Slide 54–60）</a></li><li class="toc-h3"><a href="#slide-54-deepseek-moe-架构演进v116b-28b-激活">Slide 54 · DeepSeek MoE 架构演进：V1（16B / 2.8B 激活）</a></li><li class="toc-h3"><a href="#slide-55-deepseek-moe-架构演进v2236b-21b-激活">Slide 55 · DeepSeek MoE 架构演进：V2（236B / 21B 激活）</a></li><li class="toc-h3"><a href="#slide-56-deepseek-moe-架构演进v3671b-37b-激活">Slide 56 · DeepSeek MoE 架构演进：V3（671B / 37B 激活）</a></li><li class="toc-h3"><a href="#slide-57-进阶扩展一deepseek-v3-的-mla多头潜空间注意力">Slide 57 · 进阶扩展一：DeepSeek-V3 的 MLA（多头潜空间注意力）</a></li><li class="toc-h3"><a href="#slide-58-mla-的数学推导矩阵吸收与解耦-rope">Slide 58 · MLA 的数学推导、矩阵吸收与解耦 RoPE</a></li><li class="toc-h3"><a href="#slide-59-进阶扩展二mtp多-token-预测">Slide 59 · 进阶扩展二：MTP（多 Token 预测）</a></li><li class="toc-h3"><a href="#slide-60-moe-核心总结">Slide 60 · MoE 核心总结</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>
