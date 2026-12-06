@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 17: 多模态语言模型（CLIP、LLaVA、Qwen-VL 与 Chameleon） · 完整讲义版 · CS336 Spring 2026</title>
+  <meta name="description" content="Percy Liang · lecture_17.py：ViT/SigLIP 视觉编码、AnyRes/M-RoPE 分辨率适配、离散图像词表与原生 Omni" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/lec17-multimodality/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://github.com/stanford-cs336/lectures/blob/main/lecture_17.py" target="_blank" rel="noopener">原讲义/规范 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与 2026 日程</span></a>
+<div class="sidebar-group-title">01 · 基础与现代架构 (L01–L04)</div>
+<a class="nav-link" href="../lec01-overview-tokenization/"><span class="nav-part">L01</span><span>L01 课程动机与 BPE 分词</span></a>
+<a class="nav-link" href="../lec02-pytorch-accounting/"><span class="nav-part">L02</span><span>L02 PyTorch 与资源核算</span></a>
+<a class="nav-link" href="../lec03-architectures/"><span class="nav-part">L03</span><span>L03 Transformer 现代架构</span></a>
+<a class="nav-link" href="../lec04-attention-moe/"><span class="nav-part">L04</span><span>L04 注意力变体与 MoE</span></a>
+<div class="sidebar-group-title">02 · 硬件、系统与缩放 (L05–L11)</div>
+<a class="nav-link" href="../lec05-gpus-tpus/"><span class="nav-part">L05</span><span>L05 GPU 与 TPU 微架构</span></a>
+<a class="nav-link" href="../lec06-kernels-triton/"><span class="nav-part">L06</span><span>L06 Profiling 与 Triton 核</span></a>
+<a class="nav-link" href="../lec07-parallelism-collectives/"><span class="nav-part">L07</span><span>L07 集合通信与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../lec08-parallelism-3d/"><span class="nav-part">L08</span><span>L08 张量/流水线 3D 并行</span></a>
+<a class="nav-link" href="../lec09-scaling-laws-isoflop/"><span class="nav-part">L09</span><span>L09 Scaling Laws 与 IsoFLOP</span></a>
+<a class="nav-link" href="../lec10-inference/"><span class="nav-part">L10</span><span>L10 LLM 推理系统</span></a>
+<a class="nav-link" href="../lec11-scaling-laws-mup/"><span class="nav-part">L11</span><span>L11 μP 迁移与缩放工程实践</span></a>
+<div class="sidebar-group-title">03 · 评测、数据、对齐与多模态 (L12–L17)</div>
+<a class="nav-link" href="../lec12-evaluation/"><span class="nav-part">L12</span><span>L12 大模型评估体系</span></a>
+<a class="nav-link" href="../lec13-data-sources/"><span class="nav-part">L13</span><span>L13 预训练数据来源</span></a>
+<a class="nav-link" href="../lec14-data-processing/"><span class="nav-part">L14</span><span>L14 数据清洗、去重与合成</span></a>
+<a class="nav-link" href="../lec15-post-training-sft-rlhf/"><span class="nav-part">L15</span><span>L15 中训练、SFT 与 RLHF/DPO</span></a>
+<a class="nav-link" href="../lec16-rlvr-grpo/"><span class="nav-part">L16</span><span>L16 RLVR 推理强化学习 (GRPO)</span></a>
+<a class="nav-link active" href="../lec17-multimodality/"><span class="nav-part">L17</span><span>L17 多模态基础模型</span></a>
+<div class="sidebar-group-title">04 · 官方五大工程作业 (A1–A5)</div>
+<a class="nav-link" href="../asst1-basics/"><span class="nav-part">Asst 1</span><span>A1 BPE、Transformer 与 B200 榜单</span></a>
+<a class="nav-link" href="../asst2-systems/"><span class="nav-part">Asst 2</span><span>A2 FlashAttention-2 与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../asst3-scaling/"><span class="nav-part">Asst 3</span><span>A3 Chinchilla 缩放定律拟合</span></a>
+<a class="nav-link" href="../asst4-data/"><span class="nav-part">Asst 4</span><span>A4 WARC 清洗与 MinHash 去重</span></a>
+<a class="nav-link" href="../asst5-alignment/"><span class="nav-part">Asst 5</span><span>A5 数学推理 GRPO 与 DPO 对齐</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">L17 · 完整讲义版</div>
+        <h1 class="chapter-title">Lecture 17: 多模态语言模型（CLIP、LLaVA、Qwen-VL 与 Chameleon）</h1>
+        <p class="chapter-subtitle">Percy Liang · lecture_17.py：ViT/SigLIP 视觉编码、AnyRes/M-RoPE 分辨率适配、离散图像词表与原生 Omni</p>
+        <div class="chapter-meta">
+          <span>原资料：<a href="https://github.com/stanford-cs336/lectures/blob/main/lecture_17.py" target="_blank" rel="noopener">L17 官方源码/讲义 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/lec17-multimodality/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲聚焦<strong>多模态基础模型（Multimodal Foundation Models）</strong>的系统设计与演进脉络。在前十六讲中，我们围绕“文本输入 $\Rightarrow$ 文本输出”的纯语言模型（LLM）完成了从分词、架构、硬件内核、并行缩放、推理优化到后训练对齐的全栈探讨；而在现实世界中，信息天然是多模态交织的。本讲将系统拆解如何将图像、视频等非文本信号统一映射为 Transformer 可处理的 Token 表示，依次涵盖视觉对比编码器（<strong>CLIP / SigLIP</strong>）、视觉-语言适配器与动态高分辨率架构（<strong>LLaVA / LLaVA-OneVision / Qwen-VL / Qwen2-VL / Qwen3-VL</strong>），以及迈向理解与生成一体的原生全模态模型（<strong>VQ-VAE / Chameleon</strong>）。</p>
+<h2 id="从纯文本语言模型到全模态omni模型">从纯文本语言模型到全模态（Omni）模型</h2>
+<p>迄今为止，课程讨论的核心始终是纯文本自回归模型：</p>
+<blockquote>
+<p>$\text{text} \Rightarrow \text{text}$</p>
+</blockquote>
+<p>然而，真实物理世界与数字交互环境本质上是多模态的（包含视觉、听觉、空间结构与文本）。</p>
+<figure class="book-figure"><img src="../assets/images/multimodality.png" alt="多模态世界全景图：视觉、文本、音频与跨模态交互场景" loading="lazy" /><figcaption>多模态世界全景图：视觉、文本、音频与跨模态交互场景</figcaption></figure>
+<p>多模态基础模型的终极工程目标是构建<strong>全模态模型（Omni Model）</strong>：</p>
+<ul>
+<li><strong>任意模态组合输入（理解，Understanding）</strong>：同时接收文本、单图、多图、长视频、音频或交互式界面截图。</li>
+<li><strong>任意模态组合输出（生成，Generation）</strong>：按需输出自然语言、高保真图像、语音或跨模态交错内容。</li>
+</ul>
+<p>立足于当前的技术基座，业界形成了一条非常务实的系统演进路径：</p>
+<ul>
+<li>Transformer 架构已被证明具备极强的规模化扩展能力（Scaling），因此整个系统仍以 Transformer 为主干。</li>
+<li>Transformer 原生处理的语言是 <strong>Token</strong>（离散符号或连续特征向量），每个 Token 承载一定粒度的语义信息单元。</li>
+<li>因此，<strong>一切非文本模态都必须被转化为 Token</strong>——正如我们在第一讲对文本所做的字节级 BPE 分词（Byte-level BPE Tokenization）一样。</li>
+<li>然而，对于图像、音频和视频等连续高维非文本模态，如何确定“信息单元”的边界与压缩率，在工程与建模上都远比文本更具挑战性。</li>
+</ul>
+<p>由此引出贯穿本讲的两个核心问题：</p>
+<ol>
+<li><strong>如何输入非文本数据</strong>（例如：让模型高精度理解复杂图像、图表与视频）？</li>
+<li><strong>如何输出非文本数据</strong>（例如：让模型原生生成图像或音频）？</li>
+</ol>
+<hr>
+<h2 id="视觉编码基础clip对比语言-图像预训练">视觉编码基础：CLIP（对比语言-图像预训练）</h2>
+<p>代表论文：<a href="https://arxiv.org/abs/2103.00020">Learning Transferable Visual Models From Natural Language Supervision (CLIP)</a></p>
+<h3 id="动机与核心方法">动机与核心方法</h3>
+<p>传统计算机视觉模型高度依赖人工精细标注的固定类别数据集（如 ImageNet 的 1000 类标签），标注成本高且难以泛化到开放世界概念。<strong>CLIP</strong> 提出的核心问题是：能否直接利用互联网上海量天然存在的 <code>(image, caption)</code> 图文配对数据来学习可迁移的视觉表征？</p>
+<figure class="book-figure"><img src="../assets/images/clip.png" alt="CLIP 对比预训练与零样本分类流程：联合训练图像编码器与文本编码器，并在推理时通过文本提示实现零样本分类" loading="lazy" /><figcaption>CLIP 对比预训练与零样本分类流程：联合训练图像编码器与文本编码器，并在推理时通过文本提示实现零样本分类</figcaption></figure>
+<p>CLIP 的训练方法采用<strong>双塔对比学习（Dual-Encoder Contrastive Learning）</strong>：</p>
+<ul>
+<li>每次采样一个包含 $n$ 个 <code>(image, text)</code> 配对样本的大批次（例如 $n = 32{,}768$）。</li>
+<li>分别通过图像编码器（Image Encoder）和文本编码器（Text Encoder）提取表征并 L2 归一化，投影到同一多模态嵌入空间。</li>
+<li>对每张图像，在批次内计算其与所有 $n$ 段文本的余弦相似度，要求它最偏好自身配对的文本（而非其余 $n-1$ 个负样本文本）。</li>
+<li>对每段文本，对称地要求它最偏好自身配对的图像（而非其余 $n-1$ 个负样本图像）。</li>
+</ul>
+<p>以下是讲义幻灯片中给出的 CLIP 核心训练伪代码（完整保留张量维度与对称交叉熵损失计算逻辑）：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># image_encoder - ResNet or Vision Transformer</span>
+<span class="hljs-comment"># text_encoder  - CBOW or Text Transformer</span>
+<span class="hljs-comment"># I[n, h, w, c] - minibatch of aligned images</span>
+<span class="hljs-comment"># T[n, l]       - minibatch of aligned texts</span>
+<span class="hljs-comment"># W_i[d_i, d_e] - learned proj of image to embed</span>
+<span class="hljs-comment"># W_t[d_t, d_e] - learned proj of text to embed</span>
+<span class="hljs-comment"># t             - learned temperature parameter</span>
+
+<span class="hljs-comment"># extract feature representations of each modality</span>
+I_f = image_encoder(I)  <span class="hljs-comment"># [n, d_i]</span>
+T_f = text_encoder(T)   <span class="hljs-comment"># [n, d_t]</span>
+
+<span class="hljs-comment"># joint multimodal embedding [n, d_e]</span>
+I_e = l2_normalize(np.dot(I_f, W_i), axis=<span class="hljs-number">1</span>)
+T_e = l2_normalize(np.dot(T_f, W_t), axis=<span class="hljs-number">1</span>)
+
+<span class="hljs-comment"># scaled pairwise cosine similarities [n, n]</span>
+logits = np.dot(I_e, T_e.T) * np.exp(t)
+
+<span class="hljs-comment"># symmetric loss function</span>
+labels = np.arange(n)
+loss_i = cross_entropy_loss(logits, labels, axis=<span class="hljs-number">0</span>)
+loss_t = cross_entropy_loss(logits, labels, axis=<span class="hljs-number">1</span>)
+loss   = (loss_i + loss_t) / <span class="hljs-number">2</span>
+</code></pre>
+<figure class="book-figure"><img src="../assets/images/clip-code.png" alt="CLIP 核心训练逻辑伪代码：特征提取、L2 归一化投影、缩放余弦相似度矩阵与对称交叉熵损失" loading="lazy" /><figcaption>CLIP 核心训练逻辑伪代码：特征提取、L2 归一化投影、缩放余弦相似度矩阵与对称交叉熵损失</figcaption></figure>
+<h3 id="数据规模与图像预处理">数据规模与图像预处理</h3>
+<ul>
+<li><strong>WebImageText (WIT) 数据构建</strong>：OpenAI 检索了 50 万个查询词（Queries），每个查询词收集约 2 万个 <code>(image, text)</code> 图文对，最终清洗构建了包含 <strong>4 亿（400M）</strong> 图文对的训练集（OpenAI 未开源该原始数据集）。</li>
+<li><strong>开源复现</strong>：后续开源社区在 <a href="https://arxiv.org/abs/2212.07143">OpenCLIP</a> 中使用 <strong>LAION-5B</strong> 数据集成功复现了 CLIP（注：LAION-5B 本身也使用早期 CLIP 相似度进行了数据过滤）。</li>
+<li><strong>图像预处理流水线</strong>（见官方代码 <a href="https://github.com/openai/CLIP/blob/main/clip/clip.py#L79"><code>clip/clip.py#L79</code></a>）：
+<ul>
+<li>互联网原始图像分辨率各异（任意 $W \times H$）。</li>
+<li>使用<strong>双三次插值（Bicubic Interpolation）</strong>缩放图像，使短边固定为 $336$ 像素。</li>
+<li>执行<strong>中心裁剪（Center Crop）</strong>，裁去边缘区域以得到固定尺寸 $336 \times 336$ 的正方形输入。</li>
+</ul>
+</li>
+</ul>
+<h3 id="视觉编码器与文本编码器架构">视觉编码器与文本编码器架构</h3>
+<ul>
+<li><strong>视觉编码器（Vision Encoder）</strong>：实验对比了改进版 ResNet-50 与 <a href="https://arxiv.org/pdf/2010.11929">Vision Transformer (ViT)</a>。
+<ul>
+<li>ViT 将图像切分为固定大小的图像块（Patch），经线性投影与位置编码相加后送入标准 Transformer Encoder。</li>
+<li><strong>Attention Pooling</strong>：在汇聚特征时，以全图激活的全局平均值作为 Query 执行单层 QKV 注意力池化。</li>
+<li>最优模型配置为 <strong><code>ViT-L/14@336px</code></strong>：Large 规模（L），$14 \times 14$ 像素 Patch、3 个 RGB 通道，在 $336 \times 336$ 分辨率上微调训练（共 $(336/14)^2 = 576$ 个空间 Patch Token）。</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/vit.png" alt="Vision Transformer (ViT) 架构图：图像分块线性投影、可学习 [class] 嵌入与多层 Transformer 编码器" loading="lazy" /><figcaption>Vision Transformer (ViT) 架构图：图像分块线性投影、可学习 [class] 嵌入与多层 Transformer 编码器</figcaption></figure>
+<ul>
+<li><strong>文本编码器（Text Encoder）</strong>：
+<ul>
+<li>采用 <strong>GPT-2 架构 Transformer</strong>（63M 参数，12 层）。</li>
+<li>输入序列格式为 <code>[BOS] ... [EOS]</code>，取最高层 <code>[EOS]</code> Token 的激活向量作为整段文本的表征。</li>
+</ul>
+</li>
+</ul>
+<h3 id="核心实验结论与计算效率消融">核心实验结论与计算效率消融</h3>
+<ul>
+<li><strong>零样本分类突破</strong>：在 ImageNet 基准上，<strong>零样本（Zero-shot）CLIP 的准确率直接超越了在 120 万张 ImageNet 标注图像上全监督训练的 ResNet-50</strong>。</li>
+<li><strong>对比学习 vs 直接文本预测消融</strong>：如果不用对比排序（Contrastive Ranking），而是让模型直接看图自回归预测对应的文本描述（或词袋预测），计算效率要低得多。如下图所示，在零样本 ImageNet 准确率达到同等水平时，CLIP 对比学习（Bag of Words Contrastive）相比词袋预测（Bag of Words Prediction）快约 <strong>4 倍</strong>，相比自回归 Transformer 语言模型快约 <strong>12 倍</strong>（即图中 $4\times$ 与 $3\times$ 阶段累加效率优势）。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/clip-efficiency.png" alt="CLIP 计算效率消融实验：对比目标在零样本 ImageNet 准确率上显著优于直接文本预测与词袋预测目标" loading="lazy" /><figcaption>CLIP 计算效率消融实验：对比目标在零样本 ImageNet 准确率上显著优于直接文本预测与词袋预测目标</figcaption></figure>
+<h3 id="小结与局限">小结与局限</h3>
+<ul>
+<li>CLIP 学习到的图像表征高度聚焦于（带有噪声的）自然语言描述所捕获的高层语义。</li>
+<li>其预处理与架构设计面向整图分类任务（Center Crop 丢弃边缘、低分辨率、全局池化），对<strong>细粒度空间定位与密集文本识别（OCR）并不友好</strong>。</li>
+<li>技术瓶颈：高度依赖超大 Batch Size（32K）以提供足够多的负样本，且 Softmax 必须在全批次尺度上完成全局归一化。</li>
+</ul>
+<hr>
+<h2 id="解耦批次与高效对比预训练siglip">解耦批次与高效对比预训练：SigLIP</h2>
+<p>代表论文：<a href="https://arxiv.org/abs/2303.15343">Sigmoid Loss for Language Image Pre-Training (SigLIP)</a></p>
+<h3 id="从多分类-softmax-到逐对二分类-sigmoid">从多分类 Softmax 到逐对二分类 Sigmoid</h3>
+<ul>
+<li><strong>CLIP 的目标函数本质</strong>：在批次内执行<strong>多分类任务</strong>（给定一条文本，从 $n$ 张图像中选出唯一正样本；反之亦然），分母耦合了所有负样本的指数和。</li>
+<li><strong>SigLIP 的目标函数本质</strong>：将其转换为纯粹的<strong>二分类任务（Binary Classification）</strong>——给定任意一对 <code>(text, image)</code>，独立判断二者是否对齐（Aligned or not）。</li>
+</ul>
+<p>以下是讲义幻灯片中 Algorithm 1 给出的 SigLIP 核心伪代码：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># img_emb    : image model embedding [n, dim]</span>
+<span class="hljs-comment"># txt_emb    : text model embedding [n, dim]</span>
+<span class="hljs-comment"># t_prime, b : learnable temperature and bias</span>
+<span class="hljs-comment"># n          : mini-batch size</span>
+
+t = exp(t_prime)
+zimg = l2_normalize(img_emb)
+ztxt = l2_normalize(txt_emb)
+logits = dot(zimg, ztxt.T) * t + b
+labels = <span class="hljs-number">2</span> * eye(n) - ones(n)  <span class="hljs-comment"># -1 with diagonal 1</span>
+l = -<span class="hljs-built_in">sum</span>(log_sigmoid(labels * logits)) / n
+</code></pre>
+<figure class="book-figure"><img src="../assets/images/siglip-code.png" alt="SigLIP Algorithm 1 伪代码：引入可学习温度与偏置项，使用逐元素 log_sigmoid 计算成对二分类损失" loading="lazy" /><figcaption>SigLIP Algorithm 1 伪代码：引入可学习温度与偏置项，使用逐元素 log_sigmoid 计算成对二分类损失</figcaption></figure>
+<h3 id="训练数据与工程效率跃迁">训练数据与工程效率跃迁</h3>
+<ul>
+<li><strong>WebLI 数据集</strong>（<a href="https://arxiv.org/pdf/2209.06794">PaLI 论文</a>）：包含 $O(10^9)$（十亿量级）互联网抓取的 <code>(image, text)</code> 图文对；利用自动 OCR 提取图像内部文字，仅保留质量最高的 <strong>10%</strong> 子集，且覆盖 <strong>100 种语言</strong>。</li>
+<li><strong>跨设备训练效率对比</strong>：
+<ul>
+<li><strong>CLIP</strong>：在 <strong>256 颗 TPUv3</strong> 上训练 <strong>10 天</strong>。</li>
+<li><strong>SigLIP</strong>：仅在 <strong>32 颗 TPUv4</strong> 上训练 <strong>5 天</strong>即可超越（注意：32 颗 TPUv4 的总体算力与显存资源远低于 256 颗 TPUv3），训练速度与硬件利用率显著提升。</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/siglip-parallelism.png" alt="SigLIP 分布式分块并行机制：通过跨设备环形交换文本嵌入分块，在无需全局聚集完整大矩阵的前提下累计 100% 成对 Sigmoid 损失" loading="lazy" /><figcaption>SigLIP 分布式分块并行机制：通过跨设备环形交换文本嵌入分块，在无需全局聚集完整大矩阵的前提下累计 100% 成对 Sigmoid 损失</figcaption></figure>
+<h3 id="批次大小batch-size解耦效应">批次大小（Batch Size）解耦效应</h3>
+<ul>
+<li>Sigmoid 损失将损失函数本身与全局 Batch Size 彻底解耦，无需全设备同步 Softmax 分母。</li>
+<li>在 <strong>Batch Size $< 16\text{K}$</strong> 的中小批次区间，SigLIP 表现显著优于 CLIP。</li>
+<li>SigLIP 支持扩展至高达 <strong>1M</strong> 的超大 Batch Size，但实验表明 <strong>32K</strong> 已足够充分收敛。</li>
+</ul>
+<hr>
+<h2 id="视觉编码注入大语言模型llava-与-llava-onevision">视觉编码注入大语言模型：LLaVA 与 LLaVA-OneVision</h2>
+<p>有了 CLIP 和 SigLIP 这类高质量视觉编码器后，下一个核心问题是如何将连续视觉特征高效地“注入”已预训练好的纯文本大语言模型中。</p>
+<h3 id="llava大语言与视觉助手">LLaVA（大语言与视觉助手）</h3>
+<p>代表论文：<a href="https://arxiv.org/abs/2304.08485">Visual Instruction Tuning (LLaVA)</a></p>
+<ul>
+<li><strong>视觉编码器</strong>：CLIP (<code>ViT-L/14</code>)。</li>
+<li><strong>文本解码器</strong>：<a href="https://www.lmsys.org/blog/2023-03-30-vicuna/">Vicuna</a>（基于 ShareGPT 对话数据微调的 LLaMA 模型）。</li>
+</ul>
+<h4>数据合成流水线（158K 指令微调样本）</h4>
+<ul>
+<li>原始语料选用 <strong>MS COCO</strong>：图像已带有边界框（Bounding Boxes）与人工众包描述（Captions）。</li>
+<li><strong>GPT-4 辅助合成</strong>：将物体的边界框坐标与文字描述填入 Prompt 送入纯文本 GPT-4，指令其生成多轮对话、复杂推理问题或细节描述。</li>
+<li>将生成的对话文本与原始图像重新配对，构建出 <strong>158K</strong> 条高质量视觉指令微调样本。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/llava-gen.png" alt="LLaVA 数据合成流水线：将图像标注框与文字描述输入纯文本 GPT-4，生成对话、细节描述与复杂推理三类指令样本" loading="lazy" /><figcaption>LLaVA 数据合成流水线：将图像标注框与文字描述输入纯文本 GPT-4，生成对话、细节描述与复杂推理三类指令样本</figcaption></figure>
+<h4>模型架构与两阶段训练</h4>
+<ul>
+<li><strong>极简映射架构</strong>：使用 CLIP (<code>ViT-L/14</code>) 提取图像特征 $Z_v$ 后，仅通过一个<strong>线性投影矩阵 $W$</strong> 将其映射至语言模型的词嵌入空间 $H_v = W \cdot Z_v$，再与文本指令嵌入 $H_q$ 拼接送入语言模型 $f_\phi$。相比同期采用交叉注意力/门控机制的 Flamingo 或 Q-Former，这种设计结构极为简洁且端到端可微。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/llava-architecture.png" alt="LLaVA 模型架构：图像特征经线性投影矩阵 W 直接对齐到语言模型嵌入空间，与文本指令 Token 拼接" loading="lazy" /><figcaption>LLaVA 模型架构：图像特征经线性投影矩阵 W 直接对齐到语言模型嵌入空间，与文本指令 Token 拼接</figcaption></figure>
+<ul>
+<li><strong>两阶段训练策略</strong>：
+<ul>
+<li><strong>Stage 1（特征对齐阶段）</strong>：冻结视觉编码器与语言模型参数，<strong>仅训练投影矩阵 $W$</strong>。</li>
+<li><strong>Stage 2（端到端指令微调阶段）</strong>：继续冻结视觉编码器，<strong>联合微调投影矩阵 $W$ 与语言模型 $f_\phi$</strong>。</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/llava-example.png" alt="LLaVA 对话示例：展示模型在视觉问答与幽默理解任务中的多轮推理输出" loading="lazy" /><figcaption>LLaVA 对话示例：展示模型在视觉问答与幽默理解任务中的多轮推理输出</figcaption></figure>
+<hr>
+<h3 id="llava-onevision">LLaVA-OneVision</h3>
+<p>代表论文：<a href="https://arxiv.org/pdf/2408.03326">LLaVA-OneVision: Easy Visual Task Transfer</a></p>
+<p><strong>LLaVA-OneVision</strong> 是继 LLaVA 1.5 与 LLaVA-NeXT 之后的最新演进版本，核心突破在于用同一套统一架构同时处理<strong>单图（Single Image）、多图（Multi-Image）与视频（Video）</strong>任务。</p>
+<figure class="book-figure"><img src="../assets/images/llava-onevision.png" alt="LLaVA-OneVision 统一架构：SigLIP 视觉编码器 + 2 层 MLP 投影器 + Qwen-2 解码器，统一接入单图、多图与视频信号" loading="lazy" /><figcaption>LLaVA-OneVision 统一架构：SigLIP 视觉编码器 + 2 层 MLP 投影器 + Qwen-2 解码器，统一接入单图、多图与视频信号</figcaption></figure>
+<h4>核心组件升级</h4>
+<ul>
+<li><strong>视觉编码器</strong>：采用 <strong>SigLIP</strong>（取最后一层 Transformer 前后的网格特征，保留更丰富的视觉细节）。</li>
+<li><strong>文本解码器</strong>：升级为 <strong>Qwen-2 72B</strong>。</li>
+<li><strong>投影器（Projector）</strong>：由单层线性层升级为 <strong>2 层 MLP</strong>。</li>
+</ul>
+<h4>AnyRes 动态高分辨率处理与跨模态 Token 预算</h4>
+<ul>
+<li>保持高分辨率对密集视觉任务（如文档 OCR、小物体识别）至关重要；CLIP 暴力缩放到 $336 \times 336$ 并中心裁剪会导致严重的细节丢失。</li>
+<li><strong>AnyRes 策略</strong>（最早引入于 <a href="https://static.hliu.cc/files/llava/improved_llava.pdf">LLaVA-1.5 / Improved LLaVA</a>）：
+<ul>
+<li>根据原图宽高比，将其自适应切分为 $a \times b$ 个与视觉编码器原生分辨率（SigLIP 为 $384 \times 384$，对应 $27 \times 27 = 729$ 个 Token）匹配的局部子图（Crops），同时保留一张全局缩略图（Base Image），分别编码后拼接特征。</li>
+<li>当切分后 Token 总数过多（原图分辨率极大）时，使用<strong>双线性插值（Bilinear Interpolation）</strong>对网格特征进行空间下采样，使单图上限控制在 $(1+9)\times 729 = 7{,}290$ Tokens。</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/llava-onevision-anyres.png" alt="LLaVA-OneVision AnyRes 流程：原图切分为网格子图并与全局缩略图共同编码，必要时经双线性插值压缩后展平输入 LLM" loading="lazy" /><figcaption>LLaVA-OneVision AnyRes 流程：原图切分为网格子图并与全局缩略图共同编码，必要时经双线性插值压缩后展平输入 LLM</figcaption></figure>
+<ul>
+<li><strong>三模态 Token 长度均衡设计</strong>：核心工程目标是让单图、多图、视频三种输入产生的视觉 Token 序列总长度处于同一量级：
+<ul>
+<li><strong>单图（Single Image）</strong>：采用更高分辨率切分（$729 + N \times 729$，上限 $10 \times 729 = 7{,}290$ Tokens）。</li>
+<li><strong>多图（Multi-Image）</strong>：每张图像仅使用基础分辨率（$N \times 729$，上限 $12 \times 729 = 8{,}748$ Tokens）。</li>
+<li><strong>视频（Video）</strong>：对每一帧采用空间池化后的较低分辨率表征（每帧 $196$ Tokens，采样 32 帧上限为 $32 \times 196 = 6{,}272$ Tokens）。</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/llava-onevision-modalities.png" alt="LLaVA-OneVision 三模态 Token 配比策略：单图高精切分、多图基础分辨率与视频低分辨率帧采样实现序列长度均衡" loading="lazy" /><figcaption>LLaVA-OneVision 三模态 Token 配比策略：单图高精切分、多图基础分辨率与视频低分辨率帧采样实现序列长度均衡</figcaption></figure>
+<h4>数据配方与三阶段课程学习</h4>
+<p>LLaVA-OneVision 的数据哲学强调<strong>质量重于数量（Quality over Quantity）</strong>，投入了大量精力构建并清洗多维度合成与任务专精数据集：</p>
+<figure class="book-figure"><img src="../assets/images/llava-onevision-data-1.png" alt="LLaVA-OneVision 数据集构成（第一部分）：单图知识、文档 OCR、图表推理与通用指令数据分布" loading="lazy" /><figcaption>LLaVA-OneVision 数据集构成（第一部分）：单图知识、文档 OCR、图表推理与通用指令数据分布</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/llava-onevision-data-2.png" alt="LLaVA-OneVision 数据集构成（第二部分）：多图对比推理、交错图文与多源视频理解数据分布" loading="lazy" /><figcaption>LLaVA-OneVision 数据集构成（第二部分）：多图对比推理、交错图文与多源视频理解数据分布</figcaption></figure>
+<p>训练过程遵循<strong>由易到难（Easier to Harder）</strong>的课程学习路线：</p>
+<ul>
+<li><strong>Stage-1（图文对齐）</strong>：$384$ 分辨率（$729$ Tokens），558K LCS 数据，仅训练 Projector（LR $1\times 10^{-3}$）。</li>
+<li><strong>Stage-1.5（高质量知识学习）</strong>：引入 $384 \times \{2\times 2, 1\times \{2,3\}, \{2,3\}\times 1\}$（上限 $729 \times 5$），4M 高质量图像数据，解锁全模型参数训练（ViT LR $2\times 10^{-6}$，Projector 与 LLM LR $1\times 10^{-5}$）。</li>
+<li><strong>Stage-2（视觉指令微调）</strong>：先在 3.2M 单图数据上将分辨率扩展至最高 $384 \times \{6\times 6\}$（上限 $729 \times 10$），再在 1.6M OneVision（多图与视频）混合数据上全模型联合训练。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/llava-onevision-training.png" alt="LLaVA-OneVision 三阶段训练配方总表：展示 Stage-1、Stage-1.5 与 Stage-2 的分辨率、Token 上限、数据集规模、可训练参数量与学习率设置" loading="lazy" /><figcaption>LLaVA-OneVision 三阶段训练配方总表：展示 Stage-1、Stage-1.5 与 Stage-2 的分辨率、Token 上限、数据集规模、可训练参数量与学习率设置</figcaption></figure>
+<h4>跨模态能力迁移（Task Transfer）</h4>
+<p>高质量的多任务联合训练展现出显著的跨模态零样本/少样本泛化迁移现象：</p>
+<ul>
+<li><strong>单图 $\to$ 多图迁移</strong>：在单图上学习图表与示意图理解后，模型能够泛化到跨多张图像的对比分析。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/llava-onevision-transfer-s1.png" alt="跨模态迁移示例 1：从单图图表理解能力泛化至多图对比推理" loading="lazy" /><figcaption>跨模态迁移示例 1：从单图图表理解能力泛化至多图对比推理</figcaption></figure>
+<ul>
+<li><strong>单图 OCR + 多图关系 $\to$ GUI 智能体</strong>：将单图的密集文字识别与多图间状态变化关系推理相结合，直接迁移至图形用户界面（GUI）Agent 操作任务。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/llava-onevision-transfer-s2.png" alt="跨模态迁移示例 2：单图 OCR 与多图状态关系推理结合迁移至 GUI Agent 任务" loading="lazy" /><figcaption>跨模态迁移示例 2：单图 OCR 与多图状态关系推理结合迁移至 GUI Agent 任务</figcaption></figure>
+<ul>
+<li><strong>单图视觉提示 $\to$ 视频指代</strong>：在单张图像中学会理解用户绘制的“红圈（Visual Prompting）”指代后，能自然迁移到视频帧序列中的目标跟踪与事件问答。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/llava-onevision-transfer-s8.png" alt="跨模态迁移示例 3：单图视觉画圈提示能力直接迁移至视频指代理解" loading="lazy" /><figcaption>跨模态迁移示例 3：单图视觉画圈提示能力直接迁移至视频指代理解</figcaption></figure>
+<p><strong>LLaVA-OneVision 小结</strong>：确立了“视觉编码器 + 投影器 + 语言模型”的标准 VLM 工程模板；核心竞争力高度依赖高质量任务数据策划（含大量合成数据）；全面开源了模型权重与数据配方。</p>
+<hr>
+<h2 id="原生动态分辨率与三维旋转位置编码qwen-vl-系列演进">原生动态分辨率与三维旋转位置编码：Qwen-VL 系列演进</h2>
+<h3 id="qwen-vl">Qwen-VL</h3>
+<p>代表论文：<a href="https://arxiv.org/abs/2308.12966">Qwen-VL: A Versatile Vision-Language Model</a></p>
+<ul>
+<li><strong>架构设计</strong>：
+<ul>
+<li><strong>视觉编码器</strong>：采用 OpenCLIP 的 <code>ViT-bigG</code>（注：讲义笔误记作 ViT-bigC，实为 $14 \times 14$ Patch 的 ViT-bigG）。</li>
+<li><strong>适配器（Adaptor）</strong>：单层交叉注意力（Cross-Attention）结构，融入 <strong>2D 绝对位置编码</strong>，通过 256 个可学习 Query 向量将任意图像的特征<strong>压缩映射为固定长度 256 个 Token</strong>。</li>
+<li><strong>特殊结构化词元</strong>：引入 <code>&lt;img&gt;</code>（图像起止边界）、<code>&lt;box&gt;</code>（检测框坐标）与 <code>&lt;ref&gt;</code>（指代文本），原生支持目标定位（Grounding）与 OCR。</li>
+</ul>
+</li>
+<li><strong>三阶段训练流水线</strong>：
+<ul>
+<li><strong>Stage 1（预训练）</strong>：大规模弱监督低分辨率图文对；冻结 QwenLM，训练 ViT 与 CrossAttn Adaptor。</li>
+<li><strong>Stage 2（多任务预训练）</strong>：提高图像输入分辨率并使用高质量多任务及图文交错数据；<strong>放开全部参数</strong>（ViT + Adaptor + QwenLM）。</li>
+<li><strong>Stage 3（监督微调 SFT）</strong>：指令微调对话数据；冻结 ViT，仅训练 Adaptor 与 QwenLM。</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/qwen-vl-stages.png" alt="Qwen-VL 三阶段训练架构图：展示 Stage 1 冻 LM、Stage 2 全参高分辨率训练与 Stage 3 冻 ViT 的模块解冻策略" loading="lazy" /><figcaption>Qwen-VL 三阶段训练架构图：展示 Stage 1 冻 LM、Stage 2 全参高分辨率训练与 Stage 3 冻 ViT 的模块解冻策略</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/qwen-vl-stage1.png" alt="Qwen-VL Stage 1 训练细节：低分辨率图文对对齐" loading="lazy" /><figcaption>Qwen-VL Stage 1 训练细节：低分辨率图文对对齐</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/qwen-vl-stage2.png" alt="Qwen-VL Stage 2 训练细节：高分辨率多任务与交错图文训练" loading="lazy" /><figcaption>Qwen-VL Stage 2 训练细节：高分辨率多任务与交错图文训练</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/qwen-vl-examples.png" alt="Qwen-VL 多模态能力展示：细粒度 OCR、边界框定位与多图对话示例" loading="lazy" /><figcaption>Qwen-VL 多模态能力展示：细粒度 OCR、边界框定位与多图对话示例</figcaption></figure>
+<hr>
+<h3 id="qwen2-vl">Qwen2-VL</h3>
+<p>代表论文：<a href="https://arxiv.org/abs/2409.12191">Qwen2-VL: Enhancing Vision-Language Model's Perception of the World at Any Resolution</a></p>
+<p>Qwen2-VL 彻底抛弃了固定分辨率切片与固定 256 Token 压缩器，提出了<strong>原生动态分辨率（Naive Dynamic Resolution）</strong>机制。</p>
+<figure class="book-figure"><img src="../assets/images/qwen2-vl-architecture.png" alt="Qwen2-VL 整体架构：支持任意原生分辨率的网页长图、数学公式条、横屏照片与长视频直接送入 ViT 并拼接为变长视觉 Token 序列" loading="lazy" /><figcaption>Qwen2-VL 整体架构：支持任意原生分辨率的网页长图、数学公式条、横屏照片与长视频直接送入 ViT 并拼接为变长视觉 Token 序列</figcaption></figure>
+<ul>
+<li><strong>视觉编码器与动态分辨率压缩</strong>：
+<ul>
+<li>采用更大规模的 <strong>675M 参数 ViT</strong>（视觉编码器权重初始化自高质量数据过滤模型 <a href="https://arxiv.org/abs/2309.17425">DFN</a>，语言底座初始化自 Qwen2）。</li>
+<li><strong>动态分辨率机制</strong>：不再强制缩放到固定网格或切分子图，而是直接将任意宽高比的原图送入 ViT（使用 $14 \times 14$ Patch），并在 ViT 输出端通过 <strong>MLP 将相邻 $2 \times 2$ 个 Patch 合并压缩为 1 个视觉 Token</strong>（等效空间步长为 $28 \times 28$ 像素）。</li>
+<li>如图中示例所示：一个 $224 \times 224$ 的图像块经 <code>ViT/14</code> 切分为 $16 \times 16 = 256$ 个 Patch，经 $2 \times 2$ 压缩后产生 $64$ 个空间 Token（加上起止特殊边界标记共 <strong>66 个 Token</strong>）；而宽 $1092 \times$ 高 $8204$ 的网页长图直接对应 $39 \times 293 = 11{,}427$ 个视觉 Token，无需无谓填充或变形。</li>
+<li><strong>视频处理</strong>：以 <strong>2 frames/sec (2 fps)</strong> 采样，并将相邻两帧做 3D 卷积时间聚合，单条视频输入上限控制为 <strong>16,384 Tokens</strong>。</li>
+</ul>
+</li>
+<li><strong>多模态旋转位置编码（M-RoPE, Multimodal Rotary Position Embedding）</strong>：
+<ul>
+<li>将传统 1D RoPE 的通道维度拆分为<strong>时间（Time）、高度（Height）、宽度（Width）</strong>三个独立分量。</li>
+<li>对于文本 Token，三轴位置 ID 完全相同（如 <code>(4,4,4), (5,5,5), ...</code>），退化为标准 1D RoPE；对于图像，时间轴固定而 $(H, W)$ 编码二维网格空间坐标；对于视频，时间轴随帧序递增，统一实现了跨模态无缝位置建模。</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/qwen2-vl-mrope.png" alt="Qwen2-VL 多模态旋转位置编码 (M-RoPE)：将旋转位置分量拆分为 Time、Height、Width 三轴，统一编码视频帧、图像网格与一维文本" loading="lazy" /><figcaption>Qwen2-VL 多模态旋转位置编码 (M-RoPE)：将旋转位置分量拆分为 Time、Height、Width 三轴，统一编码视频帧、图像网格与一维文本</figcaption></figure>
+<ul>
+<li><strong>三阶段训练策略</strong>（延续 Qwen-VL 思路）：
+<ul>
+<li><strong>Stage 1</strong>：仅训练视觉编码器以对齐语义。</li>
+<li><strong>Stage 2</strong>：解锁并训练全部参数。</li>
+<li><strong>Stage 3</strong>：冻结视觉编码器，在多模态指令遵循数据集上训练语言模型（及适配器）。</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/qwen2-vl-capabilities.png" alt="Qwen2-VL 综合能力展示：长视频理解、复杂文档解析、多语言 OCR 与智能体交互" loading="lazy" /><figcaption>Qwen2-VL 综合能力展示：长视频理解、复杂文档解析、多语言 OCR 与智能体交互</figcaption></figure>
+<hr>
+<h3 id="qwen3-vl">Qwen3-VL</h3>
+<p>代表论文：<a href="https://arxiv.org/abs/2511.21631">Qwen3-VL Technical Report</a></p>
+<p>Qwen3-VL 在 Qwen2-VL 的原生动态分辨率框架基础上，对视觉底座、位置编码频段分布、跨层特征注入及超长上下文训练进行了多项关键系统升级。</p>
+<figure class="book-figure"><img src="../assets/images/qwen3-vl.png" alt="Qwen3-VL 架构总览：引入 Qwen3 Dense/MoE 解码器、显式文本时间戳、DeepStack 跨层视觉注入与原生动态分辨率视觉编码器" loading="lazy" /><figcaption>Qwen3-VL 架构总览：引入 Qwen3 Dense/MoE 解码器、显式文本时间戳、DeepStack 跨层视觉注入与原生动态分辨率视觉编码器</figcaption></figure>
+<ul>
+<li><strong>语言模型底座</strong>：基于 <strong>Qwen-3 系列模型</strong>（覆盖稠密模型以及高达 <strong>235B-A22B</strong> 的稀疏 MoE 架构），原生支持高达 <strong>256K</strong> 超长上下文理解。</li>
+<li><strong>视觉编码器与位置编码升级</strong>：
+<ul>
+<li>视觉编码器升级为 <strong>SigLIP-2</strong>（<a href="https://arxiv.org/pdf/2502.14786">论文链接</a>，架构沿用 SigLIP，强化了局部细粒度感知与自监督正则）。</li>
+<li><strong>交错式 M-RoPE（Interleaved M-RoPE）</strong>：改进 Qwen2-VL 将三轴按连续块划分的做法（<code>[t t t t w w w w h h h h]</code> 会导致时间轴独占低频、宽高被挤向高频），改为将时间、宽度、高度三轴<strong>交错分布于所有低频与高频频段</strong>（<code>[t w h t w h t w h t w h]</code>），显著提升长程空间与时序外推一致性。</li>
+<li><strong>显式视频时间戳</strong>：将视频时间信息以<strong>独立的文本格式 Token</strong>（例如 <code>&lt;0.0 seconds&gt;</code>、<code>&lt;4.0 seconds&gt;</code>）直接插入视觉帧特征序列前，而非仅隐式依赖位置编码。</li>
+<li><strong>平方根归一化逐 Token 损失（Square-root-normalized per-token loss）</strong>：由于视频样本序列极长而普通图文样本较短，采用平方根归一化权重平衡文本与多模态数据的损失贡献，防止长视频梯度压倒短文本任务。</li>
+</ul>
+</li>
+<li><strong>适配器升级——DeepStack 跨层融合</strong>：
+<ul>
+<li>引入 <a href="https://arxiv.org/abs/2406.04334">DeepStack</a> 机制，不再仅把视觉 Token 喂给 LLM 的第 1 层输入端，而是将视觉编码器不同层级的视觉信息直接注入 LLM 的多个底层与中层 Transformer Block，加强细粒度视觉信息保留。</li>
+</ul>
+</li>
+<li><strong>四阶段预训练与后训练体系</strong>：
+<ul>
+<li><strong>预训练 4 个阶段</strong>（见下表）：
+<ul>
+<li><strong>S0（Vision-Language Alignment）</strong>：仅训练 Merger 适配器，预算 <strong>67B Tokens</strong>，序列长度 <strong>8,192</strong>。</li>
+<li><strong>S1（Multimodal Pre-Training）</strong>：全参数训练，预算 <strong>~1T Tokens</strong>，序列长度 <strong>8,192</strong>。</li>
+<li><strong>S2（Long-Context Pre-Training）</strong>：全参数训练，预算 <strong>~1T Tokens</strong>，序列长度扩展至 <strong>32,768</strong>。</li>
+<li><strong>S3（Ultra-Long-Context Adaptation）</strong>：全参数训练，预算 <strong>100B Tokens</strong>，序列长度扩展至 <strong>262,144 (256K)</strong>。</li>
+</ul>
+</li>
+<li><strong>后训练（Post-training）</strong>：涵盖长思维链（Long CoT）监督微调（SFT）、知识蒸馏以及强化学习（RL）。</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/qwen3-vl-pretraining.png" alt="Qwen3-VL 四阶段预训练调度表：从 S0 适配器对齐到 S3 262K 超长上下文适应的训练参数与 Token 预算" loading="lazy" /><figcaption>Qwen3-VL 四阶段预训练调度表：从 S0 适配器对齐到 S3 262K 超长上下文适应的训练参数与 Token 预算</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/qwen3-vl-results.png" alt="Qwen3-VL 基准评测结果：在多模态推理、文档 OCR、视频理解与长上下文任务上的领先表现" loading="lazy" /><figcaption>Qwen3-VL 基准评测结果：在多模态推理、文档 OCR、视频理解与长上下文任务上的领先表现</figcaption></figure>
+<p><strong>Qwen3-VL 小结</strong>：代表了当前 Adapter 式多模态模型的 SOTA 工程高度；大量核心壁垒集中在精细化数据工程（公开技术报告对数据清洗配方披露有限），辅以交错 M-RoPE、DeepStack 与损失归一化等精准但关键的架构改进，以及大规模参数与长上下文扩展（Scale up）。</p>
+<hr>
+<h2 id="迈向原生全模态chameleon-与离散视觉词表">迈向原生全模态：Chameleon 与离散视觉词表</h2>
+<p>代表论文：<a href="https://arxiv.org/pdf/2405.09818">Chameleon: Mixed-Modal Early-Fusion Foundation Models</a></p>
+<h3 id="为什么需要早期融合early-fusion">为什么需要早期融合（Early-Fusion）？</h3>
+<p>迄今为止讨论的 CLIP + LLaVA / Qwen-VL 均属于“<strong>连续视觉编码器 + LLM 适配器</strong>”路线。其根本局限在于：<strong>只能理解图像，无法原生生成图像</strong>（若要生成图像，通常需要外接扩散模型 Diffusion Head 或独立文生图管线）。</p>
+<p><strong>Chameleon</strong> 采取了彻底统一的早期融合范式：将文本和图像全部映射为同一离散词表空间中的 <strong>离散 Token（Discrete Tokens）</strong>，用同一个混合模态自回归 Transformer 模型完成交错理解与交错生成。</p>
+<figure class="book-figure"><img src="../assets/images/chameleon.png" alt="Chameleon 混合模态早期融合架构：(a) 混合模态预训练接收交错图文 Prompt；(b) 混合模态生成以统一自回归方式同时输出文本与图像 Token，并经图像反分词器还原像素" loading="lazy" /><figcaption>Chameleon 混合模态早期融合架构：(a) 混合模态预训练接收交错图文 Prompt；(b) 混合模态生成以统一自回归方式同时输出文本与图像 Token，并经图像反分词器还原像素</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/chameleon-example.png" alt="Chameleon 混合模态生成示例：模型在单次自回归生成中无缝交错输出自然语言文本与定制图像" loading="lazy" /><figcaption>Chameleon 混合模态生成示例：模型在单次自回归生成中无缝交错输出自然语言文本与定制图像</figcaption></figure>
+<h3 id="离散视觉分词器vq-vae">离散视觉分词器（VQ-VAE）</h3>
+<p>参考离散图像重建经典工作：<a href="https://arxiv.org/pdf/2203.13131">Make-A-Scene / VQGAN</a> 与 <a href="https://arxiv.org/pdf/1711.00937">VQ-VAE (Vector Quantized Variational Autoencoder)</a>。</p>
+<ul>
+<li><strong>关键需求</strong>：图像编码器必须输出<strong>离散 Token ID</strong>，这样语言模型的交叉熵分类头才能直接预测并采样生成图像。</li>
+<li><strong>VQ-VAE 核心机制</strong>：
+<ul>
+<li>编码器 $q_\phi(z|x)$ 将输入图像映射为连续特征网格。</li>
+<li><strong>向量量化（Vector Quantization）</strong>：在可学习的离散码本（Codebook）$E \in \mathbb{R}^{K \times D}$ 中，为每个空间位置的连续特征查找最近邻码字索引（Nearest Code），得到离散 Token 矩阵。</li>
+<li>解码器 $p_\theta(x|z_q)$ 将量化后的码字还原为像素图像，联合最小化重建损失与向量量化损失：</li>
+</ul>
+</li>
+</ul>
+<p>\[
+\mathcal{L} = \mathcal{L}_{\text{recon}} + \mathcal{L}_{\text{vq}}
+\]</p>
+<figure class="book-figure"><img src="../assets/images/vq-vae.png" alt="VQ-VAE 工作原理：连续潜在特征经由最近邻码本查找离散化为索引矩阵，再由解码器重建图像" loading="lazy" /><figcaption>VQ-VAE 工作原理：连续潜在特征经由最近邻码本查找离散化为索引矩阵，再由解码器重建图像</figcaption></figure>
+<ul>
+<li><strong>Chameleon 词表配置</strong>：
+<ul>
+<li>将每张 $512 \times 512$ 分辨率图像编码为 <strong>$1{,}024$ 个离散视觉 Token</strong>（即 $32 \times 32$ 网格），码本大小 $K = 8{,}192$。</li>
+<li>训练一个包含文本词元与 8,192 个视觉词元的全新联合 <strong>BPE Tokenizer</strong>（总词表大小 65,536）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="预训练数据配比与训练稳定性危机">预训练数据配比与训练稳定性危机</h3>
+<ul>
+<li><strong>两阶段大规模预训练</strong>：
+<ul>
+<li><strong>Stage 1（占 80% 算力）</strong>：大规模无监督多模态预训练，包含 <strong>2.9T 纯文本 Tokens</strong>、<strong>1.5T 图文配对 Tokens</strong> 与 <strong>400B 图文交错 Tokens</strong>。</li>
+<li><strong>Stage 2（占 20% 算力）</strong>：50% Stage 1 混合数据 + 50% 高质量精选数据。</li>
+</ul>
+</li>
+<li><strong>跨模态训练稳定性危机（Training Stability）</strong>：
+<ul>
+<li><strong>根因</strong>：文本 Token 分布通常具有<strong>低熵（Low Entropy）</strong>特征（可预测性强、分布尖锐），而离散图像 Token 具有<strong>高熵（High Entropy）</strong>特征（局部像素高度冗余、条件概率更平坦）。在共享同一套 Transformer 参数与 Softmax 输出头联合训练时，两种模态在注意力层和输出层的梯度统计特性剧烈冲突，极易引发<strong>激活范数失控增长（Norm Growth）</strong>与 <strong>Logit 漂移（Logit Drift）</strong>崩溃。</li>
+<li><strong>工程修复方案</strong>：
+<ol>
+<li><strong>QK-Norm</strong>：在多头注意力计算点积前对 Query 和 Key 向量强制施加 LayerNorm/RMSNorm，锁死注意力对数几率尺度，遏制范数爆炸。</li>
+<li><strong>z-loss 正则化</strong>：在交叉熵损失中附加输出 Logit 归一化常数对数的平方惩罚项（$\lambda_z \log^2 Z$），防止共享 Softmax 头中不同模态的 Logit 整体漂移。</li>
+</ol>
+</li>
+</ul>
+</li>
+</ul>
+<h3 id="小结">小结</h3>
+<ul>
+<li><strong>优势</strong>：架构极其优雅，用纯自回归离散 Token 建模一把梭地统一了多模态理解与生成。</li>
+<li><strong>瓶颈</strong>：<strong>离散化不可避免地造成高频视觉信息丢失</strong>——在需要精细像素级保真的任务（如密集 OCR）上，其表现明显逊色于保留连续高维特征的 Adapter 模型（如 Qwen-VL / LLaVA-OneVision）。</li>
+<li><strong>多模态联合训练的困难</strong>：高冗余低信息密度的图像/视频与高信息密度的文本在梯度量级与熵分布上极度不对称，需要精巧的正则化与平衡机制。</li>
+</ul>
+<hr>
+<h2 id="全讲总结">全讲总结</h2>
+<ul>
+<li><strong>前沿趋势</strong>：下一代前沿基础模型必然向<strong>原生多模态 / 全模态（Omni）</strong>演进。</li>
+<li><strong>根本挑战</strong>：如何设计非文本模态的编码与表示接口（Tokenizer / Encoder）？</li>
+<li><strong>理解与生成的本质张力</strong>：<strong>视觉理解</strong>依赖高度抽象的全局与局部语义表征（适合连续特征），而<strong>视觉生成</strong>同时要求像素级的细粒度高频细节重建。</li>
+<li><strong>训练稳定性核心</strong>：在联合训练中必须审慎平衡信息密度较低的图像/视频信号与高密度文本信号。</li>
+<li><strong>工业界收敛共识</strong>：当前极具潜力的统一混合架构路线是——<strong>连续视觉编码器（用于高保真理解） + 统一 Transformer 主干 + 扩散模型生成头（Diffusion Head，用于高质量图像/视频生成）</strong>。</li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec16-rlvr-grpo/"><span class="pager-dir">← 上一章 (L16)</span><span class="pager-title">L16 RLVR 推理强化学习 (GRPO)</span></a>
+        <a class="pager-card next" href="../asst1-basics/"><span class="pager-dir">下一章 (Asst 1) →</span><span class="pager-title">A1 BPE、Transformer 与 B200 榜单</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#从纯文本语言模型到全模态omni模型">从纯文本语言模型到全模态（Omni）模型</a></li><li class="toc-h2"><a href="#视觉编码基础clip对比语言-图像预训练">视觉编码基础：CLIP（对比语言-图像预训练）</a></li><li class="toc-h3"><a href="#动机与核心方法">动机与核心方法</a></li><li class="toc-h3"><a href="#数据规模与图像预处理">数据规模与图像预处理</a></li><li class="toc-h3"><a href="#视觉编码器与文本编码器架构">视觉编码器与文本编码器架构</a></li><li class="toc-h3"><a href="#核心实验结论与计算效率消融">核心实验结论与计算效率消融</a></li><li class="toc-h3"><a href="#小结与局限">小结与局限</a></li><li class="toc-h2"><a href="#解耦批次与高效对比预训练siglip">解耦批次与高效对比预训练：SigLIP</a></li><li class="toc-h3"><a href="#从多分类-softmax-到逐对二分类-sigmoid">从多分类 Softmax 到逐对二分类 Sigmoid</a></li><li class="toc-h3"><a href="#训练数据与工程效率跃迁">训练数据与工程效率跃迁</a></li><li class="toc-h3"><a href="#批次大小batch-size解耦效应">批次大小（Batch Size）解耦效应</a></li><li class="toc-h2"><a href="#视觉编码注入大语言模型llava-与-llava-onevision">视觉编码注入大语言模型：LLaVA 与 LLaVA-OneVision</a></li><li class="toc-h3"><a href="#llava大语言与视觉助手">LLaVA（大语言与视觉助手）</a></li><li class="toc-h3"><a href="#llava-onevision">LLaVA-OneVision</a></li><li class="toc-h2"><a href="#原生动态分辨率与三维旋转位置编码qwen-vl-系列演进">原生动态分辨率与三维旋转位置编码：Qwen-VL 系列演进</a></li><li class="toc-h3"><a href="#qwen-vl">Qwen-VL</a></li><li class="toc-h3"><a href="#qwen2-vl">Qwen2-VL</a></li><li class="toc-h3"><a href="#qwen3-vl">Qwen3-VL</a></li><li class="toc-h2"><a href="#迈向原生全模态chameleon-与离散视觉词表">迈向原生全模态：Chameleon 与离散视觉词表</a></li><li class="toc-h3"><a href="#为什么需要早期融合early-fusion">为什么需要早期融合（Early-Fusion）？</a></li><li class="toc-h3"><a href="#离散视觉分词器vq-vae">离散视觉分词器（VQ-VAE）</a></li><li class="toc-h3"><a href="#预训练数据配比与训练稳定性危机">预训练数据配比与训练稳定性危机</a></li><li class="toc-h3"><a href="#小结">小结</a></li><li class="toc-h2"><a href="#全讲总结">全讲总结</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

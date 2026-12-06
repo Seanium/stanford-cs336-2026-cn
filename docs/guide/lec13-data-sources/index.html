@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 13: 预训练数据生态演进与多领域数据集构建 · 交互精学版 · CS336 Spring 2026</title>
+  <meta name="description" content="Percy Liang · lecture_13.py：Common Crawl WARC/WET、C4/Pile/FineWeb/DCLM/Dolmino/CommonPile 与版权演进" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../lec13-data-sources/" class="">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://github.com/stanford-cs336/lectures/blob/main/lecture_13.py" target="_blank" rel="noopener">原讲义/规范 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与 2026 日程</span></a>
+<div class="sidebar-group-title">01 · 基础与现代架构 (L01–L04)</div>
+<a class="nav-link" href="../lec01-overview-tokenization/"><span class="nav-part">L01</span><span>L01 课程动机与 BPE 分词</span></a>
+<a class="nav-link" href="../lec02-pytorch-accounting/"><span class="nav-part">L02</span><span>L02 PyTorch 与资源核算</span></a>
+<a class="nav-link" href="../lec03-architectures/"><span class="nav-part">L03</span><span>L03 Transformer 现代架构</span></a>
+<a class="nav-link" href="../lec04-attention-moe/"><span class="nav-part">L04</span><span>L04 注意力变体与 MoE</span></a>
+<div class="sidebar-group-title">02 · 硬件、系统与缩放 (L05–L11)</div>
+<a class="nav-link" href="../lec05-gpus-tpus/"><span class="nav-part">L05</span><span>L05 GPU 与 TPU 微架构</span></a>
+<a class="nav-link" href="../lec06-kernels-triton/"><span class="nav-part">L06</span><span>L06 Profiling 与 Triton 核</span></a>
+<a class="nav-link" href="../lec07-parallelism-collectives/"><span class="nav-part">L07</span><span>L07 集合通信与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../lec08-parallelism-3d/"><span class="nav-part">L08</span><span>L08 张量/流水线 3D 并行</span></a>
+<a class="nav-link" href="../lec09-scaling-laws-isoflop/"><span class="nav-part">L09</span><span>L09 Scaling Laws 与 IsoFLOP</span></a>
+<a class="nav-link" href="../lec10-inference/"><span class="nav-part">L10</span><span>L10 LLM 推理系统</span></a>
+<a class="nav-link" href="../lec11-scaling-laws-mup/"><span class="nav-part">L11</span><span>L11 μP 迁移与缩放工程实践</span></a>
+<div class="sidebar-group-title">03 · 评测、数据、对齐与多模态 (L12–L17)</div>
+<a class="nav-link" href="../lec12-evaluation/"><span class="nav-part">L12</span><span>L12 大模型评估体系</span></a>
+<a class="nav-link active" href="../lec13-data-sources/"><span class="nav-part">L13</span><span>L13 预训练数据来源</span></a>
+<a class="nav-link" href="../lec14-data-processing/"><span class="nav-part">L14</span><span>L14 数据清洗、去重与合成</span></a>
+<a class="nav-link" href="../lec15-post-training-sft-rlhf/"><span class="nav-part">L15</span><span>L15 中训练、SFT 与 RLHF/DPO</span></a>
+<a class="nav-link" href="../lec16-rlvr-grpo/"><span class="nav-part">L16</span><span>L16 RLVR 推理强化学习 (GRPO)</span></a>
+<a class="nav-link" href="../lec17-multimodality/"><span class="nav-part">L17</span><span>L17 多模态基础模型</span></a>
+<div class="sidebar-group-title">04 · 官方五大工程作业 (A1–A5)</div>
+<a class="nav-link" href="../asst1-basics/"><span class="nav-part">Asst 1</span><span>A1 BPE、Transformer 与 B200 榜单</span></a>
+<a class="nav-link" href="../asst2-systems/"><span class="nav-part">Asst 2</span><span>A2 FlashAttention-2 与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../asst3-scaling/"><span class="nav-part">Asst 3</span><span>A3 Chinchilla 缩放定律拟合</span></a>
+<a class="nav-link" href="../asst4-data/"><span class="nav-part">Asst 4</span><span>A4 WARC 清洗与 MinHash 去重</span></a>
+<a class="nav-link" href="../asst5-alignment/"><span class="nav-part">Asst 5</span><span>A5 数学推理 GRPO 与 DPO 对齐</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">L13 · 交互精学版</div>
+        <h1 class="chapter-title">Lecture 13: 预训练数据生态演进与多领域数据集构建</h1>
+        <p class="chapter-subtitle">Percy Liang · lecture_13.py：Common Crawl WARC/WET、C4/Pile/FineWeb/DCLM/Dolmino/CommonPile 与版权演进</p>
+        <div class="chapter-meta">
+          <span>原资料：<a href="https://github.com/stanford-cs336/lectures/blob/main/lecture_13.py" target="_blank" rel="noopener">L13 官方源码/讲义 ↗</a></span>
+          <span>·</span>
+          <a href="../../lec13-data-sources/">切换至完整讲义版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>在 <strong>Lecture 9</strong> 与 <strong>Lecture 11</strong> 中，Scaling Laws 揭示了一个冷酷的事实：随着模型参数量 $N$ 与训练预算 $C$ 的扩张（尤其是面向推理成本的<strong>过训练 Over-training</strong> 范式将 $D/N$ 从 Chinchilla 的 $20\times$ 推高至 $200\times \sim 1000\times$），前沿模型的瓶颈早已不再仅仅是 GPU 算力，而是<strong>高质量、合法可用、低冗余 Token 的绝对供给量（$D$）</strong>。本精学指南从<strong>分布式爬虫架构、WARC/WET 二进制解包、PB 级存储与 bytes/token 账本、四大现代语料过滤范式权衡、代码 PR 线性化与合规红线</strong>五个工程维度，彻底拆解 Lecture 13 的核心系统细节。</p>
+<hr>
+<h2 id="全局定位为什么数据是唯一的长尾瓶颈">全局定位：为什么数据是唯一的“长尾瓶颈”？</h2>
+<p>在现代大模型技术栈中，Transformer 变体（SwiGLU、RoPE、GQA/MLA）、并行策略（TP/PP/FSDP）以及推理引擎（PagedAttention）大多已高度模块化且开源透明；唯独<strong>预训练数据配方</strong>成为了各家实验室的最高商业机密。以 Llama 3 技术报告为例，其正文对模型结构与训练集群事无巨细，却在数据章节一笔带过：</p>
+<figure class="book-figure"><img src="../../assets/images/llama3-data.png" alt="Llama 3 第 3.1 节 Pre-Training Data 截图：对具体数据源与采样权重高度保密，仅提及去重、清洗、PII 与成人域名过滤" loading="lazy" /><figcaption>Llama 3 第 3.1 节 Pre-Training Data 截图：对具体数据源与采样权重高度保密，仅提及去重、清洗、PII 与成人域名过滤</figcaption></figure>
+<p>现代大模型生命周期的数据流向遵循<strong>“体量由大到小、质量由低到高”</strong>的严格漏斗结构（以 AI2 公开的 <strong>OLMo 2</strong> 三阶段为例）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">训练阶段</th>
+<th style="text-align:left">代表配方（OLMo 2 体系）</th>
+<th style="text-align:left">Token 量级</th>
+<th style="text-align:left">文档/样本规模</th>
+<th style="text-align:left">核心数据源与工程目标</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>1. Pre-training（预训练）</strong></td>
+<td style="text-align:left">OLMo 2 1124 Mix</td>
+<td style="text-align:left"><strong>3.90T</strong></td>
+<td style="text-align:left">3.08B 文档</td>
+<td style="text-align:left">DCLM-Baseline 网页（3.71T）、StarCoder 代码（83B）、peS2o（58.6B）、arXiv（20.8B）、OpenWebMath（12.2B）、Algebraic Stack（11.8B）、Wikipedia（3.7B）——奠定广谱世界知识与语言分布</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2. Mid-training（中训练/退火）</strong></td>
+<td style="text-align:left">Dolmino HQ + Math Mix</td>
+<td style="text-align:left"><strong>832.6B + 10.7B</strong></td>
+<td style="text-align:left">710.8M + 21.4M</td>
+<td style="text-align:left">精选 DCLM Top 7%（752B）、FLAN 指令（17B）、peS2o、Stack Exchange（1.26B）与 TinyGSM/MathCoder2 合成数学——在学习率退火期定向拉高推理与知识密度</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>3. Post-training（后训练）</strong></td>
+<td style="text-align:left">Tulu 3 (SFT + DPO)</td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">939K SFT + 425K DPO</td>
+<td style="text-align:left">从 2333 万条指令池中筛选通用、数学（OpenMathInstruct 2 / NuminaMath-TIR）、代码、安全拒答与多语言对话——对齐指令遵循与偏好</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../../assets/images/olmo2-pretraining.png" alt="OLMo 2 1124 Mix 预训练阶段完整配方表（共 3.90T tokens / 22.38T bytes）" loading="lazy" /><figcaption>OLMo 2 1124 Mix 预训练阶段完整配方表（共 3.90T tokens / 22.38T bytes）</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/olmo2-dolmino.png" alt="OLMo 2 中训练阶段 Dolmino High Quality Subset 与 Dolmino Math Mix 配方表" loading="lazy" /><figcaption>OLMo 2 中训练阶段 Dolmino High Quality Subset 与 Dolmino Math Mix 配方表</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/tulu.png" alt="Tulu 3 后训练阶段 SFT 与 DPO 提示词数据集分布表" loading="lazy" /><figcaption>Tulu 3 后训练阶段 SFT 与 DPO 提示词数据集分布表</figcaption></figure>
+<hr>
+<h2 id="原始采集壁垒爬虫礼貌性与法律边界">原始采集壁垒、爬虫礼貌性与法律边界</h2>
+<h3 id="1-为什么整个互联网不能直接抓下来">1. 为什么“整个互联网”不能直接抓下来？</h3>
+<p>在系统层面上，实时 Web 服务（如执行 <code>$ curl https://cs336.stanford.edu/</code> 返回的动态或静态 HTTP 响应）与可训练的静态数据集之间隔着四道工程与法律屏障：</p>
+<ol>
+<li><strong>SPA 动态应用边界</strong>：现代网站（Discord、wandb 等）依赖前端 JavaScript 状态机与 XHR/GraphQL 接口异步加载，无头浏览器渲染的算力开销是纯 HTTP GET 抓取的 $10\times \sim 100\times$。</li>
+<li><strong>身份认证与付费墙</strong>：社交平台（X、LinkedIn、Facebook）与严肃媒体（NYTimes）将最高质量的人类长文锁在账号鉴权后。</li>
+<li><strong>技术反爬与速率限制</strong>：<code>robots.txt</code>（自愿协议）、Cloudflare TLS 指纹与 CAPTCHA 挑战、IP 封禁与 QPS 限流。</li>
+<li><strong>“同意度下降”趋势（Decline of Consent）</strong>：自 ChatGPT 与 GPTBot 出现以来，主流高质量网站对 AI 爬虫的封锁呈指数级上升：</li>
+</ol>
+<figure class="book-figure"><img src="../../assets/images/decline-consent.png" alt="C4/RefinedWeb/Dolma 源域名的 robots.txt 与 ToS 封锁演进趋势：OpenAI（25.9%）、Anthropic（13.3%）、Common Crawl（13.3%）面临的限制自 2023 年后急剧飙升" loading="lazy" /><figcaption>C4/RefinedWeb/Dolma 源域名的 robots.txt 与 ToS 封锁演进趋势：OpenAI（25.9%）、Anthropic（13.3%）、Common Crawl（13.3%）面临的限制自 2023 年后急剧飙升</figcaption></figure>
+<p>当爬虫集群缺乏分布式限流与<strong>礼貌策略（Politeness Policy）</strong>时，即使只是工程调度失误，也会对目标站点造成等同于 DDoS 攻击的后果，直接引发社区联合封杀：</p>
+<figure class="book-figure"><img src="../../assets/images/anthropic-crawling.png" alt="2024 年 7 月 iFixit 与 Read the Docs 公开指责 Anthropic 爬虫 24 小时内请求百万次导致服务器资源耗尽的推文截图" loading="lazy" /><figcaption>2024 年 7 月 iFixit 与 Read the Docs 公开指责 Anthropic 爬虫 24 小时内请求百万次导致服务器资源耗尽的推文截图</figcaption></figure>
+<div class="callout"><p><strong>系统工程规范：分布式爬虫的 Politeness 调度</strong><br/>
+工业级爬虫（如 Common Crawl 使用的 Apache Nutch）绝不允许多个 Worker 并发猛击同一域名。标准实现是<strong>按二级域名（eTLD+1）对 URL 队列做一致性哈希分片（Consistent Hashing）</strong>，确保同一站点由固定 Worker 负责，并对每个域名维护独立的<strong>令牌桶（Token Bucket）</strong>与自适应退避（尊重 <code>Crawl-delay</code> 与 HTTP 429/503 响应头），将单站请求间隔控制在数秒级，同时依靠百万级独立域名横向并发维持整体吞吐。</p>
+</div>
+<h3 id="2-版权判例红线获取合法性-neq-训练合法性">2. 版权判例红线：获取合法性 $\neq$ 训练合法性</h3>
+<p>从美国《1976 年版权法》及 2025 年最新司法判例（<em>Bartz v. Anthropic</em>、<em>Kadrey v. Meta</em>）中，系统工程师必须提取出两条不可逾越的工程合规红线：</p>
+<ol>
+<li><strong>默认全版权假设</strong>：只要内容“固定在有形媒介中”（哪怕是个人博客），无需注册（注册仅是起诉前置条件，费用 65 美元）即自动享有版权，保护期达 75 年以上。仅当满足<strong>明确许可（License）</strong>或<strong>合理使用（Fair Use 四要素）</strong>时方可使用。</li>
+<li><strong>禁止影子图书馆与盗版镜像</strong>：在 <em>Authors v. Anthropic</em> 案中，法院虽在简易判决中认定<strong>训练模型本身属于合理使用</strong>，但明确裁定<strong>从盗版库获取图书副本不构成合理使用</strong>（哪怕未用于训练或事后花钱补买实体书扫描亦难豁免），最终迫使 Anthropic 支付 <strong>15 亿美元</strong>和解；<em>Books3</em>（19.6 万本盗版书）亦因同样原因全网下架。</li>
+<li><strong>ToS 优先于 CC 协议的叠加陷阱</strong>：即使视频/文章标记了 Creative Commons 协议，若承载平台（如 YouTube）的 ToS 禁止批量下载，自动化爬取仍构成违约。</li>
+</ol>
+<p><strong>纯粹宽松许可语料的上限测试（CommonPile）</strong>：2025 年的 <strong>CommonPile</strong> 尝试完全剔除合理使用争议，仅聚合明确具备宽松许可或进入公有领域的 <strong>8 TB</strong> 数据（Stack v2、USPTO/法律文献、Wikimedia、peS2o/PubMed/arXiv、公有领域图书等），训练出 <strong>Comma v0.1-1T</strong>：</p>
+<figure class="book-figure"><img src="../../assets/images/commonpile.png" alt="CommonPile 8 TB 许可合规语料各领域构成图（对数纵轴）：代码（4775 GB）与政府法律文献（1172 GB）占绝对主力" loading="lazy" /><figcaption>CommonPile 8 TB 许可合规语料各领域构成图（对数纵轴）：代码（4775 GB）与政府法律文献（1172 GB）占绝对主力</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/comma-results.png" alt="Comma v0.1-1T 与 LLaMA、MPT、RPJ-INCITE 及 Qwen3 在 11 项基准上的性能对比：在同体量开源基线中表现优异，但受限于合规 Token 总量，仍与 36T tokens 训练的 Qwen3 存在明显差距" loading="lazy" /><figcaption>Comma v0.1-1T 与 LLaMA、MPT、RPJ-INCITE 及 Qwen3 在 11 项基准上的性能对比：在同体量开源基线中表现优异，但受限于合规 Token 总量，仍与 36T tokens 训练的 Qwen3 存在明显差距</figcaption></figure>
+<p>同时需警惕三大合规暗礁：<strong>许可洗白（License laundering）</strong>（第三方擅自给盗版内容贴上 MIT/CC 标签）、<strong>集合许可不穿透</strong>（如 Dolma 的 ODC-By 许可不代表其中单条网页已被授权）、以及<strong>合成数据传染</strong>（由无许可数据训练出的大模型生成的合成数据是否合法仍存争议）。</p>
+<hr>
+<h2 id="底层剖析warc-vs-wet-与-html-抽取退化机制">底层剖析：WARC vs WET 与 HTML 抽取退化机制</h2>
+<p>Common Crawl 每月抓取 30–50 亿网页（例如 2026 年 4 月存档含 21.9 亿页、372.2 TB），对外分发两种核心格式：<strong><code>.warc.gz</code></strong> 与 <strong><code>.warc.wet.gz</code></strong>。早期语料（如 C4）贪图省事直接读取 WET 文件，而从 The Pile（<code>jusText</code>）、RefinedWeb（<code>trafilatura</code>）到 FineWeb、DCLM（<code>resiliparse</code>），现代管线<strong>无一例外全部回退到从原始 WARC 出发自行解析 HTML</strong>。</p>
+<h3 id="为什么-wet-会系统性毁掉高价值知识">为什么 WET 会系统性毁掉高价值知识？</h3>
+<p><code>WET</code>（WARC Encapsulated Text）是 Common Crawl 官方通过通用纯文本提取器预生成的快照，其本质是一个<strong>结构有损、语义盲区的批处理过程</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">网页结构要素</th>
+<th style="text-align:left">原始 WARC (HTML DOM)</th>
+<th style="text-align:left">Common Crawl WET（有损纯文本）</th>
+<th style="text-align:left">对后续清洗与 LM 预训练的致命危害</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>数学公式</strong></td>
+<td style="text-align:left"><code>&lt;math&gt;</code>、<code>&lt;script type=&quot;math/tex&quot;&gt;</code> 或 <code>&lt;sup&gt;2&lt;/sup&gt;</code></td>
+<td style="text-align:left">剥离标签或丢失上下标层级</td>
+<td style="text-align:left"><code>x^{2} + \frac{a}{b}</code> 退化为 <code>x2 + ab</code> 或完全丢失，直接破坏模型数学推理基底</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>代码块与缩进</strong></td>
+<td style="text-align:left"><code>&lt;pre&gt;&lt;code class=&quot;language-python&quot;&gt;...&lt;/code&gt;&lt;/pre&gt;</code></td>
+<td style="text-align:left">折叠连续空格与换行，且混入 UI 按钮文字（如 <code>Copy</code>）</td>
+<td style="text-align:left">Python 缩进崩溃、语法边界消失，且 C4 类规则易误判代码为乱码而整页丢弃</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>HTML 表格</strong></td>
+<td style="text-align:left"><code>&lt;table&gt;&lt;tr&gt;&lt;th&gt;...&lt;/th&gt;&lt;td&gt;...&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;</code></td>
+<td style="text-align:left">单元格横向/纵向强行拼接为孤立短行</td>
+<td style="text-align:left">丢失二维行列关系，并因缺乏句末标点而被“句末标点过滤规则”大规模误杀</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>导航与页脚噪声</strong></td>
+<td style="text-align:left"><code>&lt;nav&gt;</code>、<code>&lt;footer&gt;</code>、<code>&lt;aside&gt;</code> 语义隔离</td>
+<td style="text-align:left">与正文平等输出</td>
+<td style="text-align:left">页脚版权声明、菜单链接大量混入正文，污染 n-gram 统计与 KenLM 困惑度评分</td>
+</tr>
+</tbody>
+</table></div>
+<p>DCLM 论文在严格受控的消融实验中直接量化了这一差距——仅仅是将输入源从 WET 换成基于原始 WARC 的现代化抽取器，模型在下游核心基准（CORE）上的得分就暴涨了 <strong>3.4 ~ 3.8 个百分点</strong>：</p>
+<figure class="book-figure"><img src="../../assets/images/dclm-wet.png" alt="DCLM 文本抽取器消融对比表：WET files 在 CORE 上仅得 20.7 分，而从 WARC 使用 resiliparse（24.1 / EXTENDED 13.4）和 trafilatura（CORE 24.5 / 12.5）均实现显著跃升" loading="lazy" /><figcaption>DCLM 文本抽取器消融对比表：WET files 在 CORE 上仅得 20.7 分，而从 WARC 使用 resiliparse（24.1 / EXTENDED 13.4）和 trafilatura（CORE 24.5 / 12.5）均实现显著跃升</figcaption></figure>
+<h3 id="主流-html-抽取器工程对比与-warc-检查脚本">主流 HTML 抽取器工程对比与 WARC 检查脚本</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">抽取引擎</th>
+<th style="text-align:left">底层实现与核心算法</th>
+<th style="text-align:left">速度与内存开销</th>
+<th style="text-align:left">正文保真度特征</th>
+<th style="text-align:left">代表使用者</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Resiliparse</strong></td>
+<td style="text-align:left">C++ / Cython 绑定 <code>lexbor</code> HTML5 解析器</td>
+<td style="text-align:left"><strong>极快（毫秒级/页）</strong>，适合百亿页级大规模扫描</td>
+<td style="text-align:left">基于 DOM 块级密度启发式，保留行结构极佳，EXTENDED 综合表现最优（13.4）</td>
+<td style="text-align:left"><strong>DCLM-pool</strong> (240T tokens)</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Trafilatura</strong></td>
+<td style="text-align:left">Python + <code>lxml</code>（结合 XPath 规则、文本密度与正文树剪枝）</td>
+<td style="text-align:left">较慢（约比 Resiliparse 慢 $5\times \sim 10\times$）</td>
+<td style="text-align:left">对主文章正文与表格去噪最干净，CORE 基准最高（24.5）</td>
+<td style="text-align:left"><strong>RefinedWeb</strong>、<strong>FineWeb</strong> (15T)</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>jusText</strong></td>
+<td style="text-align:left">基于停用词密度（Stopword density）与链接密度的段落分类</td>
+<td style="text-align:left">中等</td>
+<td style="text-align:left">召回率更高（保留更多有效长段落，减少过度剪枝）</td>
+<td style="text-align:left"><strong>The Pile</strong>、<strong>Nemotron-CC</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>下面的 Python 检查脚本展示了如何在同一份原始 <code>.warc.gz</code> 记录上实时比对 <code>WET</code> 风格纯文本剥离与 <code>resiliparse</code> / <code>trafilatura</code> 的抽取差异（包括代码块缩进与公式标签的留存检查）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> fastwarc.warc <span class="hljs-keyword">import</span> ArchiveIterator, WarcRecordType
+<span class="hljs-keyword">from</span> resiliparse.extract.html2text <span class="hljs-keyword">import</span> extract_plain_text
+<span class="hljs-keyword">import</span> trafilatura
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">inspect_warc_record</span>(<span class="hljs-params">warc_path: <span class="hljs-built_in">str</span>, wet_lookup: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">str</span>, <span class="hljs-built_in">str</span>], limit: <span class="hljs-built_in">int</span> = <span class="hljs-number">5</span></span>):
+    count = <span class="hljs-number">0</span>
+    <span class="hljs-keyword">with</span> <span class="hljs-built_in">open</span>(warc_path, <span class="hljs-string">&quot;rb&quot;</span>) <span class="hljs-keyword">as</span> f:
+        <span class="hljs-keyword">for</span> rec <span class="hljs-keyword">in</span> ArchiveIterator(f, record_types=WarcRecordType.response):
+            ctype = rec.http_headers.get(<span class="hljs-string">&quot;Content-Type&quot;</span>, <span class="hljs-string">&quot;&quot;</span>) <span class="hljs-keyword">if</span> rec.http_headers <span class="hljs-keyword">else</span> <span class="hljs-string">&quot;&quot;</span>
+            <span class="hljs-keyword">if</span> <span class="hljs-string">&quot;text/html&quot;</span> <span class="hljs-keyword">not</span> <span class="hljs-keyword">in</span> ctype.lower():
+                <span class="hljs-keyword">continue</span>
+            uri = rec.headers.get(<span class="hljs-string">&quot;WARC-Target-URI&quot;</span>, <span class="hljs-string">&quot;&quot;</span>)
+            raw_html = rec.reader.read().decode(<span class="hljs-string">&quot;utf-8&quot;</span>, errors=<span class="hljs-string">&quot;replace&quot;</span>)
+
+            <span class="hljs-comment"># 1. Resiliparse (DCLM 方案：高性能 C++ DOM 解析)</span>
+            txt_resili = extract_plain_text(raw_html, main_content=<span class="hljs-literal">True</span>, preserve_formatting=<span class="hljs-literal">True</span>)
+            <span class="hljs-comment"># 2. Trafilatura (FineWeb/RefinedWeb 方案：高精度正文树剪枝)</span>
+            txt_trafi = trafilatura.extract(raw_html, include_tables=<span class="hljs-literal">True</span>, include_formatting=<span class="hljs-literal">True</span>) <span class="hljs-keyword">or</span> <span class="hljs-string">&quot;&quot;</span>
+            <span class="hljs-comment"># 3. 对比官方 WET（若提供对照字典）</span>
+            txt_wet = wet_lookup.get(uri, <span class="hljs-string">&quot;&lt;N/A&gt;&quot;</span>)
+
+            <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;[URI] <span class="hljs-subst">{uri}</span>&quot;</span>)
+            <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;  Raw HTML: <span class="hljs-subst">{<span class="hljs-built_in">len</span>(raw_html):,}</span> chars | Resiliparse: <span class="hljs-subst">{<span class="hljs-built_in">len</span>(txt_resili):,}</span> | Trafilatura: <span class="hljs-subst">{<span class="hljs-built_in">len</span>(txt_trafi):,}</span> | WET: <span class="hljs-subst">{<span class="hljs-built_in">len</span>(txt_wet) <span class="hljs-keyword">if</span> txt_wet != <span class="hljs-string">&#x27;&lt;N/A&gt;&#x27;</span> <span class="hljs-keyword">else</span> <span class="hljs-number">0</span>:,}</span>&quot;</span>)
+            count += <span class="hljs-number">1</span>
+            <span class="hljs-keyword">if</span> count &gt;= limit:
+                <span class="hljs-keyword">break</span>
+</code></pre>
+<div class="callout"><p><strong>工程准则：宁可多花 CPU 解包 WARC，绝不用预生成的 WET</strong><br/>
+在大规模预训练基础设施中，解析 372 TB 的单月 WARC（以 <code>resiliparse</code> 每核约 50–100 MB/s 计，千核集群数小时即可扫完）所消耗的纯 CPU 成本，与后续万卡 GPU 集群数千万美元的训练算力相比几乎可以忽略不计；却能直接换来 +3.8 个点的基准收益与数学/代码结构的完整保留。</p>
+</div>
+<hr>
+<h2 id="端到端数据流水线架构与留存漏斗">端到端数据流水线架构与留存漏斗</h2>
+<p>将原始互联网快照转化为可送入 Transformer 的高纯度 Token 序列，需要一条由<strong>抽取、规则清洗、去重、模型筛选与领域分层</strong>构成的流水线。下图展示了现代工业级管线（融合 FineWeb、DCLM 与 Nemotron-CC 设计）的数据流与典型文档留存比例：</p>
+<pre><code class="hljs language-text">  [Common Crawl S3: ~240T Tokens / 数百亿 WARC 网页]
+                         │
+                         ▼
+  ┌────────────────────────────────────────────────────────┐
+  │ 1. HTML → 正文抽取 (Resiliparse / Trafilatura / jusText)│
+  └────────────────────────────────────────────────────────┘
+                         │
+                         ▼
+  ┌────────────────────────────────────────────────────────┐
+  │ 2. URL 黑名单过滤 (-0.8%) &amp; 语种识别 FastText (-50.8%) │
+  │    • 剔除成人/垃圾域名；保留目标语言 p(en) &gt; 0.65       │
+  └────────────────────────────────────────────────────────┘
+                         │
+                         ▼
+  ┌────────────────────────────────────────────────────────┐
+  │ 3. 启发式清洗 (Gopher + C4 + Repetition/Length 规则)   │
+  │    • 剔除词移除率异常、行重复、短文档 → 仅剩 ~19.9% 文档 │
+  └────────────────────────────────────────────────────────┘
+                         │
+                         ▼
+  ┌────────────────────────────────────────────────────────┐
+  │ 4. 大规模去重 (Bloom Filter 精确/段落去重 + MinHash LSH)│
+  │    • 移除镜像站/模板重复 (-6.2%) + PII 邮箱/IP 脱敏      │
+  │    • 剩余独立高质量文档：~13.7%                          │
+  └────────────────────────────────────────────────────────┘
+                         │
+           ┌─────────────┴─────────────┐
+           ▼ (路线 A: 严苛精选)         ▼ (路线 B: 分类集成 + 合成扩增)
+  ┌─────────────────────┐     ┌──────────────────────────────┐
+  │ DCLM FastText 过滤   │     │ Nemotron-CC 集成与改写        │
+  │ (OH-2.5+ELI5 vs RW) │     │ • 340B 蒸馏教育评分 + DCLM    │
+  │ 丢弃 90% → 仅留 1.4% │     │ • 低质文本 LM 重写 / 高质生 QA│
+  │ → DCLM-Baseline 3.8T│     │ → Nemotron-CC 6.3T (HQ 1.1T) │
+  └────────┬────────────┘     └──────────────┬───────────────┘
+           └─────────────┬───────────────────┘
+                         ▼
+  ┌────────────────────────────────────────────────────────┐
+  │ 5. 领域分层混合 (Domain Stratification &amp; Mixing)       │
+  │    Web + Code (Stack v2) + Papers (arXiv/peS2o) +      │
+  │    Math (OpenWebMath/AlgebraicStack) + Wiki + Books    │
+  └────────────────────────────────────────────────────────┘
+</code></pre>
+<hr>
+<h2 id="pb-级语料规模算术与硬件存储账本">PB 级语料规模算术与硬件存储账本</h2>
+<p>在规划分布式存储集群、数据加载器（DataLoader）吞吐与网络带宽时，必须精确掌握 <strong>Tokens $\leftrightarrow$ Bytes</strong> 的底层换算规律：</p>
+<h3 id="1-经典经验换算15textt-tokens-approx-60text-tb-原始-utf-8-文本">1. 经典经验换算：$15\text{T tokens} \approx 60\text{ TB}$ 原始 UTF-8 文本</h3>
+<p>对于标准英文自然语言文本，经过 Byte-level BPE（如 GPT-2/Llama 3/Tiktoken 词表 32K–128K）分词后，<strong>平均每个 Token 约对应 $4\text{ bytes}$（约 0.75 个英文单词）</strong>。因此，类似 Llama 3 / FineWeb 的 <strong>15T tokens</strong> 语料对应的原始纯文本规模为：</p>
+<p>\[15 \times 10^{12}\text{ tokens} \times 4\text{ bytes/token} = 60 \times 10^{12}\text{ bytes} = 60\text{ TB（原始 UTF-8 文本）}\]</p>
+<p>当分词完成后，若以 <code>uint32</code>（4 字节/Token）存储 Token ID 序列，磁盘占用恰好也是 $60\text{ TB}$；若词表 $\le 65{,}536$ 或 $\le 131{,}072$（如使用 <code>uint16</code> 存储 2 字节/Token 或 <code>uint32</code>），则预分词二进制文件（<code>.bin</code> / <code>.npy</code>）为 <strong>30 TB（<code>uint16</code>）或 60 TB（<code>uint32</code>）</strong>。</p>
+<h3 id="2-分领域实测-bytestoken-校准源自-olmo-2-1124-mix">2. 分领域实测 Bytes/Token 校准（源自 OLMo 2 1124 Mix）</h3>
+<p>不同领域文本的 BPE 压缩率差异极大。直接对 <code>olmo2-pretraining.png</code> 的精确统计表格做除法，可以得到非常真实的工程参考系数：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">数据源</th>
+<th style="text-align:left">领域类型</th>
+<th style="text-align:left">Token 数</th>
+<th style="text-align:left">原始字节数（Bytes）</th>
+<th style="text-align:left">实测 Bytes/Token</th>
+<th style="text-align:left">物理与分词原因解析</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>arXiv</strong></td>
+<td style="text-align:left">STEM 论文（LaTeX）</td>
+<td style="text-align:left">20.8 B</td>
+<td style="text-align:left">77.2 B</td>
+<td style="text-align:left"><strong>3.71 B/tok</strong></td>
+<td style="text-align:left">LaTeX 命令、数学符号、单字符变量密集，子词切分碎片较多</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>OpenWebMath</strong></td>
+<td style="text-align:left">数学网页</td>
+<td style="text-align:left">12.2 B</td>
+<td style="text-align:left">47.2 B</td>
+<td style="text-align:left"><strong>3.87 B/tok</strong></td>
+<td style="text-align:left">数学公式与普通英文混排，压缩率接近学术论文</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Algebraic Stack</strong></td>
+<td style="text-align:left">数学证明代码</td>
+<td style="text-align:left">11.8 B</td>
+<td style="text-align:left">44.0 B</td>
+<td style="text-align:left"><strong>3.73 B/tok</strong></td>
+<td style="text-align:left">Lean/Isabelle/SymPy 等形式化代码符号密度极高</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Wikipedia</strong></td>
+<td style="text-align:left">百科文本</td>
+<td style="text-align:left">3.7 B</td>
+<td style="text-align:left">16.2 B</td>
+<td style="text-align:left"><strong>4.38 B/tok</strong></td>
+<td style="text-align:left">规范的标准英语散文，接近经典 $4\sim 4.5\text{ B/tok}$ 基准</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>StarCoder</strong></td>
+<td style="text-align:left">通用源码</td>
+<td style="text-align:left">83.0 B</td>
+<td style="text-align:left">459 B</td>
+<td style="text-align:left"><strong>5.53 B/tok</strong></td>
+<td style="text-align:left">标识符、常见关键字与多空格缩进被 BPE 高效合并（若词表含空格合并规则）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>DCLM-Baseline</strong></td>
+<td style="text-align:left">清洗后网页</td>
+<td style="text-align:left">3.71 T</td>
+<td style="text-align:left">21.32 T</td>
+<td style="text-align:left"><strong>5.75 B/tok</strong></td>
+<td style="text-align:left">网页长尾字符、多字节 UTF-8 符号与特殊格式推高单 Token 字节数</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>OLMo 2 总计</strong></td>
+<td style="text-align:left">全混合语料</td>
+<td style="text-align:left"><strong>3.90 T</strong></td>
+<td style="text-align:left"><strong>22.38 T</strong></td>
+<td style="text-align:left"><strong>5.74 B/tok</strong></td>
+<td style="text-align:left">综合网页占 95% 以上的典型大模型字节密度</td>
+</tr>
+</tbody>
+</table></div>
+<p>这一校准提醒我们：<strong>工程规划不能死记 <code>4 B/tok</code></strong>——对于以网页为主的现代混合语料，实际 UTF-8 原始文本通常达到 <strong>$5.5\sim 5.8\text{ B/token}$</strong>（即 15T tokens 的实际原始文本体积可达 <strong>85 TB</strong> 左右），而数学与 LaTeX 语料则只有 <strong>3.7–3.9 B/token</strong>。</p>
+<hr>
+<h2 id="现代预训练语料四大范式横评token-质量-vs-体量">现代预训练语料四大范式横评：Token 质量 vs 体量</h2>
+<p>从 2019 年 C4 诞生至今，Common Crawl 的过滤哲学经历了三次大转折：<strong>“纯人工启发式规则” $\to$ “完全避开 ML 分类器防偏见” $\to$ “轻量模型强力精选” $\to$ “集成评分 + LLM 合成改写扩增”</strong>。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">数据集</th>
+<th style="text-align:left">发布年份</th>
+<th style="text-align:left">核心提取与过滤范式</th>
+<th style="text-align:left">规模（Tokens）</th>
+<th style="text-align:left">核心工程洞察与权衡</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>C4</strong> (T5)</td>
+<td style="text-align:left">2019</td>
+<td style="text-align:left">WET + 纯规则（标点结尾、$\ge 5$ 词/行、去 <code>{</code>、敏感词表）</td>
+<td style="text-align:left">156 B</td>
+<td style="text-align:left">奠定规则去噪基石，但误杀大量代码、表格与非规范优质文本</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>The Pile</strong></td>
+<td style="text-align:left">2021</td>
+<td style="text-align:left">WARC + <code>jusText</code> + 22 个人工策展专业域</td>
+<td style="text-align:left">~275 B (825 GB)</td>
+<td style="text-align:left">证明多领域多样性（PubMed/arXiv/StackExchange/GitHub）的巨大价值</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>RefinedWeb / FineWeb</strong></td>
+<td style="text-align:left">2023–2024</td>
+<td style="text-align:left">WARC + <code>trafilatura</code> + Gopher/C4 规则 + MinHash 去重 + PII 脱敏</td>
+<td style="text-align:left">600B / <strong>15 T</strong></td>
+<td style="text-align:left">主张“避开模型过滤以防分布偏差”，以极致规则与去重提供最大规模公开网页基座</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Dolma</strong></td>
+<td style="text-align:left">2024</td>
+<td style="text-align:left">多源（CC + peS2o + Reddit + 代码）+ 规则 + Jigsaw 毒性 + Bloom filter</td>
+<td style="text-align:left"><strong>3 T</strong></td>
+<td style="text-align:left">首次以全开源高速 Rust 工具链完整透明化 TB 级流水线</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>DCLM-Baseline</strong></td>
+<td style="text-align:left">2024</td>
+<td style="text-align:left">WARC + <code>resiliparse</code> + 启发式 + Bloom 去重 + <strong>FastText 模型精选</strong></td>
+<td style="text-align:left"><strong>3.8 T</strong>（自 240T 池）</td>
+<td style="text-align:left">证明高质量分类器超越一切人工规则，但丢弃率高达 <strong>98.6%</strong>（文档级）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Nemotron-CC</strong></td>
+<td style="text-align:left">2024</td>
+<td style="text-align:left">WARC + <code>jusText</code> + <strong>340B 蒸馏/DCLM 集成 + LLM 改写合成</strong></td>
+<td style="text-align:left"><strong>6.3 T</strong>（HQ <strong>1.1 T</strong>）</td>
+<td style="text-align:left">以高召回抽取 + 合成提纯打破“过度过滤导致 Token 枯竭”的死结</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="dclm-的14-极简漏斗与-fasttext-胜出之谜">DCLM 的“1.4% 极简漏斗”与 FastText 胜出之谜</h3>
+<p>DCLM（<a href="https://arxiv.org/abs/2406.11794">arXiv:2406.11794</a>）的桑基漏斗直观展示了从全网原始爬取到顶级语料的残酷淘汰率：</p>
+<figure class="book-figure"><img src="../../assets/images/dclm-filter.png" alt="DCLM-Pool 到 DCLM-Baseline 的文档淘汰漏斗：启发式清洗保留 19.9%，Bloom 去重后剩 13.7%，FastText 质量分类器仅放行 1.4%" loading="lazy" /><figcaption>DCLM-Pool 到 DCLM-Baseline 的文档淘汰漏斗：启发式清洗保留 19.9%，Bloom 去重后剩 13.7%，FastText 质量分类器仅放行 1.4%</figcaption></figure>
+<p>更令人惊讶的是 DCLM Table 4 的横向评测结果：训练一个极轻量的 <strong>fastText 线性分类器</strong>（正例为 20 万条 <code>OpenHermes-2.5</code> + <code>ELI5</code>，负例为 20 万条 <code>RefinedWeb</code>），不仅速度比调用大模型打分（AskLLM）或计算全量困惑度快数个数量级，效果还全面夺冠：</p>
+<figure class="book-figure"><img src="../../assets/images/dclm-quality.png" alt="DCLM Table 4 质量过滤方法对比：fastText (OH-2.5 + ELI5) 在 CORE (30.2) 和 EXTENDED (15.4) 上全面击败 PageRank、SemDedup、BGE、AskLLM 与 Perplexity 过滤" loading="lazy" /><figcaption>DCLM Table 4 质量过滤方法对比：fastText (OH-2.5 + ELI5) 在 CORE (30.2) 和 EXTENDED (15.4) 上全面击败 PageRank、SemDedup、BGE、AskLLM 与 Perplexity 过滤</figcaption></figure>
+<p><strong>为什么“简单的 FastText + 优质正样本”能赢过复杂模型？</strong></p>
+<ol>
+<li><strong>正样本分布精准命中推理与教学风格</strong>：<code>OpenHermes-2.5</code>（GPT-4 生成的多步指令与推理轨迹）和 <code>ELI5</code>（人类用清晰逻辑向好奇者解释复杂原理的问答）天然富含高信息密度、连贯因果阐述与结构化表达；而早期 CCNet/GPT-3 以 Wikipedia 或 WebText 作为正例，偏重百科/新闻体裁，对现代推理与指令对齐的迁移增益不如 OH-2.5 + ELI5。</li>
+<li><strong>n-gram 词袋的超高吞吐</strong>：fastText 的子词/word n-gram 线性投影几乎不消耗 GPU，使得团队能够在<strong>240T tokens 的全量 DCLM-pool</strong> 上无损扫描并只取 Top ~10%（相对去重后），这种“<strong>从超大池子里做极窄 Top-K 采样</strong>”的红利远超“在小池子里用重模型精挑细选”。</li>
+</ol>
+<h3 id="nemotron-cc如何破解高质量-token-枯竭危机">Nemotron-CC：如何破解“高质量 Token 枯竭危机”？</h3>
+<p>DCLM 与 FineWeb-Edu 虽然极强，但动辄丢弃 90% 以上的有效英语网页。当 Llama 3 需要 <strong>15T tokens</strong>、Qwen3 需要 <strong>36T tokens</strong> 时，如果只保留 1.4%–10% 的网页，即便扫遍整个 Common Crawl 历史存档也不够一次 Epoch 训练！<strong>Nemotron-CC</strong> 给出了系统性的破局路线：</p>
+<ol>
+<li><strong>源头止损</strong>：从 <code>trafilatura</code> 换成高召回的 <code>jusText</code>，防止有用长段落被过早裁剪。</li>
+<li><strong>双分类器集成</strong>：结合 <code>Nemotron-340B-instruct</code> 蒸馏的教育打分器与 <code>DCLM</code> 分类器，减少单模型偏好造成的盲区误杀。</li>
+<li><strong>LLM 合成改写（Rephrasing）</strong>：把本来因为行文杂乱、格式破碎而被丢弃的低质但含知识网页，交给语言模型重写为逻辑清晰的标准教材/百科或问答对（QA pairs），<strong>把原本要丢弃的“废矿渣”重新冶炼成高品位 Token</strong>。</li>
+</ol>
+<figure class="book-figure"><img src="../../assets/images/nemotron-results.png" alt="Nemotron-CC 下游 10 项基准均值对比：Nemotron-CC（57.8）与 Nemotron-CC-HQ（60.1）全面超越 FineWebEdu（53.2）与 DCLM（57.0），MMLU 跃升至 59.0" loading="lazy" /><figcaption>Nemotron-CC 下游 10 项基准均值对比：Nemotron-CC（57.8）与 Nemotron-CC-HQ（60.1）全面超越 FineWebEdu（53.2）与 DCLM（57.0），MMLU 跃升至 59.0</figcaption></figure>
+<div class="callout"><p><strong>核心权衡法则：过滤阈值与合成算力的帕累托前沿</strong><br/>
+当预训练算力相对有限（例如 1B–7B 模型训练 300B–1T tokens）时，直接取 <strong>DCLM-Baseline / Nemotron-CC-HQ</strong> 这种 Top 1%–10% 的极高纯度子集是性价比最优解；而当训练超大规模过训练模型（15T–36T tokens）时，纯过滤必然撞上 Token 数量上限，必须引入 <strong>Nemotron-CC 式的跨分类器集成 + LLM 改写扩增</strong>（用可控的推理侧 FLOPs 换取可再生的训练 Token 供给）。</p>
+</div>
+<hr>
+<h2 id="专项数据工程代码-pr-线性化与学术语料清理">专项数据工程：代码 PR 线性化与学术语料清理</h2>
+<p>网页之外，<strong>代码与数学/学术语料</strong>是决定大模型逻辑推理与工程能力上限的“高能燃料”。</p>
+<ol>
+<li><strong>GitHub 克隆去重的恐怖冗余（The Stack v1 $\to$ v2）</strong>：
+<ul>
+<li>The Stack v1 从 1.37 亿个仓库下载了 <strong>510 亿个文件</strong>，经文件哈希与 MinHash + Jaccard 去重后仅剩 <strong>50 亿个唯一文件</strong>（<strong>超过 90% 的 GitHub 文件是跨仓库拷贝、Fork 或模板副本！</strong>）。如果不做严格去重，模型会在重复的 LICENSE 文本和 boilerplate 代码上浪费大量梯度更新。</li>
+<li><strong>The Stack v2</strong> 进一步超越了静态单文件，将 <strong>GitHub Pull Requests（PR）</strong> 的树状结构线性化为带控制标签的序列，让模型学习“代码如何根据评审意见一步步被修改”：</li>
+</ul>
+</li>
+</ol>
+<figure class="book-figure"><img src="../../assets/images/stackv2-pr1.png" alt="The Stack v2 PR 基础代码与 Diff 线性化格式（上）：用标签串联标题、状态、仓库、修改前文件内容与 diff_hunk" loading="lazy" /><figcaption>The Stack v2 PR 基础代码与 Diff 线性化格式（上）：用标签串联标题、状态、仓库、修改前文件内容与 diff_hunk</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/stackv2-pr2.png" alt="The Stack v2 PR 评审与行内评论线性化格式（下）：编码审稿人意见、审核状态（approved/rejected）与具体代码行号上下文" loading="lazy" /><figcaption>The Stack v2 PR 评审与行内评论线性化格式（下）：编码审稿人意见、审核状态（approved/rejected）与具体代码行号上下文</figcaption></figure>
+<ul>
+<li>此外，Stack v2 将 Nim 等低资源编程语言源码与编译得到的 <strong>LLVM IR</strong> 中间表示配对训练，借助 C/Rust/C++ 等高资源语言共享同一套 LLVM 后端语义，实现了跨语言的底层语义迁移。</li>
+</ul>
+<ol start="2">
+<li><strong>arXiv 与 Wikipedia 的隐蔽陷阱</strong>：
+<ul>
+<li><strong>arXiv LaTeX 清理（LLaMA 经验）</strong>：直接解析 PDF 会毁掉多栏排版与公式，必须使用 S3 上的 <strong>LaTeX 源码</strong>，同时剥离 <code>%</code> 注释（常含作者吐槽或草稿废话）、<strong>内联展开用户自定义 <code>\newcommand</code> 宏</strong>（否则模型看到满篇未定义宏名会丧失语义），并剔除冗余的 <code>.bbl</code> 参考文献列表。</li>
+<li><strong>Wikipedia 定时投毒窗口</strong>：虽然官方周期性提供干净 Dump，但恶意攻击者完全可以在 Dump 快照截取前几分钟提交恶意破坏编辑，抢在维基管理员回滚前混入离线训练集——因此高质量源仍需配合毒性检测与异常变动监控。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h2 id="深度推导与工程自测练习">深度推导与工程自测练习</h2>
+<details class="problem-details"><summary>练习 1：PB 级语料规模与 Bytes/Token 实测账本推导</summary><div class="details-body"><p><strong>问题</strong>：<br>
+某研究团队计划构建一个对标 Llama 3 的 <strong>15T tokens</strong> 预训练语料库，采用类似 <strong>OLMo 2 1124 Mix</strong> 的领域配比（其中 95% 为清洗后网页，5% 为代码、数学与学术论文）。</p>
+<ol>
+<li>按行业经典经验值 $4\text{ bytes/token}$ 估算，15T tokens 对应多少 TB 的原始 UTF-8 纯文本？如果改用 <code>olmo2-pretraining.png</code> 中的实测字节密度（$5.74\text{ bytes/token}$），实际原始文本容量是多少？</li>
+<li>若该团队从类似 <strong>DCLM-pool</strong>（原始抽取后 <strong>240T tokens</strong>）起步，按照 DCLM 的文档留存漏斗（启发式保留 19.9% $\to$ Bloom 去重后剩 13.7% $\to$ FastText 筛选后剩 1.4%），请问这 240T tokens 原始纯文本池（按 $5.75\text{ B/tok}$ 计）的体量是多少 PB？假设原始未解压 WARC HTML 体积是抽取后纯文本的 $6\times$、gzip 压缩比为 $4:1$，需要准备多大的 S3 对象存储来存放原始 <code>.warc.gz</code>？</li>
+</ol>
+<p><strong>参考解答</strong>：</p>
+<ol>
+<li>
+<p><strong>原始纯文本容量计算</strong>：</p>
+<ul>
+<li>按经典英文散文估算（$4\text{ B/tok}$）：
+\[15 \times 10^{12}\text{ tokens} \times 4\text{ bytes/token} = 60 \times 10^{12}\text{ bytes} = 60\text{ TB}\]</li>
+<li>按 OLMo 2 混合语料实测均值（$22.38\text{ TB} / 3.90\text{ T tokens} = 5.74\text{ B/tok}$）：
+\[15 \times 10^{12}\text{ tokens} \times 5.74\text{ bytes/token} = 86.1 \times 10^{12}\text{ bytes} = 86.1\text{ TB}\]</li>
+<li>工程启示：切勿按 4 B/tok 采购或预留多副本中间落盘存储，网页混合语料的实际 UTF-8 体积通常高出 $43\%$ 左右。</li>
+</ul>
+</li>
+<li>
+<p><strong>DCLM-pool 级联存储估算</strong>：</p>
+<ul>
+<li>240T tokens 抽取后纯文本规模：
+\[240 \times 10^{12} \times 5.75\text{ B} = 1.38 \times 10^{15}\text{ bytes} = 1.38\text{ PB（未压缩纯文本）}\]</li>
+<li>未压缩原始 HTML WARC 体量（$6\times$ 膨胀）：
+\[1.38\text{ PB} \times 6 = 8.28\text{ PB}\]</li>
+<li>gzip 压缩后的 <code>.warc.gz</code> 对象存储需求（$4:1$ 压缩）：
+\[8.28\text{ PB} / 4 = 2.07\text{ PB}\]</li>
+<li>对应到前文数据：单次 Common Crawl（如 2026 年 4 月）约为 372.2 TB（~0.37 PB），跨 ~6–10 个月度存档即可构成约 2 PB 级 <code>.warc.gz</code> 原始池（实际上 DCLM-pool 汇总了横跨多年的数十个 CC 快照）。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>练习 2：WARC vs WET 损毁分析与 C4 规则误杀机制定位</summary><div class="details-body"><p><strong>问题</strong>：<br>
+某网页包含如下一段技术博客 HTML：</p>
+<pre><code class="hljs language-html"><span class="hljs-tag">&lt;<span class="hljs-name">nav</span>&gt;</span>Home | Docs | Pricing | Login<span class="hljs-tag">&lt;/<span class="hljs-name">nav</span>&gt;</span>
+<span class="hljs-tag">&lt;<span class="hljs-name">article</span>&gt;</span>
+  <span class="hljs-tag">&lt;<span class="hljs-name">h2</span>&gt;</span>Gradient Norm Derivation<span class="hljs-tag">&lt;/<span class="hljs-name">h2</span>&gt;</span>
+  <span class="hljs-tag">&lt;<span class="hljs-name">p</span>&gt;</span>The squared L2 norm is computed as:<span class="hljs-tag">&lt;/<span class="hljs-name">p</span>&gt;</span>
+  <span class="hljs-tag">&lt;<span class="hljs-name">math</span>&gt;</span><span class="hljs-tag">&lt;<span class="hljs-name">msup</span>&gt;</span><span class="hljs-tag">&lt;<span class="hljs-name">mi</span>&gt;</span>g<span class="hljs-tag">&lt;/<span class="hljs-name">mi</span>&gt;</span><span class="hljs-tag">&lt;<span class="hljs-name">mn</span>&gt;</span>2<span class="hljs-tag">&lt;/<span class="hljs-name">mn</span>&gt;</span><span class="hljs-tag">&lt;/<span class="hljs-name">msup</span>&gt;</span><span class="hljs-tag">&lt;/<span class="hljs-name">math</span>&gt;</span>
+  <span class="hljs-tag">&lt;<span class="hljs-name">pre</span>&gt;</span><span class="hljs-tag">&lt;<span class="hljs-name">code</span>&gt;</span>def grad_norm(params):
+    return sum(p.grad.pow(2).sum() for p in params) ** 0.5<span class="hljs-tag">&lt;/<span class="hljs-name">code</span>&gt;</span><span class="hljs-tag">&lt;/<span class="hljs-name">pre</span>&gt;</span>
+  <span class="hljs-tag">&lt;<span class="hljs-name">table</span>&gt;</span>
+    <span class="hljs-tag">&lt;<span class="hljs-name">tr</span>&gt;</span><span class="hljs-tag">&lt;<span class="hljs-name">th</span>&gt;</span>Layer<span class="hljs-tag">&lt;/<span class="hljs-name">th</span>&gt;</span><span class="hljs-tag">&lt;<span class="hljs-name">th</span>&gt;</span>FLOPs<span class="hljs-tag">&lt;/<span class="hljs-name">th</span>&gt;</span><span class="hljs-tag">&lt;/<span class="hljs-name">tr</span>&gt;</span>
+    <span class="hljs-tag">&lt;<span class="hljs-name">tr</span>&gt;</span><span class="hljs-tag">&lt;<span class="hljs-name">td</span>&gt;</span>Attention<span class="hljs-tag">&lt;/<span class="hljs-name">td</span>&gt;</span><span class="hljs-tag">&lt;<span class="hljs-name">td</span>&gt;</span>4.2e12<span class="hljs-tag">&lt;/<span class="hljs-name">td</span>&gt;</span><span class="hljs-tag">&lt;/<span class="hljs-name">tr</span>&gt;</span>
+  <span class="hljs-tag">&lt;/<span class="hljs-name">table</span>&gt;</span>
+<span class="hljs-tag">&lt;/<span class="hljs-name">article</span>&gt;</span>
+<span class="hljs-tag">&lt;<span class="hljs-name">footer</span>&gt;</span>Copyright 2025 Example Corp. Terms of Use apply.<span class="hljs-tag">&lt;/<span class="hljs-name">footer</span>&gt;</span>
+</code></pre>
+<p>请逐步分析：</p>
+<ol>
+<li>若直接读取 Common Crawl <code>.warc.wet.gz</code> 并套用 <strong>T5 C4 清洗规则</strong>（保留以标点结尾且 $\ge 5$ 词的行、移除含 <code>{</code> 或 <code>terms of use</code> 的页面），这段高价值技术博客为什么几乎肯定会被<strong>整页丢弃或严重残缺</strong>？</li>
+<li>从原始 <code>.warc</code> 使用 <code>trafilatura</code> / <code>resiliparse</code>（配合结构感知处理）能如何挽救该文档，进而解释 <code>dclm-wet.png</code> 中高达 3.8 个点的基准分差？</li>
+</ol>
+<p><strong>参考解答</strong>：</p>
+<ol>
+<li><strong>WET + C4 规则的双重绞杀过程</strong>：
+<ul>
+<li><strong>样板噪声触发整页误杀</strong>：WET 没有语义标签剪枝能力，会把 <code>&lt;footer&gt;Copyright 2025 Example Corp. Terms of Use apply.&lt;/footer&gt;</code> 原样保留进文本流。T5 C4 规则明确规定“页面中只要出现 <code>terms of use</code> 就整页丢弃”，导致整篇高质量技术推导仅因页脚模板而瞬间蒸发！</li>
+<li><strong>代码块与表格行级过滤</strong>：即便没有页脚，WET 将 <code>&lt;nav&gt;</code>、<code>&lt;h2&gt;</code>、<code>&lt;table&gt;</code> 的短语输出为不以句号结尾的独立短行（如 <code>Home | Docs | Pricing | Login</code>、<code>Layer FLOPs</code>、<code>Attention 4.2e12</code>），以及缩进丢失的 Python 代码行，全部不满足“以标点结尾且 $\ge 5$ 词”，被逐行剔除；若博客其他代码片段包含花括号 <code>{</code>（如字典推导式或 C++/JS），C4 也会直接丢弃整页。</li>
+<li><strong>公式语义破损</strong>：<code>&lt;math&gt;&lt;msup&gt;&lt;mi&gt;g&lt;/mi&gt;&lt;mn&gt;2&lt;/mn&gt;&lt;/msup&gt;&lt;/math&gt;</code> 在 WET 中通常被扁平化为 <code>g2</code> 甚至直接丢失，模型学不到正确的数学幂次结构。</li>
+</ul>
+</li>
+<li><strong>WARC 原生抽取的挽救机制</strong>：
+<ul>
+<li><code>trafilatura</code> / <code>resiliparse</code> 通过识别 <code>&lt;nav&gt;</code>、<code>&lt;footer&gt;</code> 的高链接密度与 DOM 语义角色，<strong>先剔除页眉页脚</strong>（避免触发 <code>terms of use</code> 误杀，并显著提高正文信噪比）。</li>
+<li>在 <code>&lt;article&gt;</code> 子树内，<code>resiliparse</code>（<code>preserve_formatting=True</code>）和 <code>trafilatura</code>（<code>include_tables=True</code>）保留代码块换行缩进与表格边界，从而向模型提供完整的代码语法与数学结构——这正是 DCLM 消融实验中从 WET（20.7）切换到 WARC 抽取器（24.1–24.5）获得显著收益的直接微观原因。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>练习 3：“高质量 Token 墙”与三阶段算力-数据配比核算</summary><div class="details-body"><p><strong>问题</strong>：<br>
+假设你正在规划一个类似 <strong>Qwen3（36T tokens 训练量）</strong> 的前沿模型预训练任务，且要求避免过度重复同一份网页数据（假设同一份清洗后网页最多安全重复 $4\text{ epochs}$）。</p>
+<ol>
+<li>至少需要多少 <strong>独立不重复的高质量网页 Token（Unique Tokens）</strong> 才能支撑 36T tokens 的训练预算？</li>
+<li>如果你采用 DCLM-Baseline 的纯过滤路线（从 240T tokens 原始池中过滤出 <strong>3.8T tokens</strong>），在严格不超过 4 epochs 重复的前提下，最多只能提供多少有效训练 Token？与 36T 的目标还差多少？</li>
+<li>结合 <strong>Nemotron-CC</strong> 与 <strong>OLMo 2（Pre-training $\to$ Mid-training）</strong> 的工程实践，阐述当代实验室是如何填补这一巨大 Token 缺口的？</li>
+</ol>
+<p><strong>参考解答</strong>：</p>
+<ol>
+<li><strong>所需独立高质量 Token 下限</strong>：
+\[\text{Unique Tokens}_{\min} = \frac{36\text{T}}{4} = 9\text{T unique tokens}\]
+（若考虑部分学术/代码高质量数据可重复更多轮，网页主干池仍需约 $8\text{T}\sim 10\text{T}$ 级独立高质量 Token。）</li>
+<li><strong>纯 DCLM 过滤路线的供给缺口</strong>：
+<ul>
+<li>DCLM-Baseline 仅含 $3.8\text{T}$ 独立 Token。即便全部重复 $4$ 个 Epoch：
+\[3.8\text{T} \times 4 = 15.2\text{T tokens}\]</li>
+<li>距离 $36\text{T}$ 的目标尚有 <strong>$36\text{T} - 15.2\text{T} = 20.8\text{T}$ 的巨大算力-数据缺口</strong>（这也是为什么不能无限收紧过滤阈值到只剩 1.4%）。</li>
+</ul>
+</li>
+<li><strong>现代工程填补缺口的两大策略</strong>：
+<ul>
+<li><strong>策略 A（分层退火：OLMo 2 / FineWeb + Dolmino 范式）</strong>：前期 Pre-training 放宽阈值，使用体量更大但纯度中等的基座池（如 FineWeb <strong>15T</strong> 或中等过滤档位的网页语料，4 epochs 即可提供 60T 预算）完成基础分布学习；直到学习率进入退火/中训练（Mid-training）阶段，再集中注入最顶级的 <strong>DCLM Top 7%（752B）+ 数学/代码/学术精选集</strong>（<code>olmo2-dolmino.png</code>），兼顾“吃饱”与“吃好”。</li>
+<li><strong>策略 B（合成改写扩增：Nemotron-CC 范式）</strong>：不再直接丢弃占比 90% 的“中等/低格式网页”，而是采用 <strong>高召回抽取（<code>jusText</code>）+ 分类器集成</strong>先保住基数（6.3T），再利用 LLM 将原本格式杂乱但含知识的网页<strong>改写提纯（Rephrasing）</strong>为新表达，或基于高质量网页衍生出 QA/摘要等新视角 Token——相当于利用推理算力把“不可重复的低质废料”转化为可安全训练的高质新 Token。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec12-evaluation/"><span class="pager-dir">← 上一章 (L12)</span><span class="pager-title">L12 大模型评估体系</span></a>
+        <a class="pager-card next" href="../lec14-data-processing/"><span class="pager-dir">下一章 (L14) →</span><span class="pager-title">L14 数据清洗、去重与合成</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#全局定位为什么数据是唯一的长尾瓶颈">全局定位：为什么数据是唯一的“长尾瓶颈”？</a></li><li class="toc-h2"><a href="#原始采集壁垒爬虫礼貌性与法律边界">原始采集壁垒、爬虫礼貌性与法律边界</a></li><li class="toc-h3"><a href="#1-为什么整个互联网不能直接抓下来">1. 为什么“整个互联网”不能直接抓下来？</a></li><li class="toc-h3"><a href="#2-版权判例红线获取合法性-neq-训练合法性">2. 版权判例红线：获取合法性 $\neq$ 训练合法性</a></li><li class="toc-h2"><a href="#底层剖析warc-vs-wet-与-html-抽取退化机制">底层剖析：WARC vs WET 与 HTML 抽取退化机制</a></li><li class="toc-h3"><a href="#为什么-wet-会系统性毁掉高价值知识">为什么 WET 会系统性毁掉高价值知识？</a></li><li class="toc-h3"><a href="#主流-html-抽取器工程对比与-warc-检查脚本">主流 HTML 抽取器工程对比与 WARC 检查脚本</a></li><li class="toc-h2"><a href="#端到端数据流水线架构与留存漏斗">端到端数据流水线架构与留存漏斗</a></li><li class="toc-h2"><a href="#pb-级语料规模算术与硬件存储账本">PB 级语料规模算术与硬件存储账本</a></li><li class="toc-h3"><a href="#1-经典经验换算15textt-tokens-approx-60text-tb-原始-utf-8-文本">1. 经典经验换算：$15\text{T tokens} \approx 60\text{ TB}$ 原始 UTF-8 文本</a></li><li class="toc-h3"><a href="#2-分领域实测-bytestoken-校准源自-olmo-2-1124-mix">2. 分领域实测 Bytes/Token 校准（源自 OLMo 2 1124 Mix）</a></li><li class="toc-h2"><a href="#现代预训练语料四大范式横评token-质量-vs-体量">现代预训练语料四大范式横评：Token 质量 vs 体量</a></li><li class="toc-h3"><a href="#dclm-的14-极简漏斗与-fasttext-胜出之谜">DCLM 的“1.4% 极简漏斗”与 FastText 胜出之谜</a></li><li class="toc-h3"><a href="#nemotron-cc如何破解高质量-token-枯竭危机">Nemotron-CC：如何破解“高质量 Token 枯竭危机”？</a></li><li class="toc-h2"><a href="#专项数据工程代码-pr-线性化与学术语料清理">专项数据工程：代码 PR 线性化与学术语料清理</a></li><li class="toc-h2"><a href="#深度推导与工程自测练习">深度推导与工程自测练习</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>

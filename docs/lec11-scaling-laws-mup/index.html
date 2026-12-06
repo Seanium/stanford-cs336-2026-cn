@@ -1,0 +1,864 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 11: μP 最大更新参数化、超参数跨尺度迁移与缩放实战 · 完整讲义版 · CS336 Spring 2026</title>
+  <meta name="description" content="Tatsunori Hashimoto · lecture_11.pdf：推理感知过训练、深度/宽度缩放修正、Marin 损失预测案例" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/lec11-scaling-laws-mup/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://github.com/stanford-cs336/lectures/blob/main/lecture_11.pdf" target="_blank" rel="noopener">原讲义/规范 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与 2026 日程</span></a>
+<div class="sidebar-group-title">01 · 基础与现代架构 (L01–L04)</div>
+<a class="nav-link" href="../lec01-overview-tokenization/"><span class="nav-part">L01</span><span>L01 课程动机与 BPE 分词</span></a>
+<a class="nav-link" href="../lec02-pytorch-accounting/"><span class="nav-part">L02</span><span>L02 PyTorch 与资源核算</span></a>
+<a class="nav-link" href="../lec03-architectures/"><span class="nav-part">L03</span><span>L03 Transformer 现代架构</span></a>
+<a class="nav-link" href="../lec04-attention-moe/"><span class="nav-part">L04</span><span>L04 注意力变体与 MoE</span></a>
+<div class="sidebar-group-title">02 · 硬件、系统与缩放 (L05–L11)</div>
+<a class="nav-link" href="../lec05-gpus-tpus/"><span class="nav-part">L05</span><span>L05 GPU 与 TPU 微架构</span></a>
+<a class="nav-link" href="../lec06-kernels-triton/"><span class="nav-part">L06</span><span>L06 Profiling 与 Triton 核</span></a>
+<a class="nav-link" href="../lec07-parallelism-collectives/"><span class="nav-part">L07</span><span>L07 集合通信与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../lec08-parallelism-3d/"><span class="nav-part">L08</span><span>L08 张量/流水线 3D 并行</span></a>
+<a class="nav-link" href="../lec09-scaling-laws-isoflop/"><span class="nav-part">L09</span><span>L09 Scaling Laws 与 IsoFLOP</span></a>
+<a class="nav-link" href="../lec10-inference/"><span class="nav-part">L10</span><span>L10 LLM 推理系统</span></a>
+<a class="nav-link active" href="../lec11-scaling-laws-mup/"><span class="nav-part">L11</span><span>L11 μP 迁移与缩放工程实践</span></a>
+<div class="sidebar-group-title">03 · 评测、数据、对齐与多模态 (L12–L17)</div>
+<a class="nav-link" href="../lec12-evaluation/"><span class="nav-part">L12</span><span>L12 大模型评估体系</span></a>
+<a class="nav-link" href="../lec13-data-sources/"><span class="nav-part">L13</span><span>L13 预训练数据来源</span></a>
+<a class="nav-link" href="../lec14-data-processing/"><span class="nav-part">L14</span><span>L14 数据清洗、去重与合成</span></a>
+<a class="nav-link" href="../lec15-post-training-sft-rlhf/"><span class="nav-part">L15</span><span>L15 中训练、SFT 与 RLHF/DPO</span></a>
+<a class="nav-link" href="../lec16-rlvr-grpo/"><span class="nav-part">L16</span><span>L16 RLVR 推理强化学习 (GRPO)</span></a>
+<a class="nav-link" href="../lec17-multimodality/"><span class="nav-part">L17</span><span>L17 多模态基础模型</span></a>
+<div class="sidebar-group-title">04 · 官方五大工程作业 (A1–A5)</div>
+<a class="nav-link" href="../asst1-basics/"><span class="nav-part">Asst 1</span><span>A1 BPE、Transformer 与 B200 榜单</span></a>
+<a class="nav-link" href="../asst2-systems/"><span class="nav-part">Asst 2</span><span>A2 FlashAttention-2 与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../asst3-scaling/"><span class="nav-part">Asst 3</span><span>A3 Chinchilla 缩放定律拟合</span></a>
+<a class="nav-link" href="../asst4-data/"><span class="nav-part">Asst 4</span><span>A4 WARC 清洗与 MinHash 去重</span></a>
+<a class="nav-link" href="../asst5-alignment/"><span class="nav-part">Asst 5</span><span>A5 数学推理 GRPO 与 DPO 对齐</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">L11 · 完整讲义版</div>
+        <h1 class="chapter-title">Lecture 11: μP 最大更新参数化、超参数跨尺度迁移与缩放实战</h1>
+        <p class="chapter-subtitle">Tatsunori Hashimoto · lecture_11.pdf：推理感知过训练、深度/宽度缩放修正、Marin 损失预测案例</p>
+        <div class="chapter-meta">
+          <span>原资料：<a href="https://github.com/stanford-cs336/lectures/blob/main/lecture_11.pdf" target="_blank" rel="noopener">L11 官方源码/讲义 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/lec11-scaling-laws-mup/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲延续 Lecture 9 的缩放定律（Scaling Laws）基础，深入剖析现代大语言模型预训练中的<strong>工程实践配方与尺度敏感性细节</strong>。我们将逐一拆解 MiniCPM、DeepSeek、Qwen、Kimi K2、Hunyuan-Large、LLaMA 3 与 MiniMax-01 等代表性模型的真实缩放流程，探讨 Step Law 超参数缩放律与优化器（AdamW、Muon、SOAP、Lion）的尺度依赖性，并从第一性原理推导 <strong>$\mu$P（Maximal Update Parametrization，最大更新参数化）</strong> 的宽度缩放法则及其实践边界。</p>
+<h2 id="一课程动机与工业界缩放实战全景slides-0105">一、课程动机与工业界缩放实战全景（Slides 01–05）</h2>
+<h3 id="slide-01课程封面-scaling-工程案例与实践细节">Slide 01：课程封面 — Scaling 工程案例与实践细节</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-01.jpg" alt="Slide 01：Lecture 11 封面 — Scaling 工程案例研究与实践细节" loading="lazy" /><figcaption>Slide 01：Lecture 11 封面 — Scaling 工程案例研究与实践细节</figcaption></figure>
+<p>本讲为 Stanford CS336 第 11 讲：<strong>缩放定律：案例研究与实践细节（Scaling — Case Study and Details）</strong>。在 Lecture 9 中我们建立了幂律拟合、Kaplan vs. Chinchilla 对比以及 IsoFLOP 的基本框架；本讲转向真实的工业级大语言模型训练现场，检验这些理论规律在实践中的落地方式与局限性。</p>
+<h3 id="slide-02今日核心动机-语言模型缩放与超参调优的最佳实践">Slide 02：今日核心动机 — 语言模型缩放与超参调优的最佳实践</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-02.jpg" alt="Slide 02：今日核心动机 — 语言模型缩放与超参调优的最佳实践" loading="lazy" /><figcaption>Slide 02：今日核心动机 — 语言模型缩放与超参调优的最佳实践</figcaption></figure>
+<p>今日核心问题：<strong>大语言模型缩放（Scaling）与超参数调优的最佳实践是什么？</strong> 围绕这一主题，本讲重点回答三个工程问题：</p>
+<ul>
+<li><strong>Chinchilla 缩放方法在现实中真的有效吗？</strong>（从 2022 年之后的前沿模型报告中验证 IsoFLOP 与联合拟合的预测精度。）</li>
+<li><strong>在训练和拟合这些缩放定律时，能否节省算力开销？</strong>（例如避免为每个数据量断点都从头跑完整条 Cosine 退火周期，降低 $O(n^2)$ 级别的试错成本。）</li>
+<li><strong>我们是否应该刻意选择特定的模型架构或参数化方式，使模型能够“平滑地缩放”？</strong>（例如通过 $\mu$P 实现跨尺度的超参数稳定性。）</li>
+</ul>
+<h3 id="slide-03实践中的缩放定律演进20222026">Slide 03：实践中的缩放定律演进（2022–2026）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-03.jpg" alt="Slide 03：2022 年 Chinchilla 之后的前沿大模型缩放技术报告谱系" loading="lazy" /><figcaption>Slide 03：2022 年 Chinchilla 之后的前沿大模型缩放技术报告谱系</figcaption></figure>
+<p>此前课堂上详细讨论过的最新缩放案例还停留在 2022 年的 DeepMind Chinchilla 论文（<em>Training Compute-Optimal Large Language Models</em>）。而近年来（2024–2026）陆续出现了大量披露缩放细节的技术报告：</p>
+<ul>
+<li><strong>2024 年</strong>：
+<ul>
+<li><strong>DeepSeek LLM</strong>（<em>Scaling Open-Source Language Models with Longtermism</em>）</li>
+<li><strong>MiniCPM</strong>（清华团队，<em>Unveiling the Potential of Small Language Models with Scalable Training Strategies</em>）</li>
+<li><strong>Llama 3</strong>（Meta，<em>The Llama 3 Herd of Models</em>）</li>
+<li><strong>Hunyuan-Large</strong>（腾讯混元，<em>An Open-Source MoE Model with 52 Billion Activated Parameters by Tencent</em>）</li>
+</ul>
+</li>
+<li><strong>2025 年</strong>：
+<ul>
+<li><strong>MiniMax-01</strong>（<em>Scaling Foundation Models with Lightning Attention</em>）</li>
+</ul>
+</li>
+<li><strong>2026 年</strong>：
+<ul>
+<li><strong>Kimi K2</strong>（<em>Kimi K2: Open Agentic Intelligence</em>）</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-04初始化优化器与超参数的尺度敏感性">Slide 04：初始化、优化器与超参数的尺度敏感性</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-04.jpg" alt="Slide 04：初始化、优化器及学习率/批大小超参数对模型尺度的敏感性" loading="lazy" /><figcaption>Slide 04：初始化、优化器及学习率/批大小超参数对模型尺度的敏感性</figcaption></figure>
+<p>在把模型从小尺度放大到大尺度的过程中，<strong>参数初始化、优化器选择以及各类超参数（尤其是学习率 LR 与批大小 Batch Size）都具有显著的尺度敏感性（Scale Sensitive）</strong>：</p>
+<ul>
+<li>上方两张图展示了在固定不同参数量 $N$（从 $59\text{M}$ 到 $1\text{B}$）并改变数据量 $D$ 时，最优学习率随 $N$ 增大而下降、随 $D$ 增大而上升，而最优批大小则高度依赖数据量 $D$ 呈幂律增长。</li>
+<li>下方三张图对比了 <code>AdamW</code>、<code>NAdamW</code>、<code>Muon</code>、<code>SOAP</code> 在 $300\text{M}$ 和 $1.2\text{B}$ 模型上随 Chinchilla 倍率（$1\times \sim 16\times$）变化的损失曲线，以及相对于 <code>AdamW</code> 的加速比（$D_{\text{AdamW}}$ vs. $D_{\text{Optimizer}}$）。优化器的相对收益同样会随着模型规模和训练倍率发生漂移。</li>
+</ul>
+<h3 id="slide-05公开缩放配方深度剖析路线图">Slide 05：公开缩放配方深度剖析路线图</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-05.jpg" alt="Slide 05：两大公开详细缩放配方案例 — MiniCPM 与 DeepSeek" loading="lazy" /><figcaption>Slide 05：两大公开详细缩放配方案例 — MiniCPM 与 DeepSeek</figcaption></figure>
+<p>接下来我们将详细拆解两个公开了完整缩放工程细节的代表性工作：</p>
+<ol>
+<li><strong>MiniCPM</strong>（<em>MiniCPM: Unveiling the Potential of Small Language Models with Scalable Training Strategies</em>）：以 $\mu$P + WSD 学习率调度 + Chinchilla Method 1/3 为核心。</li>
+<li><strong>DeepSeek</strong>（<em>DeepSeek LLM: Scaling Open-Source Language Models with Longtermism</em>）：不使用 $\mu$P，直接经验拟合批大小/学习率缩放律 + Multi-step（WSD 变体）调度 + Chinchilla Method 2（IsoFLOP）。</li>
+</ol>
+<hr>
+<h2 id="二案例研究-1minicpm-缩放配方slides-0618">二、案例研究 1：MiniCPM 缩放配方（Slides 06–18）</h2>
+<h3 id="slide-06minicpm-概览-面向小语言模型的可扩展训练策略">Slide 06：MiniCPM 概览 — 面向小语言模型的可扩展训练策略</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-06.jpg" alt="Slide 06：MiniCPM 论文封面与核心定位" loading="lazy" /><figcaption>Slide 06：MiniCPM 论文封面与核心定位</figcaption></figure>
+<p><strong>MiniCPM（2024）</strong> 是清华大学自然语言处理实验室与面壁智能（ModelBest）发布的高性能小参数语言模型系列。它的核心工程特色在于：开展了极其细致、充分的缩放规律实验，并系统性地引入 <strong>$\mu$P（Maximal Update Parametrization）</strong> 来稳定并简化跨尺度缩放。尽管按 2024 年前沿标准它并非绝对意义上的 SOTA 大模型，但它在缩放方法论上提供了大量极具启发性的工程经验。</p>
+<h3 id="slide-07minicpm-基准评测表现">Slide 07：MiniCPM 基准评测表现</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-07.jpg" alt="Slide 07：MiniCPM-1.2B 与 2.4B 在主流基准上的评测对比表" loading="lazy" /><figcaption>Slide 07：MiniCPM-1.2B 与 2.4B 在主流基准上的评测对比表</figcaption></figure>
+<p>MiniCPM 的 1B–2.5B 参数级别模型在当年超越了绝大多数 2B 级别开源模型，并在多项基准上追平甚至超越了当时的主流 7B 模型：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型</th>
+<th style="text-align:center">C-Eval</th>
+<th style="text-align:center">CMMLU</th>
+<th style="text-align:center">MMLU</th>
+<th style="text-align:center">HumanEval</th>
+<th style="text-align:center">MBPP</th>
+<th style="text-align:center">GSM8K</th>
+<th style="text-align:center">MATH</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">Llama2-7B</td>
+<td style="text-align:center">32.42</td>
+<td style="text-align:center">31.11</td>
+<td style="text-align:center">44.32</td>
+<td style="text-align:center">12.20</td>
+<td style="text-align:center">27.17</td>
+<td style="text-align:center">13.57</td>
+<td style="text-align:center">1.80</td>
+</tr>
+<tr>
+<td style="text-align:left">Qwen-7B</td>
+<td style="text-align:center">58.96</td>
+<td style="text-align:center">60.35</td>
+<td style="text-align:center">57.65</td>
+<td style="text-align:center">17.07</td>
+<td style="text-align:center">42.15</td>
+<td style="text-align:center">41.24</td>
+<td style="text-align:center">5.34</td>
+</tr>
+<tr>
+<td style="text-align:left">Mistral-7B</td>
+<td style="text-align:center">46.12</td>
+<td style="text-align:center">42.96</td>
+<td style="text-align:center">62.69</td>
+<td style="text-align:center">27.44</td>
+<td style="text-align:center">45.20</td>
+<td style="text-align:center">33.13</td>
+<td style="text-align:center">5.00</td>
+</tr>
+<tr>
+<td style="text-align:left">Gemma-7B</td>
+<td style="text-align:center">42.57</td>
+<td style="text-align:center">44.20</td>
+<td style="text-align:center">60.83</td>
+<td style="text-align:center">38.41</td>
+<td style="text-align:center">50.12</td>
+<td style="text-align:center">47.31</td>
+<td style="text-align:center">6.18</td>
+</tr>
+<tr>
+<td style="text-align:left">Phi-2 (2B)</td>
+<td style="text-align:center">23.37</td>
+<td style="text-align:center">24.18</td>
+<td style="text-align:center">52.66</td>
+<td style="text-align:center">47.56</td>
+<td style="text-align:center"><strong>55.04</strong></td>
+<td style="text-align:center"><strong>57.16</strong></td>
+<td style="text-align:center">3.50</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>MiniCPM-1.2B</strong></td>
+<td style="text-align:center">49.14</td>
+<td style="text-align:center">46.81</td>
+<td style="text-align:center">49.63</td>
+<td style="text-align:center">44.51</td>
+<td style="text-align:center">32.75</td>
+<td style="text-align:center">31.77</td>
+<td style="text-align:center"><strong>10.60</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>MiniCPM-2.4B</strong></td>
+<td style="text-align:center">51.13</td>
+<td style="text-align:center"><strong>51.07</strong></td>
+<td style="text-align:center"><strong>53.46</strong></td>
+<td style="text-align:center"><strong>50.00</strong></td>
+<td style="text-align:center">47.31</td>
+<td style="text-align:center">53.83</td>
+<td style="text-align:center">10.24</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="slide-08技术-1-用-mup张量程序技术稳定跨尺度缩放">Slide 08：技术 1 — 用 $\mu$P（张量程序技术）稳定跨尺度缩放</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-08.jpg" alt="Slide 08：MiniCPM 中应用 $\mu$P 与深度缩放的具体操作表（Table 7）" loading="lazy" /><figcaption>Slide 08：MiniCPM 中应用 $\mu$P 与深度缩放的具体操作表（Table 7）</figcaption></figure>
+<p>MiniCPM 在小模型上搜索出最优基线超参：<code>scale_emb = 12</code>、<code>scale_depth = 1.4</code>、<code>init_std = 0.1</code>、<code>lr = 0.01</code>，随后按论文 Table 7 的张量程序（Tensor Program）规则随模型宽度 $d_m$ 与层数 $\text{num\_layers}$ 进行确定性缩放：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">缩放操作名称</th>
+<th style="text-align:left">具体数学操作</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Embedding Output Scaling（词嵌入输出缩放）</strong></td>
+<td style="text-align:left">将 Embedding 层输出乘以常数 <code>scale_emb</code>（此处为 12）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Residual Connection Scaling（残差连接缩放）</strong></td>
+<td style="text-align:left">将每一层残差支路的增量乘以 $\text{scale\_depth} / \sqrt{\text{num\_layers}}$（此处 $\text{scale\_depth}=1.4$）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Initialization of Tensors（张量初始化）</strong></td>
+<td style="text-align:left">将每个二维矩阵参数（线性层权重）的初始化标准差设为 $\text{init\_std} / \sqrt{d_m / d_{\text{base}}}$；其余一维/非矩阵参数初始化标准差设为 <code>0.1</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Learning Rate Scaling of Tensors（张量学习率缩放）</strong></td>
+<td style="text-align:left">将每个二维矩阵参数的学习率调整为全局基础学习率的 $1 / (d_m / d_{\text{base}})$ 倍；其余参数保持基础学习率不变</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>LM Head Scaling（输出头缩放）</strong></td>
+<td style="text-align:left">将输出 logits 缩放为原始值的 $1 / (d_m / d_{\text{base}})$ 倍</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="slide-09minicpm-模型尺寸梯度与缩放策略">Slide 09：MiniCPM 模型尺寸梯度与缩放策略</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-09.jpg" alt="Slide 09：MiniCPM 固定纵横比的缩放模型配置表（9M 至 0.5B）" loading="lazy" /><figcaption>Slide 09：MiniCPM 固定纵横比的缩放模型配置表（9M 至 0.5B）</figcaption></figure>
+<p>MiniCPM 的总体缩放策略是：<strong>使用 $\mu$P 进行初始化与超参参数化，固定模型纵横比（Aspect Ratio），等比例放大整体模型规模</strong>。以下为实验阶段覆盖的模型系列（注意最大实验模型 <code>0.5B</code> 与最终训练的 <code>2.4B</code> 目标模型之间仅相差约 $5\times$）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">模型名称</th>
+<th style="text-align:center">非嵌入/总规模 $N$ (B)</th>
+<th style="text-align:center">隐藏维度 $d_m$</th>
+<th style="text-align:center">FFN 维度 $d_{ff}$</th>
+<th style="text-align:center">头维度 $d_h$</th>
+<th style="text-align:center">注意力头数 $n_h$</th>
+<th style="text-align:center">层数 $L$</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center">9M</td>
+<td style="text-align:center">0.009</td>
+<td style="text-align:center">320</td>
+<td style="text-align:center">800</td>
+<td style="text-align:center">64</td>
+<td style="text-align:center">5</td>
+<td style="text-align:center">8</td>
+</tr>
+<tr>
+<td style="text-align:center">30M</td>
+<td style="text-align:center">0.036</td>
+<td style="text-align:center">512</td>
+<td style="text-align:center">1280</td>
+<td style="text-align:center">64</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">12</td>
+</tr>
+<tr>
+<td style="text-align:center">70M</td>
+<td style="text-align:center">0.066</td>
+<td style="text-align:center">640</td>
+<td style="text-align:center">1600</td>
+<td style="text-align:center">64</td>
+<td style="text-align:center">10</td>
+<td style="text-align:center">14</td>
+</tr>
+<tr>
+<td style="text-align:center">0.1B</td>
+<td style="text-align:center">0.109</td>
+<td style="text-align:center">768</td>
+<td style="text-align:center">1920</td>
+<td style="text-align:center">64</td>
+<td style="text-align:center">12</td>
+<td style="text-align:center">16</td>
+</tr>
+<tr>
+<td style="text-align:center">0.17B</td>
+<td style="text-align:center">0.166</td>
+<td style="text-align:center">896</td>
+<td style="text-align:center">2240</td>
+<td style="text-align:center">64</td>
+<td style="text-align:center">14</td>
+<td style="text-align:center">18</td>
+</tr>
+<tr>
+<td style="text-align:center">0.2B</td>
+<td style="text-align:center">0.241</td>
+<td style="text-align:center">1024</td>
+<td style="text-align:center">2560</td>
+<td style="text-align:center">64</td>
+<td style="text-align:center">16</td>
+<td style="text-align:center">20</td>
+</tr>
+<tr>
+<td style="text-align:center">0.5B</td>
+<td style="text-align:center">0.499</td>
+<td style="text-align:center">1344</td>
+<td style="text-align:center">3360</td>
+<td style="text-align:center">64</td>
+<td style="text-align:center">21</td>
+<td style="text-align:center">24</td>
+</tr>
+</tbody>
+</table></div>
+<p>所有最优批大小（Batch Size）、学习率（LR）与数据-模型比例（Token-to-size Ratio）均通过这一系列小模型上的缩放分析直接拟合得出。</p>
+<h3 id="slide-10最优学习率在-mup-下是否保持稳定">Slide 10：最优学习率在 $\mu$P 下是否保持稳定？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-10.jpg" alt="Slide 10：MiniCPM 在应用 Tensor Program ($\mu$P) 后不同参数量下的 LR vs Loss 曲线" loading="lazy" /><figcaption>Slide 10：MiniCPM 在应用 Tensor Program ($\mu$P) 后不同参数量下的 LR vs Loss 曲线</figcaption></figure>
+<p>按照 $\mu$P 理论，基础最优学习率应当在不同模型宽度/规模间保持（近似）恒定。在 MiniCPM 的实测（Figure 3）中，从 <code>0.04B</code>、<code>0.1B</code>、<code>0.3B</code>、<code>0.5B</code> 一直到 <code>2.1B</code>，在应用 $\mu$P 张量程序规则后，各尺度下损失最低点对应的基础学习率均稳定在 $\text{LR} \approx 10^{-2}$ 附近，学习率偏移极小，验证了 $\mu$P 在真实预训练中的可迁移性。</p>
+<h3 id="slide-11最优批大小optimal-batch-size实验扫描">Slide 11：最优批大小（Optimal Batch Size）实验扫描</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-11.jpg" alt="Slide 11：MiniCPM 在 9M、30M、170M 三个尺度上扫描数据量与批大小的损失等值图" loading="lazy" /><figcaption>Slide 11：MiniCPM 在 9M、30M、170M 三个尺度上扫描数据量与批大小的损失等值图</figcaption></figure>
+<p>MiniCPM 在 <code>9M</code>、<code>30M</code> 和 <code>170M</code> 三个模型规模上，系统绘制了“已处理 Token 数（纵轴 $y$）- 批大小（横轴 $x$）- 验证集损失（颜色）”的二维扫描图：</p>
+<ul>
+<li>图中的<strong>每一列垂直散点</strong>代表固定某一批大小的一条完整训练曲线（训练越久，纵轴 Tokens Processed 越高）。</li>
+<li>图中的<strong>红色折线</strong>标出了每一个给定纵轴数据量 $y$ 处取得最小损失的批大小位置——即对应“特定模型规模 / 数据量组合”下的<strong>最优批大小（Optimal Batch Size）</strong>。</li>
+</ul>
+<h3 id="slide-12最优批大小与最终损失的幂律拟合">Slide 12：最优批大小与最终损失的幂律拟合</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-12.jpg" alt="Slide 12：MiniCPM 参照 Kaplan (2020) 拟合最优批大小与最终损失的对数线性关系" loading="lazy" /><figcaption>Slide 12：MiniCPM 参照 Kaplan (2020) 拟合最优批大小与最终损失的对数线性关系</figcaption></figure>
+<p>沿用 Kaplan et al. (2020) 的临界批大小（Critical Batch Size）分析思路，MiniCPM 绘制了最优批大小（Batch Size）随模型最终损失 $L$ 变化的双对数曲线，得到了非常干净的线性趋势（表明随着损失降低，批大小应呈多项式/幂律增长）：</p>
+<p>\[\log(\text{BS}) = -6.24 \cdot \log(L) + 20.91\]</p>
+<p>即当目标损失 $L$ 越低时，允许并应当使用越大的全局 Batch Size（例如在 $\mu$P 与对应步数预算下可达约 $2\times 10^{18} \cdot L^{-6.24}$ 量级）。</p>
+<h3 id="slide-13余下的核心难题-模型规模与数据量的权衡成本">Slide 13：余下的核心难题 — 模型规模与数据量的权衡成本</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-13.jpg" alt="Slide 13：Chinchilla 揭示 Cosine 学习率周期长度导致无法通过单次运行早停来拟合缩放律" loading="lazy" /><figcaption>Slide 13：Chinchilla 揭示 Cosine 学习率周期长度导致无法通过单次运行早停来拟合缩放律</figcaption></figure>
+<p>即便通过 $\mu$P 和批大小拟合解决了超参问题，核心的<strong>模型规模 $N$ 与数据量 $D$ 权衡（Chinchilla 缩放分析）</strong>依然极其昂贵：</p>
+<ul>
+<li>根据 Chinchilla 论文的发现：使用传统的余弦退火学习率调度（Cosine LR Schedule）时，不能仅仅跑一次超长训练然后靠“早停（Early Stop）”读取中间检查点的损失来拟合缩放律——因为不同总步数（$1.0\times, 1.1\times, 1.25\times, 1.5\times, 2.0\times, 5.0\times$ Cosine Cycle Length）在相同训练 Token 处的学习率不同，收敛到的损失也截然不同。</li>
+<li>这导致必须针对每一个 $(N, D)$ 组合都从头（From Scratch）独立训练到底，从而把拟合缩放律的算力成本从线性 $O(n)$ 推高到了平方级 $O(n^2)$。<strong>我们能否避免这种 $O(n^2)$ 开销？</strong></li>
+</ul>
+<h3 id="slide-14minicpm-的部分解法-wsd-学习率调度器">Slide 14：MiniCPM 的（部分）解法 — WSD 学习率调度器</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-14.jpg" alt="Slide 14：MiniCPM 提出 Warmup-Stable-Decay (WSD) 调度器以实现线性成本 O(mC) 的缩放探索" loading="lazy" /><figcaption>Slide 14：MiniCPM 提出 Warmup-Stable-Decay (WSD) 调度器以实现线性成本 O(mC) 的缩放探索</figcaption></figure>
+<p>MiniCPM 给出的解决方案是 <strong>WSD（Warmup-Stable-Decay，预热-稳定-衰减）</strong> 学习率调度器：</p>
+<ul>
+<li>放弃单次绑死总步数的 Cosine 调度，将训练过程拆分为三个阶段：<strong>预热期（Warmup）$\to$ 稳定期（Stable，保持较高恒定学习率）$\to$ 衰减期（Decay，快速退火下降）</strong>。</li>
+<li>在进行 Chinchilla 式数据轴缩放分析时，只需要让每个规模的模型跑<strong>一条共用的 Stable 阶段主线</strong>，然后在任意检查点（例如 $10N, 20N, \dots, 60N$ 处）分叉重启并执行简短的 Decay 退火阶段，就能达到与从头跑完整 Cosine 调度相当的最优损失！</li>
+<li>这使得数据轴上的缩放探索总成本从 $O(n^2)$ 降回<strong>线性复杂度 $O(mC)$</strong>。</li>
+</ul>
+<h3 id="slide-15wsd-学习率在-minicpm-中的实测效果">Slide 15：WSD 学习率在 MiniCPM 中的实测效果</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-15.jpg" alt="Slide 15：WSD 调度器与 Cosine 调度器在 C4 验证集上的损失对比曲线" loading="lazy" /><figcaption>Slide 15：WSD 调度器与 Cosine 调度器在 C4 验证集上的损失对比曲线</figcaption></figure>
+<p>实验结果（C4 Loss vs. Tokens）表明 WSD 调度器工作得非常出色：</p>
+<ul>
+<li>在 Stable 阶段，由于学习率保持在高位，损失下降得比同阶段的 Cosine 曲线更慢（表现为上方的平滑绿线）；</li>
+<li>一旦进入约占总步数 <strong>10%</strong> 的 Decay 阶段，损失会<strong>急剧断崖式下降</strong>，最终在 $40N$、$60N$、$80N$ 等不同分叉点处都能追平甚至略微超越从头训练的 <code>Cosine(80N)</code> 曲线。</li>
+</ul>
+<h3 id="slide-16基于-wsd-的-chinchilla-缩放律分析公式">Slide 16：基于 WSD 的 Chinchilla 缩放律分析公式</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-16.jpg" alt="Slide 16：MiniCPM 采用 Chinchilla Method 1 与 Method 3 进行参数拟合" loading="lazy" /><figcaption>Slide 16：MiniCPM 采用 Chinchilla Method 1 与 Method 3 进行参数拟合</figcaption></figure>
+<p>借助 WSD 调度器高效采集到不同 $(N, D)$ 网格点的退火后损失数据后，MiniCPM 作者沿用 Hoffmann et al. (2022) 提出的参数化公式（使用 <code>scipy.optimize.curve_fit</code> 进行拟合）：</p>
+<p>\[L(N, D) = C_N N^{-\alpha} + C_D D^{-\beta} + L_0\]</p>
+<p>在固定算力预算 $C = 6ND$ 下，最优模型参数量 $N_{\text{opt}}$ 与最优数据量 $D_{\text{opt}}$ 之比满足：</p>
+<p>\[\frac{N_{\text{opt}}}{D_{\text{opt}}} = K^2 \left(\frac{C}{6}\right)^\eta\]</p>
+<p>MiniCPM 作者在论文中采用了 Chinchilla 的<strong>方法 1（下包络线法，Lower Envelope）</strong>和<strong>方法 3（联合参数曲面拟合法，Joint Fit）</strong>。</p>
+<h3 id="slide-17chinchilla-方法-1-下包络线观察">Slide 17：Chinchilla 方法 1 — 下包络线观察</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-17.jpg" alt="Slide 17：MiniCPM 在 Code、English (Wikihow)、Chinese (Wikihow) 三个域上的损失-算力包络线" loading="lazy" /><figcaption>Slide 17：MiniCPM 在 Code、English (Wikihow)、Chinese (Wikihow) 三个域上的损失-算力包络线</figcaption></figure>
+<p>在方法 1 中，不同颜色的线段分别代表不同规模模型沿数据轴缩放的损失-算力曲线（分别测试了 Code、English Wikihow 与 Chinese Wikihow）：</p>
+<ul>
+<li>整体呈现出较为清晰的幂律趋势（但在双对数坐标下每条单模型的弧线并非完全直线）；</li>
+<li>各个模型在数据量增加时的边际收益递减相对温和（Relatively low diminishing returns due to data），暗示最优数据-模型比可能远高于传统认知。</li>
+</ul>
+<h3 id="slide-18chinchilla-方法-3-联合拟合与极高的数据-模型比">Slide 18：Chinchilla 方法 3 — 联合拟合与极高的数据-模型比</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-18.jpg" alt="Slide 18：MiniCPM 在 Ultratext 上的 Chinchilla 方法 3 联合拟合等高线与最优比 D_opt/N_opt = 95.60" loading="lazy" /><figcaption>Slide 18：MiniCPM 在 Ultratext 上的 Chinchilla 方法 3 联合拟合等高线与最优比 D_opt/N_opt = 95.60</figcaption></figure>
+<p>MiniCPM 的主要缩放结论来自<strong>方法 3（联合拟合）</strong>。在 Ultratext 语料上的拟合结果为：</p>
+<p>\[L(N, D) = \frac{7.54 \times 10^{-2}}{N^{0.30}} + \frac{2.92 \times 10^{-1}}{D^{0.30}} + 0.25\]</p>
+<p>由此求得缩放指数 $\eta \approx -0.00$（即 $N_{\text{opt}}$ 与 $D_{\text{opt}}$ 仍呈等比例缩放），但比例系数 $K^2 = 0.01$，在算力 $C = 10^{21}$ FLOPs 处给出的最优数据-参数比为：</p>
+<p>\[\left.\frac{D_{\text{opt}}}{N_{\text{opt}}}\right|_{C = 10^{21}} = 95.60\]</p>
+<p>这是一个<strong>非常高的数据-模型比例</strong>（远超 Chinchilla 的 $20:1$）——说明在高质量数据与现代训练配方下，用更多 Token 去充分训练较小规模的模型具有极佳的性价比。</p>
+<hr>
+<h2 id="三案例研究-2deepseek-与其他前沿模型缩放配方slides-1930">三、案例研究 2：DeepSeek 与其他前沿模型缩放配方（Slides 19–30）</h2>
+<h3 id="slide-19deepseek-llm2024概览">Slide 19：DeepSeek LLM（2024）概览</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-19.jpg" alt="Slide 19：DeepSeek LLM 论文封面 — 以长期主义缩放开源语言模型" loading="lazy" /><figcaption>Slide 19：DeepSeek LLM 论文封面 — 以长期主义缩放开源语言模型</figcaption></figure>
+<p><strong>DeepSeek LLM（2024）</strong>（<em>Scaling Open-Source Language Models with Longtermism</em>）是另一项公开了极高透明度缩放工程细节的代表作。团队基于严格的缩放实验最终训练了 <strong>7B</strong> 和 <strong>67B</strong> 两个规模的模型（在 2T Token 上训练），整体性能在当时开源模型中处于第一梯队。</p>
+<h3 id="slide-20deepseek-缩放策略-不使用-mup直接经验估计-batch-与-lr">Slide 20：DeepSeek 缩放策略 — 不使用 $\mu$P，直接经验估计 Batch 与 LR</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-20.jpg" alt="Slide 20：DeepSeek 在 1e17 与 1e20 FLOPs 算力预算下对 Batch Size 和 Learning Rate 进行网格搜索" loading="lazy" /><figcaption>Slide 20：DeepSeek 在 1e17 与 1e20 FLOPs 算力预算下对 Batch Size 和 Learning Rate 进行网格搜索</figcaption></figure>
+<p>与 MiniCPM 不同，DeepSeek 的缩放策略<strong>完全不使用 $\mu$P</strong>，而是<strong>直接通过小尺度网格搜索来拟合最优 Batch Size 和 Learning Rate 随算力的缩放规律</strong>：</p>
+<ul>
+<li>左图（$10^{17}$ FLOPs，模型规模 177M FLOPs/token）与右图（$10^{20}$ FLOPs，模型规模 2.94B FLOPs/token）展示了泛化误差（Loss）在二维超参空间（Batch Size vs. Learning Rate）上的热力图。</li>
+<li>可以观察到，在较宽的 Batch Size 和 Learning Rate 范围内，模型都能达到接近最优的性能平台期（平缓谷底）。</li>
+</ul>
+<h3 id="slide-21deepseek-学习率与批大小的缩放拟合公式">Slide 21：DeepSeek 学习率与批大小的缩放拟合公式</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-21.jpg" alt="Slide 21：DeepSeek 收集接近最优区间的运行点拟合出 Batch Size 与 Learning Rate 的算力幂律" loading="lazy" /><figcaption>Slide 21：DeepSeek 收集接近最优区间的运行点拟合出 Batch Size 与 Learning Rate 的算力幂律</figcaption></figure>
+<p>DeepSeek 在 $10^{17}$ 到 $10^{20}$ FLOPs 之间采集了大量小规模运行，筛选出损失位于最小值 <strong>0.25% 误差范围内</strong>的“近最优（Near Optimal）”模型配置，拟合出关于非嵌入训练算力 $C$ 的幂律公式：</p>
+<p>\[\eta_{\text{opt}} = 0.3118 \cdot C^{-0.1250}, \qquad B_{\text{opt}} = 0.2920 \cdot C^{0.3271}\]</p>
+<p>外推至 7B MHA（2T tokens）预测出 $B_{\text{opt}} \approx 9.2\text{M}$ tokens、$\eta_{\text{opt}} \approx 4.2 \times 10^{-4}$；外推至 67B GQA（2T tokens）预测出 $B_{\text{opt}} \approx 19.7\text{M}$ tokens、$\eta_{\text{opt}} \approx 3.2 \times 10^{-4}$。<strong>课堂注记</strong>：从右图散点分布来看，由于最优学习率在单点尺度上呈离散网格采样且平台较宽，学习率的对数线性拟合显得略有些粗糙（questionable）。</p>
+<h3 id="slide-22deepseek-的多阶段wsd-风格学习率调度器">Slide 22：DeepSeek 的多阶段（WSD 风格）学习率调度器</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-22.jpg" alt="Slide 22：DeepSeek 采用 80%+10%+10% 的 Multi-Step 学习率调度器与 Cosine 曲线对比" loading="lazy" /><figcaption>Slide 22：DeepSeek 采用 80%+10%+10% 的 Multi-Step 学习率调度器与 Cosine 曲线对比</figcaption></figure>
+<p>为了同样降低 Chinchilla 缩放实验的重训成本，DeepSeek 采用了一种<strong>多阶段阶梯学习率调度（Multi-Step LR Scheduler）</strong>（即 WSD 风格的阶梯变体）：</p>
+<ul>
+<li>经过 2000 步快速 Warmup 达到峰值学习率；</li>
+<li>在处理完 <strong>80%</strong> 训练 Token 后将学习率降至峰值的 <strong>31.6%</strong>（即 $10^{-0.5}$）；</li>
+<li>在处理完 <strong>90%</strong> 训练 Token 后进一步降至峰值的 <strong>10%</strong>（梯度裁剪设为 1.0）。</li>
+<li>实验对比了 <code>80%+10%+10%</code>、<code>70%+15%+15%</code>、<code>60%+20%+20%</code> 与标准 Cosine 调度：最终性能与 Cosine 调度基本一致，同时允许复用到 80%（或 60%/70%）的共同主干权重。</li>
+</ul>
+<h3 id="slide-23deepseek-的模型-数据权衡分析-chinchilla-方法-2isoflop">Slide 23：DeepSeek 的模型-数据权衡分析 — Chinchilla 方法 2（IsoFLOP）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-23.jpg" alt="Slide 23：DeepSeek 从 1e17 到 3e20 FLOPs 的 IsoFLOP 抛物线与 67B 最优配置外推" loading="lazy" /><figcaption>Slide 23：DeepSeek 从 1e17 到 3e20 FLOPs 的 IsoFLOP 抛物线与 67B 最优配置外推</figcaption></figure>
+<p>在决定模型规模与数据量分配时，DeepSeek 直接采用了清晰稳健的 <strong>Chinchilla 方法 2（IsoFLOP 分析）</strong>：</p>
+<ul>
+<li>图 (a) 在 $10^{17}$ 至 $3\times 10^{20}$ FLOPs 共 8 档固定算力下扫描不同非嵌入 FLOPs/Token（$M$，约 $6N$），记录验证集 Bits-per-Byte (BPB) 并拟合二次抛物线谷底；</li>
+<li>图 (b) 与 (c) 将每档算力的最优点在双对数坐标下线性外推至 DeepSeek LLM 67B 的总算力 $C = 4.5\times 10^{23}$ FLOPs，对应得出最优模型算力密度 $M = 4.3\times 10^{11}$ FLOPs/Token 以及最优数据量 $D = 1.04\times 10^{12}$ Tokens（实际训练用了 2T Tokens）。</li>
+</ul>
+<h3 id="slide-24deepseek-缩放律精准预测最终大模型损失">Slide 24：DeepSeek 缩放律精准预测最终大模型损失</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-24.jpg" alt="Slide 24：DeepSeek 7B 与 67B 实际验证集 BPB 精确落在小模型拟合的幂律外推曲线上" loading="lazy" /><figcaption>Slide 24：DeepSeek 7B 与 67B 实际验证集 BPB 精确落在小模型拟合的幂律外推曲线上</figcaption></figure>
+<p>尽管小模型上的超参拟合带有一定噪声，DeepSeek 基于 $10^{17} \sim 3\times 10^{20}$ 算力段灰点拟合出的“算力 $C = MD$ vs. 验证集 BPB 幂律虚线”，以极高的精度准确预测出了跨越 3–4 个数量级之后 <strong>DeepSeek LLM 7B（2T）</strong> 与 <strong>67B（2T）</strong> 两个蓝色星标模型的真实最终验证集损失！</p>
+<h3 id="slide-25其他前沿模型-qwen-25-与-qwen-3-缩放规律">Slide 25：其他前沿模型 — Qwen 2.5 与 Qwen 3 缩放规律</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-25.jpg" alt="Slide 25：Qwen 2.5 与 Qwen 3 技术报告中关于超参数缩放律与 MoE 对齐的描述" loading="lazy" /><figcaption>Slide 25：Qwen 2.5 与 Qwen 3 技术报告中关于超参数缩放律与 MoE 对齐的描述</figcaption></figure>
+<p>阿里通义千问系列也披露了超参数缩放拟合思路（但具体拟合公式与散点细节公开较少）：</p>
+<ul>
+<li><strong>Qwen 2.5</strong>：在 $44\text{M}\sim 14\text{B}$ 稠密模型与 $44\text{M}\sim 1\text{B}$ 激活参数 MoE 模型（训练数据 $0.8\text{B}\sim 600\text{B}$ tokens）上开展实验，系统拟合了最优学习率 $\mu_{\text{opt}}$ 和最优批大小 $B_{\text{opt}}$ 关于模型规模 $N$ 与数据规模 $D$ 的缩放关系，并据此预测和对齐 MoE 与稠密模型（如 Qwen2.5-72B/14B）的性能。</li>
+<li><strong>Qwen 3</strong>：沿用 Qwen 2.5 思路，基于三阶段预训练分别对学习率调度和批大小拟合了最优超参缩放律，应用于全部稠密与 MoE 模型。</li>
+</ul>
+<h3 id="slide-26kimi-k2-moe-稀疏度缩放律sparsity-scaling-law">Slide 26：Kimi K2 — MoE 稀疏度缩放律（Sparsity Scaling Law）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-26.jpg" alt="Slide 26：Kimi K2 提出的稀疏度缩放律与注意力头数消融曲线" loading="lazy" /><figcaption>Slide 26：Kimi K2 提出的稀疏度缩放律与注意力头数消融曲线</figcaption></figure>
+<p>在 MoE 成为主流之后，近年来的缩放研究开始关注<strong>稀疏度（Sparsity）</strong>——即总专家数与激活专家数之比（$\text{Sparsity} = E_{\text{total}} / E_{\text{active}}$）：</p>
+<ul>
+<li><strong>Kimi K2</strong>（使用 Muon 优化器，固定激活专家数为 8、共享专家数为 1，改变总专家数）：在固定激活参数量（即相同 FLOPs）条件下，提高稀疏度（增加总专家数）能够持续降低训练与验证损失。</li>
+<li>在达到相同验证损失 <code>1.5</code> 时，<strong>稀疏度 48</strong> 相比稀疏度 8、16、32 分别节省了 <strong>$1.69\times$、$1.39\times$、$1.15\times$</strong> 的 FLOPs。权衡模型收益与分布式通信/显存基础设施复杂度后，Kimi K2 最终采用 <strong>48 倍稀疏度（共 384 个专家，每次前向激活 8 个）</strong>。</li>
+<li>右图（Figure 6）同时比较了注意力头数等于层数 vs. 头数翻倍的缩放曲线，显示头数翻倍可额外带来约 <strong>0.5%–1.2%</strong> 的验证损失下降。</li>
+</ul>
+<h3 id="slide-27腾讯混元-hunyuan-large2024moe-缩放律">Slide 27：腾讯混元 Hunyuan-Large（2024）MoE 缩放律</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-27.jpg" alt="Slide 27：Hunyuan-Large 在 MoE 激活参数量上的 IsoFLOP 缩放曲线与 96:1 最优比例" loading="lazy" /><figcaption>Slide 27：Hunyuan-Large 在 MoE 激活参数量上的 IsoFLOP 缩放曲线与 96:1 最优比例</figcaption></figure>
+<p>腾讯 <strong>Hunyuan-Large（2024）</strong> 同样采用了经典的 <strong>IsoFLOP 二次多项式拟合</strong>，但这次横轴优化的是 <strong>MoE 模型的激活参数量（Activated Parameters）</strong>：</p>
+<ul>
+<li>在 $5\times 10^{18}$ 至 $9.5\times 10^{19}$ FLOPs 区间进行 IsoFLOP 扫描后，外推至大模型算力预算，得出最优激活参数量为 <strong>58.1B</strong>（最终公开模型为 52B 激活参数）；</li>
+<li>其对应的最优数据量与激活参数量之比约为 <strong>96:1</strong>（远高于传统稠密 Chinchilla 的 20:1）。</li>
+</ul>
+<h3 id="slide-28meta-llama-32024缩放律与下游任务准确率预测">Slide 28：Meta LLaMA 3（2024）缩放律与下游任务准确率预测</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-28.jpg" alt="Slide 28：LLaMA 3 在 6e18 至 1e22 FLOPs 的 IsoFLOP 曲线及 Compute -&gt; NLL -&gt; 下游准确率映射" loading="lazy" /><figcaption>Slide 28：LLaMA 3 在 6e18 至 1e22 FLOPs 的 IsoFLOP 曲线及 Compute -&gt; NLL -&gt; 下游准确率映射</figcaption></figure>
+<p><strong>LLaMA 3（2024）</strong> 的缩放工作包含两部分关键内容：</p>
+<ul>
+<li><strong>IsoFLOP 缩放（左图）</strong>：在 $6\times 10^{18}$ 至 $10^{22}$ FLOPs 之间拟合二次多项式，得出算力最优的 Token-to-Parameter 比例约为 <strong>39:1</strong>（尽管最终在训练 LLaMA 3 8B/70B/405B 时为了推理效率采用了更大幅度的过训练，如 15T tokens）。</li>
+<li><strong>算力到下游任务的端到端缩放预测（中图与右图）</strong>：先利用幂律从算力 $C$ 预测测试集字符级归一化负对数似然（Normalized NLL per Char），再通过 S 型映射函数将 NLL 转化为具体下游基准的准确率（Accuracy），成功在大规模训练前精准预测了 <strong>Llama 3 405B</strong> 的下游任务表现。</li>
+</ul>
+<h3 id="slide-29minimax-012025架构对比缩放律">Slide 29：MiniMax-01（2025）架构对比缩放律</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-29.jpg" alt="Slide 29：MiniMax-01 在 70M 至 7B 尺度上对比 Softmax、Lightning 与 Hybrid-lightning 注意力的 Chinchilla Method 1 曲线" loading="lazy" /><figcaption>Slide 29：MiniMax-01 在 70M 至 7B 尺度上对比 Softmax、Lightning 与 Hybrid-lightning 注意力的 Chinchilla Method 1 曲线</figcaption></figure>
+<p><strong>MiniMax-01（2025）</strong> 展示了如何将 <strong>Chinchilla Method 1（下包络线法）</strong> 用于跨架构决策：在 $70\text{M}$ 到 $7\text{B}$ 参数规模、$10^{-2}$ 到 $10^3$ PFLOP/s-days 算力区间内，系统对比了传统 <strong>Softmax Attention</strong>、线性复杂度的 <strong>Lightning Attention</strong> 以及 <strong>Hybrid-lightning</strong> 混合架构，通过比较 Loss vs. Compute 包络线与最优参数/Token 曲线，证明 Hybrid-lightning 在大算力下具备最优的缩放斜率。</p>
+<h3 id="slide-30近年来主流缩放配方全景对比总结">Slide 30：近年来主流缩放配方全景对比总结</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-30.jpg" alt="Slide 30：DeepSeek、MiniCPM、Qwen、Kimi K2、LLaMA 3/Hunyuan、MiniMax 缩放配方横向对比" loading="lazy" /><figcaption>Slide 30：DeepSeek、MiniCPM、Qwen、Kimi K2、LLaMA 3/Hunyuan、MiniMax 缩放配方横向对比</figcaption></figure>
+<p>综合上述 2024–2026 年的公开工作，工业界的缩放配方可以归纳为以下谱系：</p>
+<ul>
+<li><strong>DeepSeek 配方</strong>：
+<ul>
+<li>假设大多数 Transformer 架构超参对尺度不敏感；</li>
+<li>专门对 Batch Size 和 Learning Rate 做小尺度网格搜索与缩放律拟合；</li>
+<li>用 IsoFLOP 分析确定模型与数据规模配比，并配合分段线性/阶梯（Multi-step WSD 类）学习率调度降低 Chinchilla 扫描成本。</li>
+</ul>
+</li>
+<li><strong>MiniCPM 配方</strong>：
+<ul>
+<li>使用 $\mu$P 使 Transformer 架构与基础 LR 在不同宽度下保持尺度不变；</li>
+<li>使用 WSD 调度采集数据，用 Chinchilla Method 3（联合曲线拟合）确定 $N$ 与 $D$ 的分配。</li>
+</ul>
+</li>
+<li><strong>近年（2024 末及之后）其他公开但细节相对简略的配方</strong>：
+<ul>
+<li><strong>Qwen</strong>：聚焦 LR/Batch 缩放律（公开公式细节较少）；</li>
+<li><strong>Kimi K2</strong>：聚焦 MoE 稀疏度缩放律；</li>
+<li><strong>LLaMA 3 / Hunyuan</strong>：主要汇报了 IsoFLOP 曲线（未公开其余超参缩放细节）；</li>
+<li><strong>MiniMax</strong>：聚焦架构选择（Softmax vs. Lightning）的缩放律决策。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="四超参数缩放律step-law与优化器尺度依赖性slides-3143">四、超参数缩放律（Step Law）与优化器尺度依赖性（Slides 31–43）</h2>
+<h3 id="slide-31优化器缩放的核心难题">Slide 31：优化器缩放的核心难题</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-31.jpg" alt="Slide 31：超参数（LR/Batch）随尺度偏移以及不同优化器在不同模型规模上的对比" loading="lazy" /><figcaption>Slide 31：超参数（LR/Batch）随尺度偏移以及不同优化器在不同模型规模上的对比</figcaption></figure>
+<p>前面看到，DeepSeek 与 Qwen 都花费了大量算力去拟合 LR 和 Batch Size 的缩放律，同时新优化器（如 <code>NAdamW</code>、<code>Muon</code>、<code>SOAP</code>）层出不穷。这引出了两个关键问题：第一，LR 与 Batch 随 $N$ 和 $D$ 缩放的普适公式到底是什么？第二，面对不同优化器时，我们该如何评估它们在<strong>大尺度</strong>下的真实收益？</p>
+<h3 id="slide-32stepfun阶跃星辰step-law-缩放律研究">Slide 32：StepFun（阶跃星辰）Step Law 缩放律研究</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-32.jpg" alt="Slide 32：StepFun 论文封面 — Predictable Scale: Part I, Step Law" loading="lazy" /><figcaption>Slide 32：StepFun 论文封面 — Predictable Scale: Part I, Step Law</figcaption></figure>
+<p>阶跃星辰（StepFun）与复旦、西交等高校联合发表了大规模超参数缩放专项研究：<strong>《Predictable Scale: Part I, Step Law — Optimal Hyperparameter Scaling Law in Large Language Model Pre-training》</strong>。其核心问题直指 DeepSeek/Qwen 路线的痛点：<strong>随着模型与数据规模扩大，到底该如何设定最优学习率（LR）与批大小（Batch Size）？</strong></p>
+<h3 id="slide-33核心问题-lr-与-batch-的变量选择及函数形式对比">Slide 33：核心问题 — LR 与 Batch 的变量选择及函数形式对比</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-33.jpg" alt="Slide 33：OpenAI、Microsoft、DeepSeek、Porian、MiniCPM、MeiTuan 与 Step Law 的公式与相对误差对比表" loading="lazy" /><figcaption>Slide 33：OpenAI、Microsoft、DeepSeek、Porian、MiniCPM、MeiTuan 与 Step Law 的公式与相对误差对比表</figcaption></figure>
+<p>不同团队对于决定最优超参的自变量与函数形式存在显著分歧——例如 OpenAI 提出临界批大小是损失 $\mathcal{L}$ 的函数，DeepSeek 提出 LR 与 BS 是总算力 $C$ 的幂律函数。Step Law 系统对比了已有 6 种公式（以相对损失误差 Relative Error 评估）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">缩放律名称</th>
+<th style="text-align:center">考虑数据配方</th>
+<th style="text-align:center">考虑模型稀疏度</th>
+<th style="text-align:left">学习率公式 $\eta_{\text{opt}}$</th>
+<th style="text-align:left">批大小公式 $B_{\text{opt}}$</th>
+<th style="text-align:center">相对误差</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">OpenAI Law</td>
+<td style="text-align:center">✗</td>
+<td style="text-align:center">✗</td>
+<td style="text-align:left">$3.239\times 10^{-3} - 1.395\times 10^{-4}\log(N)$</td>
+<td style="text-align:left">$2\times 10^{18}\mathcal{L}^{-4.76190}$</td>
+<td style="text-align:center">9.51‰</td>
+</tr>
+<tr>
+<td style="text-align:left">Microsoft Law</td>
+<td style="text-align:center">✗</td>
+<td style="text-align:center">✗</td>
+<td style="text-align:left">$1.3192\times 10^{-5} N^{-0.23} D^{-0.32}$</td>
+<td style="text-align:left">—</td>
+<td style="text-align:center">9.25‰</td>
+</tr>
+<tr>
+<td style="text-align:left">DeepSeek Law</td>
+<td style="text-align:center">✗</td>
+<td style="text-align:center">✗</td>
+<td style="text-align:left">$0.3188\, C^{-0.1250}$</td>
+<td style="text-align:left">$0.2920\, C^{0.3271}$</td>
+<td style="text-align:center">9.26‰</td>
+</tr>
+<tr>
+<td style="text-align:left">Porian Law</td>
+<td style="text-align:center">✗</td>
+<td style="text-align:center">✗</td>
+<td style="text-align:left">$3.7\, N^{-0.36}$</td>
+<td style="text-align:left">$0.7576\, N^{0.703}$</td>
+<td style="text-align:center">3.71‰</td>
+</tr>
+<tr>
+<td style="text-align:left">MiniCPM Law</td>
+<td style="text-align:center">✗</td>
+<td style="text-align:center">✗</td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">$2\times 10^{18} / L^{6.24}$</td>
+<td style="text-align:center">—</td>
+</tr>
+<tr>
+<td style="text-align:left">MeiTuan Law</td>
+<td style="text-align:center">✗</td>
+<td style="text-align:center">✓</td>
+<td style="text-align:left">$\lambda \mathcal{L}^{-\alpha}$</td>
+<td style="text-align:left">$\lambda_B \mathcal{L}^{-\alpha_B^{-1}}$</td>
+<td style="text-align:center">—</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Step Law (Ours)</strong></td>
+<td style="text-align:center">✓</td>
+<td style="text-align:center">✓</td>
+<td style="text-align:left">$1.79\, N^{-0.713} D^{0.307}$</td>
+<td style="text-align:left">$0.58\, D^{0.571}$</td>
+<td style="text-align:center"><strong>0.94‰</strong></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="slide-34step-law-的纯经验方法-大规模网格搜索绘制超参地形图">Slide 34：Step Law 的纯经验方法 — 大规模网格搜索绘制超参地形图</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-34.jpg" alt="Slide 34：Step Law 的 18 组稠密模型实验配置（Table 5）与二维 LR-BS 损失等高线及各家定律预测点对比" loading="lazy" /><figcaption>Slide 34：Step Law 的 18 组稠密模型实验配置（Table 5）与二维 LR-BS 损失等高线及各家定律预测点对比</figcaption></figure>
+<p>Step Law 采用了与 DeepSeek 相似的纯经验路线，但在规模与覆盖度上更加系统（Table 5 列出了 18 组稠密模型配置，参数量 $N$ 从 $2.15\times 10^8$ 到 $1.07\times 10^9$，数据量 $D$ 从 $4\times 10^9$ 到 $10^{11}$ tokens）。在左图的 Loss 等高线地形图中，红叉标出了真实的全局最优点（Global Minimum），Step Law 预测点（黄星）紧贴全局最优（偏差极小），明显优于 DeepSeek Law（青色三角）、Porian Law（紫色方块）以及 Microsoft/OpenAI Law（垂直虚线）。</p>
+<h3 id="slide-35观察-1-预训练损失关于-batch-size-与-lr-呈现清晰的凸性">Slide 35：观察 1 — 预训练损失关于 Batch Size 与 LR 呈现清晰的凸性</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-35.jpg" alt="Slide 35：3D 损失曲面以及沿 LR 轴和 BS 轴的切片曲线均呈光滑单谷凸形" loading="lazy" /><figcaption>Slide 35：3D 损失曲面以及沿 LR 轴和 BS 轴的切片曲线均呈光滑单谷凸形</figcaption></figure>
+<p><strong>观察 1</strong>：对于预训练损失而言，固定其他条件，损失函数在 $(\log \text{LR}, \log \text{BS})$ 二维平面上呈现干净的<strong>凸性（单谷碗状曲面）</strong>。无论是固定 LR 切分 Batch Size 轴（上方 4 张蓝线切片），还是固定 Batch Size 切分 LR 轴（下方 4 张红线切片），都能极其清晰、唯一地定位出最优极小值点。</p>
+<h3 id="slide-36观察-2-batch-主要取决于数据量-d而-lr-随-d-增随-n-减">Slide 36：观察 2 — Batch 主要取决于数据量 $D$，而 LR 随 $D$ 增、随 $N$ 减</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-36.jpg" alt="Slide 36：不同参数量 N 下最优 LR（左）和最优 Batch Size（右）随数据量 D 的变化趋势" loading="lazy" /><figcaption>Slide 36：不同参数量 N 下最优 LR（左）和最优 Batch Size（右）随数据量 D 的变化趋势</figcaption></figure>
+<p><strong>观察 2</strong>：在 Chinchilla 式的联合缩放实验下：</p>
+<ul>
+<li><strong>最优 Batch Size 主要由数据集大小 $D$ 决定</strong>（右图中从 $N=59\text{M}$ 到 $N=1\text{B}$ 的所有不同颜色散点几乎坍缩在同一条关于 $D$ 的幂律带状直线 $B \propto D^{0.571}$ 上！）；</li>
+<li><strong>固定模型参数量 $N$（原文标记为 $M$）时，数据量 $D$ 越大，最优 LR 反而越高</strong>（左图中同一颜色斜向上升）；<strong>课堂注记</strong>：但这种“最优 LR 随 $D$ 增大而升高”的现象在切换到 WSD 等学习率调度器时可能较为脆弱（参见 InternLM 2026 年缩放律论文 Zhou et al., 2026 的讨论）。</li>
+</ul>
+<h3 id="slide-37观察-3-对-moe-稀疏度与不同数据集配方的泛化鲁棒性">Slide 37：观察 3（？）— 对 MoE 稀疏度与不同数据集配方的泛化鲁棒性</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-37.jpg" alt="Slide 37：Step Law 对不同稀疏度 MoE 模型（上）以及双语/代码等不同数据集（下）的等高线预测验证" loading="lazy" /><figcaption>Slide 37：Step Law 对不同稀疏度 MoE 模型（上）以及双语/代码等不同数据集（下）的等高线预测验证</figcaption></figure>
+<p><strong>观察 3</strong>：作者进一步检验了 Step Law 的泛化边界：</p>
+<ul>
+<li><strong>泛化至 MoE 模型（Figure 7）</strong>：在不同激活比例（$N_a / N = 0.27, 0.58, 0.09$）的 MoE 地形图上，Step Law（黄星）依然能较稳定地落在全局最优点（红叉）所在的低损失核心等高线内。</li>
+<li><strong>泛化至其他语料配方</strong>：在双语语料（Bilingual Corpus）、代码融合语料（Code Integration）和代码主导语料（Code-Dominant）上同样保持了较好的最优超参预测精度。</li>
+</ul>
+<h3 id="slide-38优化器与尺度的纠缠关系">Slide 38：优化器与尺度的纠缠关系</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-38.jpg" alt="Slide 38：NanoGPT Speedrun (8xH100) 的挂钟时间曲线与 130M-1.2B 尺度下优化器相对 AdamW 的加速比衰减曲线" loading="lazy" /><figcaption>Slide 38：NanoGPT Speedrun (8xH100) 的挂钟时间曲线与 130M-1.2B 尺度下优化器相对 AdamW 的加速比衰减曲线</figcaption></figure>
+<p>优化器是 LLM 预训练的核心，但也因<strong>强烈的尺度依赖性（Scale Dependence）</strong>而极易误判：</p>
+<ul>
+<li>左图是小尺度 <strong>NanoGPT Speedrun（8×H100）</strong> 按挂钟时间（Wallclock Time）的对比：<code>Muon</code>（142ms/step）比 <code>Adam</code>（139ms/step）、<code>DistributedShampoo</code> 和 <code>SOAP</code>（301ms/step）快得多；</li>
+<li>右图则是在 <strong>$8\times$ Chinchilla 数据比例</strong>下测量不同优化器相对 <code>AdamW</code> 的样本效率加速比（Speedup w.r.t. AdamW）：在 <code>130M</code> 小模型上 <code>SOAP</code> 与 <code>Muon</code> 都有约 <strong>$1.4\times$</strong> 的巨大加速，但随着模型增大到 <code>300M</code>、<code>520M</code> 再到 <strong><code>1.2B</code></strong>，<strong>这些优化器相对于 AdamW 的加速比持续下降到仅约 $1.1\times$</strong>！</li>
+</ul>
+<h3 id="slide-39问题-1-论文对比中的超参数调优往往存在偏差">Slide 39：问题 1 — 论文对比中的超参数调优往往存在偏差</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-39.jpg" alt="Slide 39：Stanford 论文《Fantastic Pretraining Optimizers and Where to Find Them》揭示 LR 与 Weight Decay 调优偏差对优化器评测的巨大影响" loading="lazy" /><figcaption>Slide 39：Stanford 论文《Fantastic Pretraining Optimizers and Where to Find Them》揭示 LR 与 Weight Decay 调优偏差对优化器评测的巨大影响</figcaption></figure>
+<p>来自斯坦福团队（Kaiyue Wen, David Hall, Tengyu Ma, Percy Liang）的论文《<em>Fantastic Pretraining Optimizers and Where to Find Them</em>》指出了优化器研究中的第一个常见陷阱：<strong>不同优化器需要截然不同的超参数（且很可能有不同的超参缩放律）</strong>！</p>
+<ul>
+<li>左图（130M 模型）：看似 <code>Mars</code> 远胜过 <code>AdamW (lr=6e-4)</code>，但只要把 <code>AdamW</code> 的学习率调优到 <code>8e-3</code>，直接就能带来 <strong>$2\times$ 加速</strong>，与 <code>Mars</code> / <code>Nesterov AdamW</code> 几乎重合！</li>
+<li>右图（Weight Decay 扫描）：<code>AdamW</code> 的最优权重衰减约为 <code>0.1</code>，而 <code>Lion</code> 的最优权重衰减高达 <strong><code>wd ≈ 0.6</code></strong>。若沿用 AdamW 的默认超参去测 Lion，结果必然失真。</li>
+</ul>
+<h3 id="slide-40问题-2-显著的规模依赖性与-chinchilla-倍率混淆因素">Slide 40：问题 2 — 显著的规模依赖性与 Chinchilla 倍率混淆因素</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-40.jpg" alt="Slide 40：加速比随模型规模从 130M 到 1.2B 递减，以及 520M 上矩阵优化器与标量优化器的损失对比" loading="lazy" /><figcaption>Slide 40：加速比随模型规模从 130M 到 1.2B 递减，以及 520M 上矩阵优化器与标量优化器的损失对比</figcaption></figure>
+<p>即使在每个规模和配置下都充分调优超参数，依然存在显著的<strong>尺度依赖性（Scale Dependence）</strong>：</p>
+<ul>
+<li>左图显示在 $8\times$ Chinchilla 下，矩阵类优化器（Muon、SOAP）的相对优势随模型规模增大（$130\text{M} \to 1.2\text{B}$）而明显收敛；</li>
+<li>右图显示在 <code>520M</code> 模型上，无论 Chinchilla 倍率是 $1\times$ 还是 $8\times$，<strong>基于矩阵结构的优化器（实线：Muon、SOAP、Kron）始终稳定优于基于逐元素标量的优化器（虚线：AdamW、Mars、NAdamW）</strong>。</li>
+<li><strong>算法研发黄金法则</strong>：评估任何新优化器或架构改动时，<strong>务必检查其收益随总算力（Compute）与 Chinchilla 数据倍率的变化趋势</strong>——这两个维度常常是掩盖真实性能的重大混淆因素（Confounders）。</li>
+</ul>
+<h3 id="slide-41问题-25-建立可靠的缩放律绝非易事delphi-崩溃案例">Slide 41：问题 2.5 — 建立可靠的缩放律绝非易事（Delphi 崩溃案例）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-41.jpg" alt="Slide 41：Delphi 博客案例 — 小尺度上极其漂亮的 IsoFLOP 缩放律在 1e22 变差并在 1e23 发散崩溃" loading="lazy" /><figcaption>Slide 41：Delphi 博客案例 — 小尺度上极其漂亮的 IsoFLOP 缩放律在 1e22 变差并在 1e23 发散崩溃</figcaption></figure>
+<p>即使拟合出了看似完美无瑕的小尺度缩放曲线，外推到大尺度时仍可能突然“翻车”。图源来自 William Held 的博客 <em>Delphi</em>：</p>
+<ul>
+<li>在 $3\times 10^{18}$ 至 $3\times 10^{20}$ FLOPs 之间，每档算力的 IsoFLOP 抛物线极其光滑（左图），拟合出的对数直线（右图虚线）严丝合缝；</li>
+<li>然而在留出验证外推阶段：<strong>$10^{21}$</strong> 出现 0.8% 偏差，<strong>$10^{22}$</strong> 恶化到 2.5% 偏差，到了 <strong>$10^{23}$ FLOPs</strong> 处训练直接发散崩溃（<strong>Run Diverged</strong>）！</li>
+<li>导致这一崩溃的组合配方是：<code>Cautious AdamC</code> + 对学习率采用了批大小平方根缩放（Sqrt batch-size scaling of learning rates）。后来团队通过更谨慎的参数化、缩放公式与优化器修正才解决了该发散问题。</li>
+</ul>
+<h3 id="slide-42关于-muon-优化器的原理速览">Slide 42：关于 Muon 优化器的原理速览</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-42.jpg" alt="Slide 42：Muon 优化器伪代码（Algorithm 2）与 8xH100 NanoGPT Speedrun 性能图" loading="lazy" /><figcaption>Slide 42：Muon 优化器伪代码（Algorithm 2）与 8xH100 NanoGPT Speedrun 性能图</figcaption></figure>
+<p>近年来备受关注的 <strong>Muon 优化器</strong>专为神经网络中的<strong>二维矩阵值参数（Matrix-valued Parameters）</strong>设计，其核心算法（Algorithm 2）如下：</p>
+<ol>
+<li>初始化动量缓冲 $B_0 \leftarrow 0$；</li>
+<li>每步计算梯度 $G_t \leftarrow \nabla_\theta \mathcal{L}_t(\theta_{t-1})$；</li>
+<li>更新动量：$B_t \leftarrow \mu B_{t-1} + G_t$；</li>
+<li>通过 5 步牛顿-舒尔茨迭代（Newton-Schulz）对动量矩阵做近似正交化：$O_t \leftarrow \text{NewtonSchulz5}(B_t)$；</li>
+<li>参数更新：$\theta_t \leftarrow \theta_{t-1} - \eta O_t$。</li>
+</ol>
+<p>从奇异值分解视角看，若 $B_t = U S V^\top$，Newton-Schulz 迭代近似将奇异值全部拉平为 1，实现极性分解/正交化映射 $B_t = U S V^\top \to U V^\top$（使得矩阵更新在谱范数意义下各方向幅度均衡）。</p>
+<h3 id="slide-43muon-在不同尺度下的工程表现">Slide 43：Muon 在不同尺度下的工程表现</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-43.jpg" alt="Slide 43：Muon 在 NanoGPT Speedrun、130M-1.2B 缩放研究及 Kimi K2 15T tokens 训练中的表现" loading="lazy" /><figcaption>Slide 43：Muon 在 NanoGPT Speedrun、130M-1.2B 缩放研究及 Kimi K2 15T tokens 训练中的表现</figcaption></figure>
+<p>从极小尺度的 NanoGPT Speedrun（左图），到 $130\text{M}\sim 1.2\text{B}$ 的受控缩放研究（中图），再到 <strong>Kimi K2</strong> 超过 15T Tokens 的超大规模 MoE 预训练损失曲线（右图，全程平稳下降无尖峰发散）：尽管精准剥离并量化 Muon 在超大尺度上的相对加速倍数仍然很棘手，但实践已经充分证明 <strong>Muon 在超大规模工业级预训练中确实稳定有效</strong>。</p>
+<hr>
+<h2 id="五最大更新参数化-mup-的数学推导与实践边界slides-4458">五、最大更新参数化 $\mu$P 的数学推导与实践边界（Slides 44–58）</h2>
+<h3 id="slide-44深入-mupmaximum-update-parametrization的核心承诺">Slide 44：深入 $\mu$P（Maximum Update Parametrization）的核心承诺</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-44.jpg" alt="Slide 44：标准参数化（SP）与 $\mu$P 的 LR 跨宽度迁移曲线对比及 Table 2 $\mu$P 缩放规则表" loading="lazy" /><figcaption>Slide 44：标准参数化（SP）与 $\mu$P 的 LR 跨宽度迁移曲线对比及 Table 2 $\mu$P 缩放规则表</figcaption></figure>
+<p>回顾 <strong>$\mu$P（Maximal Update Parametrization，最大更新参数化）</strong> 所作出的极具吸引力的承诺：</p>
+<ul>
+<li>左图对比了宽度（Width）从 <code>128</code> 一直放大到 <code>8192</code> 时的训练损失曲线：在<strong>标准实践（Standard Practice, SP）</strong>下，随着模型变宽，最优学习率不断向左漂移（模型越大越容易在高学习率下爆炸）；而在 <strong>$\mu$P</strong> 下，最优学习率纹丝不动地锚定在同一个位置（$\log_2 \text{LR} \approx -10$）！</li>
+<li>右侧 Table 2 总结了当模型 $M'$ 的宽度放大为基准模型 $M$ 的 $r$ 倍时，<strong>矩阵类参数（两个维度随宽度趋于无穷，如隐藏层全连接）</strong> 与 <strong>非矩阵类参数（<code>others</code>，至多一个维度随宽度放大，如 Embedding）</strong> 以及 <strong>输出层（<code>output</code>，即 <code>lm_head</code>）</strong> 的缩放规则：
+<ul>
+<li>AdamW 学习率：矩阵类 $l \to l/r$；其他类 $l \to l$。</li>
+<li>初始化方差：矩阵类 $\sigma \to \sigma/r$；其他类 $\sigma \to \sigma$。</li>
+<li>乘子（Multiplier，等价于输出缩放）：输出层 $\tau \to \tau/r$；其他层 $\tau \to \tau$。</li>
+</ul>
+</li>
+</ul>
+<p>这种<strong>尺度不变的超参数调优（Scale-invariant Hyperparameter Tuning）</strong>如果成立，将极大降低大模型调参成本。它究竟是如何推导出来的？在现代 LLM 组件下真的有效吗？</p>
+<h3 id="slide-45cerebrasgpt2023的-mup-工业级实证">Slide 45：CerebrasGPT（2023）的 $\mu$P 工业级实证</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-45.jpg" alt="Slide 45：CerebrasGPT 从 0.1B 到 13B 的缩放曲线对比 — $\mu$P 显著降低不同尺度间的波动方差" loading="lazy" /><figcaption>Slide 45：CerebrasGPT 从 0.1B 到 13B 的缩放曲线对比 — $\mu$P 显著降低不同尺度间的波动方差</figcaption></figure>
+<p><strong>CerebrasGPT</strong> 在 0.1B 至 13B 参数范围按 Chinchilla 配方训练了一系列模型，其中专门使用 <strong>$\mu$Transfer</strong> 将在 <strong>40M</strong> 小模型上调优的超参数直接零样本迁移至 <strong>2.7B</strong> 模型：</p>
+<ul>
+<li>右图（Figure 5：相对于基准缩放律的损失百分比偏差）直观显示：标准参数化下的 Cerebras-GPT 在不同尺度（111M、256M、590M、1.3B、2.7B、6.7B、13B）间出现 $\pm 1\%$ 的剧烈上下锯齿波动；</li>
+<li>而采用 $\mu$P 参数化（橙色曲线）的损失几乎平滑地贴合在一条稳步更优的轨迹上，证明 <strong>$\mu$P 能让跨尺度缩放更加稳定可控</strong>。</li>
+</ul>
+<h3 id="slide-46究竟什么是-mup特征学习的谱条件婴儿版-mup">Slide 46：究竟什么是 $\mu$P？特征学习的谱条件（“婴儿版 $\mu$P”）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-46.jpg" alt="Slide 46：《A Spectral Condition for Feature Learning》论文标题与 $\mu$P 两条核心公理 A1、A2" loading="lazy" /><figcaption>Slide 46：《A Spectral Condition for Feature Learning》论文标题与 $\mu$P 两条核心公理 A1、A2</figcaption></figure>
+<p>为了从数学上理解 $\mu$P，本讲采用 Greg Yang、James B. Simon 与 Jeremy Bernstein 的极简框架论文《<em>A Spectral Condition for Feature Learning</em>》（常被称为“$\mu$P for babies”）。$\mu$P 全部建立在以下关于网络宽度 $n_l$ 的两条核心断言之上：</p>
+<ul>
+<li><strong>断言 A1（初始化前向激活稳定性）</strong>：在初始化时刻，每一层的激活向量各分量应保持 $\Theta(1)$ 量级。</li>
+<li><strong>断言 A2（单步更新的特征学习幅度）</strong>：经过一步梯度更新后，每一层激活向量的<strong>变化量 $\Delta h_l$</strong> 的各分量也应保持 $\Theta(1)$ 量级（既不随宽度消失，也不随宽度爆炸）。</li>
+</ul>
+<p><strong>向量范数注记</strong>：如果长度为 $n_l$ 的向量每个分量均为 $\Theta(1)$，那么它的欧几里得 $L_2$ 范数应当为：</p>
+<p>\[\|h_l\|_2 = \Theta\left(\sqrt{n_l}\right), \qquad \|\Delta h_l\|_2 = \Theta\left(\sqrt{n_l}\right)\]</p>
+<h3 id="slide-47推导-mup-条件-a1初始化方差规则">Slide 47：推导 $\mu$P 条件 A1（初始化方差规则）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-47.jpg" alt="Slide 47：通过随机矩阵谱范数推导满足条件 A1 的权重初始化标准差公式" loading="lazy" /><figcaption>Slide 47：通过随机矩阵谱范数推导满足条件 A1 的权重初始化标准差公式</figcaption></figure>
+<p>考虑一个无激活函数的深层线性网络 $h_l = W_l h_{l-1}$，其中权重矩阵 $W_l \in \mathbb{R}^{n_l \times n_{l-1}}$ 按独立同分布高斯初始化：$W_l \sim \mathcal{N}(0, \sigma^2 I_{n_l \times n_{l-1}})$。</p>
+<p>由基本随机矩阵集中不等式（Marcenko-Pastur / 谱范数界），$W_l$ 的最大奇异值（谱范数 $\|W_l\|_*$）渐近满足：</p>
+<p>\[\|W_l\|_* \to \sigma\left(\sqrt{n_{l-1}} + \sqrt{n_l}\right)\]</p>
+<p>由此，前向激活的范数满足（此处 $\approx$ 为最坏情况下的谱范数上界估计）：</p>
+<p>\[\|h_l\|_2 \approx \|W_l\|_* \|h_{l-1}\|_2\]</p>
+<p>现在我们刻意选择初始化标准差：</p>
+<p>\[\sigma = \frac{\sqrt{n_l}}{\sqrt{n_{l-1}}}\left(\sqrt{n_l} + \sqrt{n_{l-1}}\right)^{-1} = \Theta\left(\frac{1}{\sqrt{n_{l-1}}} \min\left(1, \sqrt{\frac{n_l}{n_{l-1}}}\right)\right)\]</p>
+<p>通过数学归纳法检验：</p>
+<ul>
+<li><strong>归纳假设</strong>：$\|h_{l-1}\|_2 = \Theta(\sqrt{n_{l-1}})$。</li>
+<li><strong>归纳步</strong>：代入 $\sigma$ 可得 $\|W_l\|_* \to \sigma(\sqrt{n_{l-1}} + \sqrt{n_l}) = \frac{\sqrt{n_l}}{\sqrt{n_{l-1}}}$，从而：</li>
+</ul>
+<p>\[\|h_l\|_2 = \sqrt{n_l} + o\left(\sqrt{n_l}\right)\]</p>
+<p>这就完美满足了条件 A1！（注：对隐层到隐层 $n_l = n_{l-1} = n$，有 $\sigma = \Theta(1/\sqrt{n})$；而当输出维度 $n_l = O(1) \ll n_{l-1}$ 即读出层 <code>lm_head</code> 时，$\min(1, \sqrt{n_l/n_{l-1}}) = \sqrt{n_l/n_{l-1}}$，故 $\sigma = \Theta(1/n_{l-1})$。）</p>
+<h3 id="slide-48推导-mup-条件-a2单步更新谱范数要求">Slide 48：推导 $\mu$P 条件 A2（单步更新谱范数要求）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-48.jpg" alt="Slide 48：展开单步权重更新带来的激活变化量 $\Delta h_l$ 并导出 $\|\Delta W_l\|_*$ 的缩放量级" loading="lazy" /><figcaption>Slide 48：展开单步权重更新带来的激活变化量 $\Delta h_l$ 并导出 $\|\Delta W_l\|_*$ 的缩放量级</figcaption></figure>
+<p>接下来处理参数更新。设第 $l$ 层权重获得增量 $\Delta W_l$。对于标准 SGD，在线性层上的单步更新是一个秩为 1（Rank-one）的“激活梯度-输入激活”外积：</p>
+<p>\[\Delta W_l = -\eta_l \nabla_{h_l}\ell \, h_{l-1}^\top\]</p>
+<p>由于它是秩-1 矩阵与 $h_{l-1}$ 的乘积，方向完全对齐，因此等号严格成立：$\|\Delta W_l h_{l-1}\|_2 = \|\Delta W_l\|_* \|h_{l-1}\|_2$。</p>
+<p>现在写出一步更新后第 $l$ 层激活值的总变化量：</p>
+<p>\[\Delta h_l = W_l \Delta h_{l-1} + \Delta W_l (h_{l-1} + \Delta h_{l-1})\]</p>
+<p>假设主导阶项之间不会恰好相互抵消，为了使 $\|\Delta h_l\|_2 = \Theta(\sqrt{n_l})$，逐项分析量级：</p>
+<ul>
+<li>由归纳假设 $\|\Delta h_{l-1}\|_2 = \Theta(\sqrt{n_{l-1}})$ 及条件 A1 对 $\|W_l\|_*$ 的控制，第一项 $W_l \Delta h_{l-1} = \Theta(\sqrt{n_l})$；</li>
+<li>第二项主力 $\Delta W_l h_{l-1} = \|\Delta W_l\|_* \sqrt{n_{l-1}}$，为使其同样达到（且不超过）$\Theta(\sqrt{n_l})$，必须要求：</li>
+</ul>
+<p>\[\|\Delta W_l\|_* = \Theta\left(\frac{\sqrt{n_l}}{\sqrt{n_{l-1}}}\right)\]</p>
+<ul>
+<li>第三项高阶交叉项 $\Delta W_l \Delta h_{l-1} = O(\|\Delta W_l\|_* \sqrt{n_{l-1}}) = O(\sqrt{n_l})$，同样处于安全量级。</li>
+</ul>
+<h3 id="slide-49推导-mup-条件-a2第二部分导出-sgd-与-adam-的学习率">Slide 49：推导 $\mu$P 条件 A2（第二部分：导出 SGD 与 Adam 的学习率）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-49.jpg" alt="Slide 49：结合损失更新量级 $\Delta \ell = O(1)$ 导出 SGD 学习率 $\eta_l = \Theta(n_l/n_{l-1})$ 及 Adam 注释" loading="lazy" /><figcaption>Slide 49：结合损失更新量级 $\Delta \ell = O(1)$ 导出 SGD 学习率 $\eta_l = \Theta(n_l/n_{l-1})$ 及 Adam 注释</figcaption></figure>
+<p>现在的问题是如何选取学习率 $\eta_l$，才能保证 $\|\Delta W_l\|_* \sqrt{n_{l-1}} = \Theta(\sqrt{n_l})$。</p>
+<p>假设单步更新引起的损失变化量 $\Delta \ell$ 也保持在 $O(1)$（即 $\Theta(1)$）量级，利用一阶泰勒展开及秩-1 矩阵的 Frobenius 范数等于谱范数的性质（$\|\cdot\|_F = \|\cdot\|_*$）：</p>
+<p>\[\Delta \ell \approx \Theta\left(\langle \Delta W_l, \nabla_{W_l}\ell \rangle\right) = \Theta\left(\|\Delta W_l\|_F \|\nabla_{W_l}\ell\|_F\right) = \Theta\left(\|\Delta W_l\|_* \|\nabla_{W_l}\ell\|_*\right)\]</p>
+<p>（这里用到标准 SGD 中 $\Delta W_l = -\eta_l \nabla_{W_l}\ell$ 方向共线。）将 $\Delta \ell = O(1)$ 与 $\|\Delta W_l\|_* = \Theta\left(\sqrt{n_l / n_{l-1}}\right)$ 代入，解得权重梯度的谱范数：</p>
+<p>\[\|\nabla_{W_l}\ell\|_* = \Theta\left(\frac{\sqrt{n_{l-1}}}{\sqrt{n_l}}\right)\]</p>
+<p>最后，回忆前页 $\Delta W_l = -\eta_l \nabla_{W_l}\ell$，即 $\|\Delta W_l\|_* = \eta_l \|\nabla_{W_l}\ell\|_*$，两式相除便得到 SGD 的 $\mu$P 学习率缩放律：</p>
+<p>\[\eta_l = \Theta\left(\frac{n_l}{n_{l-1}}\right)\]</p>
+<p><strong>右下角 Adam 补充注记</strong>：使用 Adam 优化器时，梯度被二阶矩归一化为逐元素近似符号量级（$\pm \eta_l$），因此 $\Delta W_l$ 谱范数与学习率关系变为 $\|\Delta W_l\|_* \sqrt{n_{l-1}} = \Theta(\eta_l \sqrt{n_l} \cdot n_{l-1})$（或从均方根角度看，矩阵行和使输出变化受 $\eta_l n_{l-1}$ 主导，需 $\eta_l \propto 1/n_{l-1}$；幻灯片角标写为 <code>[with Adam, \|\Delta W_l\|_* \sqrt{n_{l-1}} = \Theta(\sqrt{n_l})]</code> 对应要求 $\eta_l = \Theta(1/n_{l-1})$）。</p>
+<h3 id="slide-50mup-小结-与标准参数化sp的核心差异">Slide 50：$\mu$P 小结 — 与标准参数化（SP）的核心差异</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-50.jpg" alt="Slide 50：$\mu$P 与标准参数化（SP）在初始化标准差与学习率上的公式对照汇总" loading="lazy" /><figcaption>Slide 50：$\mu$P 与标准参数化（SP）在初始化标准差与学习率上的公式对照汇总</figcaption></figure>
+<p>总结“婴儿版 $\mu$P”的核心思想：通过精确设定 $W$ 与 $\Delta W$ 的尺度，使激活值及其单步更新始终保持在 $\Theta(1)$ 特征学习区间：</p>
+<ul>
+<li><strong>$\mu$P（Maximal Update Parametrization）</strong>：
+<ul>
+<li><strong>初始化标准差（stdev）</strong>：$\Theta\left(\frac{1}{\sqrt{n_{l-1}}} \min\left(1, \sqrt{\frac{n_l}{n_{l-1}}}\right)\right)$</li>
+<li><strong>学习率（LR）</strong>：SGD 设为 $\Theta\left(\frac{n_l}{n_{l-1}}\right)$；<strong>Adam 设为 $\Theta\left(\frac{1}{n_{l-1}}\right)$</strong></li>
+</ul>
+</li>
+<li><strong>标准参数化（Standard Parametrization, SP）</strong>：
+<ul>
+<li><strong>初始化标准差</strong>：$\frac{1}{\sqrt{n_{l-1}}}$</li>
+<li><strong>学习率</strong>：$\Theta(1)$（所有层固定同一常数）</li>
+</ul>
+</li>
+</ul>
+<p><strong>核心差异对比</strong>：第一，对于 Adam 优化器，$\mu$P 的学习率必须随输入扇入宽度 $n_{l-1}$ 反比缩小（$1/n_{l-1}$）；第二，当输出扇出宽度小于扇入宽度（$n_l < n_{l-1}$，即最后的 Readout / <code>lm_head</code> 层）时，$\mu$P 的初始化标准差也必须额外缩小（变为 $1/n_{l-1}$ 而非 $1/\sqrt{n_{l-1}}$）。</p>
+<h3 id="slide-51深入-transformer-实战中的-mup-规则lingle-2024">Slide 51：深入 Transformer 实战中的 $\mu$P 规则（Lingle 2024）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-51.jpg" alt="Slide 51：Lucas Dax Lingle《A Large-Scale Exploration of μ-Transfer》中 Transformer 各层 $\mu$P 规则表及注意力 $1/D$ 缩放说明" loading="lazy" /><figcaption>Slide 51：Lucas Dax Lingle《A Large-Scale Exploration of μ-Transfer》中 Transformer 各层 $\mu$P 规则表及注意力 $1/D$ 缩放说明</figcaption></figure>
+<p>将上述原理落实到完整的现代 Transformer 架构时，参考 Lucas Dax Lingle 的系统性实证论文《<em>A Large-Scale Exploration of $\mu$-Transfer</em>》，Table 2 给出了针对模型宽度 $M$、FFN 宽度 $F$、注意力头数 $H$、头维度 $D$（以及基础宽度 $P$ 和基础学习率 $\alpha$）的精确 $\mu$P 缩放表：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">参数张量</th>
+<th style="text-align:left">所属模块</th>
+<th style="text-align:center">Init Variance ($\Theta$)</th>
+<th style="text-align:center">Adam LR ($\Theta$)</th>
+<th style="text-align:center">Init Variance (Exact)</th>
+<th style="text-align:center">Adam LR (Exact)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">$W^E$</td>
+<td style="text-align:left">Embedding（词嵌入）</td>
+<td style="text-align:center">$1$</td>
+<td style="text-align:center">$1$</td>
+<td style="text-align:center">$1$</td>
+<td style="text-align:center">$\alpha$</td>
+</tr>
+<tr>
+<td style="text-align:left">$W^{AQ}, W^{AK}, W^{AV}$</td>
+<td style="text-align:left">Attention Q/K/V 投影</td>
+<td style="text-align:center">$1/M$</td>
+<td style="text-align:center">$1/M$</td>
+<td style="text-align:center">$1/M$</td>
+<td style="text-align:center">$\alpha P / M$</td>
+</tr>
+<tr>
+<td style="text-align:left">$W^{AO}$</td>
+<td style="text-align:left">Attention 输出投影</td>
+<td style="text-align:center">$1/(HD)$</td>
+<td style="text-align:center">$1/(HD)$</td>
+<td style="text-align:center">$1/M$</td>
+<td style="text-align:center">$\alpha P / M$</td>
+</tr>
+<tr>
+<td style="text-align:left">$W^{FI}$</td>
+<td style="text-align:left">MLP 上投影（Input）</td>
+<td style="text-align:center">$1/M$</td>
+<td style="text-align:center">$1/M$</td>
+<td style="text-align:center">$1/M$</td>
+<td style="text-align:center">$\alpha P / M$</td>
+</tr>
+<tr>
+<td style="text-align:left">$W^{FO}$</td>
+<td style="text-align:left">MLP 下投影（Output）</td>
+<td style="text-align:center">$1/F$</td>
+<td style="text-align:center">$1/F$</td>
+<td style="text-align:center">$0.25/M$</td>
+<td style="text-align:center">$\alpha P / M$</td>
+</tr>
+<tr>
+<td style="text-align:left">$W^U$</td>
+<td style="text-align:left">Softmax 线性输出头</td>
+<td style="text-align:center">$1/M^2$</td>
+<td style="text-align:center">$1/M$</td>
+<td style="text-align:center">$1/M^2$</td>
+<td style="text-align:center">$\alpha P / M$</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>关键注意力尺度修正（Attention Scale）</strong>：在 $\mu$P 下，注意力打分的缩放因子必须设为 $\tau^{-1} = \Theta(1/D)$，而非标准 Transformer 中的 $\tau^{-1} = 1/\sqrt{D}$（论文实验中直接采用 $\tau^{-1} = 1/D$）。虽然当头维度 $D$ 在不同宽度 $M$ 间保持固定时，理论上任何非零常数 $\tau^{-1}$ 都形式上符合 $\mu$P，但实证表明是否采用 $1/D$ 对最终模型性能和迁移质量有着巨大影响。</p>
+<h3 id="slide-52复现验证-mup-问题-1跨宽度放大时最优-lr-真能保持恒定吗">Slide 52：复现验证 $\mu$P — 问题 1：跨宽度放大时最优 LR 真能保持恒定吗？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-52.jpg" alt="Slide 52：Baseline μP 与加入 Projection Biases 在宽度 128、512、2048 下的 Base LR 迁移验证表" loading="lazy" /><figcaption>Slide 52：Baseline μP 与加入 Projection Biases 在宽度 128、512、2048 下的 Base LR 迁移验证表</figcaption></figure>
+<p>Lingle (2024) 首先检验：<strong>Q1：$\mu$P 是否如其宣称的那样有效？当模型宽度按 $4\times$ 递增（即参数量按 $16\times$ 暴涨）时，最优 Base LR 是否保持恒定？</strong></p>
+<p>从 Table 1 的验证损失可见：无论是 <strong>Baseline $\mu$P</strong> 还是加入 <strong>Projection Biases（投影层偏置）</strong> 的变体，在宽度 <code>128</code>、<code>512</code>、<code>2048</code> 三个尺度上，最优 Base LR 全部精确锁定在 <strong>$2^{-6}$</strong>（加粗最小值位置完全对齐），实现了可靠的跨尺度零样本超参迁移（Transfer ✓）。</p>
+<h3 id="slide-53mup-究竟对哪些现代-llm-组件鲁棒或不鲁棒">Slide 53：$\mu$P 究竟对哪些现代 LLM 组件鲁棒（或不鲁棒）？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-53.jpg" alt="Slide 53：现代 LM 偏离 $\mu$P 理论假设的六大常见组件清单" loading="lazy" /><figcaption>Slide 53：现代 LM 偏离 $\mu$P 理论假设的六大常见组件清单</figcaption></figure>
+<p>现代大语言模型包含了许多偏离原始 $\mu$P 理想理论假设的工程组件，Lingle (2024) 逐一进行了消融压力测试：</p>
+<ul>
+<li><strong>激活函数（Activations）</strong>：SwiGLU 与 Squared ReLU；</li>
+<li><strong>批大小（Batch Sizes）</strong>：大 Batch 与小 Batch；</li>
+<li><strong>初始化变体（Initialization Variations）</strong>：例如 Zero Attention 初始化等；</li>
+<li><strong>RMSNorm 可学习增益（RMSNorm Gains）</strong>；</li>
+<li><strong>非常规优化器（Exotic Optimizers）</strong>：如基于梯度的符号优化器 Lion；</li>
+<li><strong>正则化项（Regularizers）</strong>：如强权重衰减（Weight Decay）。</li>
+</ul>
+<p><strong>核心追问</strong>：上述组件中，哪些会破坏 $\mu$P 的跨尺度迁移性？</p>
+<h3 id="slide-54破坏-mup-的组件-1-rmsnorm-可学习增益learnable-gains">Slide 54：破坏 $\mu$P 的组件 1 — RMSNorm 可学习增益（Learnable Gains）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-54.jpg" alt="Slide 54：加入向量或标量 RMSNorm Gains 导致最优 Base LR 跨宽度漂移并损害大模型性能" loading="lazy" /><figcaption>Slide 54：加入向量或标量 RMSNorm Gains 导致最优 Base LR 跨宽度漂移并损害大模型性能</figcaption></figure>
+<p>实验发现，现代架构中标配的 <strong>RMSNorm 可学习增益参数（Learnable Gains）会破坏 $\mu$P 的超参迁移</strong>！</p>
+<ul>
+<li>在 Table 1 中：当使用<strong>向量形式 RMSNorm Gains (Vector)</strong> 且按 $\mu$P 赋予 $\Theta(1)$ 学习率时，宽度 <code>128</code> 和 <code>512</code> 的最优 Base LR 是 <code>$2^{-4}$</code>，而到了宽度 <code>2048</code> 时最优 Base LR 漂移到了 <code>$2^{-8}$</code>（Transfer ✗）；使用<strong>标量增益 (Scalar)</strong> 同样漂移（<code>128/512</code> 为 <code>$2^{-4}$</code>，<code>2048</code> 为 <code>$2^{-6}$</code>）。</li>
+<li>尽管理论上 RMSNorm 前后的特征坐标尺度在设计上都属于 $\Theta(1)$，但可学习增益仍然打破了迁移稳定性，甚至损害了最大模型上的最终效果。<strong>好消息是：在采用 $\mu$P 时直接移除 RMSNorm 可学习增益，几乎不会带来任何性能损失（甚至在 Section 4.5 中优于带增益的标准 Transformer）！</strong></li>
+</ul>
+<h3 id="slide-55破坏-mup-的组件-2-非常规符号优化器lion">Slide 55：破坏 $\mu$P 的组件 2 — 非常规符号优化器（Lion）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-55.jpg" alt="Slide 55：AdamW 与 Lion 算法伪代码对比，以及 Lion 在 μP 下跨宽度迁移失败的验证损失表" loading="lazy" /><figcaption>Slide 55：AdamW 与 Lion 算法伪代码对比，以及 Lion 在 μP 下跨宽度迁移失败的验证损失表</figcaption></figure>
+<p>仅依赖梯度动量符号（$\text{sign}(c_t)$）进行更新的非常规优化器（如 <strong>Lion</strong>）在沿用标准 $\mu$P 规则时也无法保证超参迁移：</p>
+<ul>
+<li>上图对比了 <code>AdamW</code>（使用 $\hat{m}_t / (\sqrt{\hat{v}_t} + \epsilon)$ 自适应缩放）与 <code>Lion</code>（直接使用 $\theta_t \leftarrow \theta_{t-1} - \eta_t (\text{sign}(c_t) + \lambda \theta_{t-1})$）。</li>
+<li>下方测试表中，在宽度 <code>128</code> 时 <code>Lion</code> 的最优学习率在第一档（$2^{-10}$ 对应 3.708），而在宽度 <code>512</code> 和 <code>2048</code> 时最优学习率偏移到了第二档（2.947 与 2.511），迁移失效（✗）。</li>
+</ul>
+<h3 id="slide-56破坏-mup-的组件-3-强解耦权重衰减strong-weight-decay">Slide 56：破坏 $\mu$P 的组件 3 — 强解耦权重衰减（Strong Weight Decay）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-56.jpg" alt="Slide 56：强解耦权重衰减（0.1）打破 μP 跨宽度迁移，以及 L2 正则化 vs 解耦 Weight Decay 算法差异" loading="lazy" /><figcaption>Slide 56：强解耦权重衰减（0.1）打破 μP 跨宽度迁移，以及 L2 正则化 vs 解耦 Weight Decay 算法差异</figcaption></figure>
+<p>如果说前面两项还能通过去掉 Gain 或坚持用 AdamW 来规避，那么<strong>强权重衰减（Weight Decay = 0.1）或许是目前 $\mu$P 最显著的实战失败点</strong>：</p>
+<ul>
+<li>在启用解耦权重衰减（Decoupled Weight Decay）后，宽度 <code>128</code> 的最优 Base LR 在第二档（3.679），而宽度 <code>512</code> 和 <code>2048</code> 则跳变到第三档（2.957 与 2.502），迁移失效（✗）。</li>
+<li><strong>底层原因剖析（Algorithm 1）</strong>：标准 $L_2$ 正则化将 $\lambda \theta_{t-1}$ 加在梯度 $g_t$ 上，因此会被 AdamW 的二阶矩 $\sqrt{v_t}$ 和 $\mu$P 的分层学习率按相同物理尺度处理；而<strong>解耦权重衰减（SGDW / AdamW）</strong>直接在参数更新步中减去 $\eta_t \lambda \theta_{t-1}$，当层学习率 $\eta_t$ 随宽度按 $1/M$ 缩小时，等效的权重衰减强度 $\eta_t \lambda$ 也随之缩水了 $M$ 倍（除非采用“独立权重衰减率”或保持 $\eta_t \lambda$ 常数），从而打破跨尺度的正则化一致性！</li>
+</ul>
+<h3 id="slide-57总结评判-mup-在实践中到底有没有用">Slide 57：总结评判 — $\mu$P 在实践中到底有没有用？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-57.jpg" alt="Slide 57：Table 3 (SP 模型跨宽度发散漂移) 与 Table 4 (μP 模型从 2M 稳定迁移至 10B 参数) 对比" loading="lazy" /><figcaption>Slide 57：Table 3 (SP 模型跨宽度发散漂移) 与 Table 4 (μP 模型从 2M 稳定迁移至 10B 参数) 对比</figcaption></figure>
+<p>总体而言，<strong>$\mu$P 在实践中依然非常有价值——最核心的理由在于，标准参数化（SP）随规模放大会变得极其不稳定</strong>：</p>
+<ul>
+<li><strong>Table 3（SP 模型）</strong>：宽度从 <code>128</code> $\to$ <code>512</code> $\to$ <code>2048</code>，最优 LR 一路向左剧烈漂移（$2^{-6} \to 2^{-8} \to 2^{-10}$）；更致命的是，在宽度 <code>2048</code> 上使用原本在 <code>128</code> 处最优的 LR <code>$2^{-6}$</code> 时，验证损失直接发散崩盘至 <code>7.247</code>！</li>
+<li><strong>Table 4（Lingle 大规模 $\mu$P 实验）</strong>：参数量从 <code>2M</code>（宽度 128）$\to$ <code>40M</code>（512）$\to$ <code>600M</code>（2048）一直放大到 <strong><code>10B</code>（宽度 8192）</strong>（跨越 5000 倍参数量！），最优 Base LR <strong>自始至终稳稳停留在 <code>$2^{-6}$</code></strong>，全程零发散、无需大尺度盲猜调参！</li>
+</ul>
+<p>当前所有证据均表明：采用 $\mu$P 参数化与初始化，能使大语言模型在放大过程中的超参调优显著更容易、更安全。</p>
+<h3 id="slide-58全讲回顾-真实世界中的语言模型缩放scaling-in-the-wild">Slide 58：全讲回顾 — 真实世界中的语言模型缩放（Scaling in the Wild）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec11/slide-58.jpg" alt="Slide 58：Lecture 11 全讲总结 — 真实缩放实践的三大核心挑战与三类工程解法" loading="lazy" /><figcaption>Slide 58：Lecture 11 全讲总结 — 真实缩放实践的三大核心挑战与三类工程解法</figcaption></figure>
+<p>在真实生产环境中做大规模语言模型缩放，核心面临三大挑战：</p>
+<ol>
+<li><strong>如何设定模型架构超参数</strong>（宽度、深度、纵横比、MoE 稀疏度等）；</li>
+<li><strong>如何设定优化器超参数</strong>（Learning Rate、Batch Size、Weight Decay 等）；</li>
+<li><strong>如何承担拟合大规模 Chinchilla 扫描所需的巨大算力成本</strong>。</li>
+</ol>
+<p>针对这三大挑战，本讲揭示的三类主流工程解法为：</p>
+<ol>
+<li><strong>假设尺度稳定性，或主动采用 $\mu$P 参数化</strong>（稳定激活与更新尺度，消除宽度带来的超参漂移）；</li>
+<li><strong>在小尺度上搜索最优 LR / Batch，随后采用直接固定（$\mu$P 路线）或幂律外推（DeepSeek / Step Law 路线）</strong>；</li>
+<li><strong>使用替代性的分段学习率调度器（WSD / Multi-Step 类调度）</strong>，在共用稳定期主干的基础上低成本采样多数据量点，将 Chinchilla 缩放扫描成本从 $O(n^2)$ 压低至 $O(n)$。</li>
+</ol>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec10-inference/"><span class="pager-dir">← 上一章 (L10)</span><span class="pager-title">L10 LLM 推理系统</span></a>
+        <a class="pager-card next" href="../lec12-evaluation/"><span class="pager-dir">下一章 (L12) →</span><span class="pager-title">L12 大模型评估体系</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一课程动机与工业界缩放实战全景slides-0105">一、课程动机与工业界缩放实战全景（Slides 01–05）</a></li><li class="toc-h3"><a href="#slide-01课程封面-scaling-工程案例与实践细节">Slide 01：课程封面 — Scaling 工程案例与实践细节</a></li><li class="toc-h3"><a href="#slide-02今日核心动机-语言模型缩放与超参调优的最佳实践">Slide 02：今日核心动机 — 语言模型缩放与超参调优的最佳实践</a></li><li class="toc-h3"><a href="#slide-03实践中的缩放定律演进20222026">Slide 03：实践中的缩放定律演进（2022–2026）</a></li><li class="toc-h3"><a href="#slide-04初始化优化器与超参数的尺度敏感性">Slide 04：初始化、优化器与超参数的尺度敏感性</a></li><li class="toc-h3"><a href="#slide-05公开缩放配方深度剖析路线图">Slide 05：公开缩放配方深度剖析路线图</a></li><li class="toc-h2"><a href="#二案例研究-1minicpm-缩放配方slides-0618">二、案例研究 1：MiniCPM 缩放配方（Slides 06–18）</a></li><li class="toc-h3"><a href="#slide-06minicpm-概览-面向小语言模型的可扩展训练策略">Slide 06：MiniCPM 概览 — 面向小语言模型的可扩展训练策略</a></li><li class="toc-h3"><a href="#slide-07minicpm-基准评测表现">Slide 07：MiniCPM 基准评测表现</a></li><li class="toc-h3"><a href="#slide-08技术-1-用-mup张量程序技术稳定跨尺度缩放">Slide 08：技术 1 — 用 $\mu$P（张量程序技术）稳定跨尺度缩放</a></li><li class="toc-h3"><a href="#slide-09minicpm-模型尺寸梯度与缩放策略">Slide 09：MiniCPM 模型尺寸梯度与缩放策略</a></li><li class="toc-h3"><a href="#slide-10最优学习率在-mup-下是否保持稳定">Slide 10：最优学习率在 $\mu$P 下是否保持稳定？</a></li><li class="toc-h3"><a href="#slide-11最优批大小optimal-batch-size实验扫描">Slide 11：最优批大小（Optimal Batch Size）实验扫描</a></li><li class="toc-h3"><a href="#slide-12最优批大小与最终损失的幂律拟合">Slide 12：最优批大小与最终损失的幂律拟合</a></li><li class="toc-h3"><a href="#slide-13余下的核心难题-模型规模与数据量的权衡成本">Slide 13：余下的核心难题 — 模型规模与数据量的权衡成本</a></li><li class="toc-h3"><a href="#slide-14minicpm-的部分解法-wsd-学习率调度器">Slide 14：MiniCPM 的（部分）解法 — WSD 学习率调度器</a></li><li class="toc-h3"><a href="#slide-15wsd-学习率在-minicpm-中的实测效果">Slide 15：WSD 学习率在 MiniCPM 中的实测效果</a></li><li class="toc-h3"><a href="#slide-16基于-wsd-的-chinchilla-缩放律分析公式">Slide 16：基于 WSD 的 Chinchilla 缩放律分析公式</a></li><li class="toc-h3"><a href="#slide-17chinchilla-方法-1-下包络线观察">Slide 17：Chinchilla 方法 1 — 下包络线观察</a></li><li class="toc-h3"><a href="#slide-18chinchilla-方法-3-联合拟合与极高的数据-模型比">Slide 18：Chinchilla 方法 3 — 联合拟合与极高的数据-模型比</a></li><li class="toc-h2"><a href="#三案例研究-2deepseek-与其他前沿模型缩放配方slides-1930">三、案例研究 2：DeepSeek 与其他前沿模型缩放配方（Slides 19–30）</a></li><li class="toc-h3"><a href="#slide-19deepseek-llm2024概览">Slide 19：DeepSeek LLM（2024）概览</a></li><li class="toc-h3"><a href="#slide-20deepseek-缩放策略-不使用-mup直接经验估计-batch-与-lr">Slide 20：DeepSeek 缩放策略 — 不使用 $\mu$P，直接经验估计 Batch 与 LR</a></li><li class="toc-h3"><a href="#slide-21deepseek-学习率与批大小的缩放拟合公式">Slide 21：DeepSeek 学习率与批大小的缩放拟合公式</a></li><li class="toc-h3"><a href="#slide-22deepseek-的多阶段wsd-风格学习率调度器">Slide 22：DeepSeek 的多阶段（WSD 风格）学习率调度器</a></li><li class="toc-h3"><a href="#slide-23deepseek-的模型-数据权衡分析-chinchilla-方法-2isoflop">Slide 23：DeepSeek 的模型-数据权衡分析 — Chinchilla 方法 2（IsoFLOP）</a></li><li class="toc-h3"><a href="#slide-24deepseek-缩放律精准预测最终大模型损失">Slide 24：DeepSeek 缩放律精准预测最终大模型损失</a></li><li class="toc-h3"><a href="#slide-25其他前沿模型-qwen-25-与-qwen-3-缩放规律">Slide 25：其他前沿模型 — Qwen 2.5 与 Qwen 3 缩放规律</a></li><li class="toc-h3"><a href="#slide-26kimi-k2-moe-稀疏度缩放律sparsity-scaling-law">Slide 26：Kimi K2 — MoE 稀疏度缩放律（Sparsity Scaling Law）</a></li><li class="toc-h3"><a href="#slide-27腾讯混元-hunyuan-large2024moe-缩放律">Slide 27：腾讯混元 Hunyuan-Large（2024）MoE 缩放律</a></li><li class="toc-h3"><a href="#slide-28meta-llama-32024缩放律与下游任务准确率预测">Slide 28：Meta LLaMA 3（2024）缩放律与下游任务准确率预测</a></li><li class="toc-h3"><a href="#slide-29minimax-012025架构对比缩放律">Slide 29：MiniMax-01（2025）架构对比缩放律</a></li><li class="toc-h3"><a href="#slide-30近年来主流缩放配方全景对比总结">Slide 30：近年来主流缩放配方全景对比总结</a></li><li class="toc-h2"><a href="#四超参数缩放律step-law与优化器尺度依赖性slides-3143">四、超参数缩放律（Step Law）与优化器尺度依赖性（Slides 31–43）</a></li><li class="toc-h3"><a href="#slide-31优化器缩放的核心难题">Slide 31：优化器缩放的核心难题</a></li><li class="toc-h3"><a href="#slide-32stepfun阶跃星辰step-law-缩放律研究">Slide 32：StepFun（阶跃星辰）Step Law 缩放律研究</a></li><li class="toc-h3"><a href="#slide-33核心问题-lr-与-batch-的变量选择及函数形式对比">Slide 33：核心问题 — LR 与 Batch 的变量选择及函数形式对比</a></li><li class="toc-h3"><a href="#slide-34step-law-的纯经验方法-大规模网格搜索绘制超参地形图">Slide 34：Step Law 的纯经验方法 — 大规模网格搜索绘制超参地形图</a></li><li class="toc-h3"><a href="#slide-35观察-1-预训练损失关于-batch-size-与-lr-呈现清晰的凸性">Slide 35：观察 1 — 预训练损失关于 Batch Size 与 LR 呈现清晰的凸性</a></li><li class="toc-h3"><a href="#slide-36观察-2-batch-主要取决于数据量-d而-lr-随-d-增随-n-减">Slide 36：观察 2 — Batch 主要取决于数据量 $D$，而 LR 随 $D$ 增、随 $N$ 减</a></li><li class="toc-h3"><a href="#slide-37观察-3-对-moe-稀疏度与不同数据集配方的泛化鲁棒性">Slide 37：观察 3（？）— 对 MoE 稀疏度与不同数据集配方的泛化鲁棒性</a></li><li class="toc-h3"><a href="#slide-38优化器与尺度的纠缠关系">Slide 38：优化器与尺度的纠缠关系</a></li><li class="toc-h3"><a href="#slide-39问题-1-论文对比中的超参数调优往往存在偏差">Slide 39：问题 1 — 论文对比中的超参数调优往往存在偏差</a></li><li class="toc-h3"><a href="#slide-40问题-2-显著的规模依赖性与-chinchilla-倍率混淆因素">Slide 40：问题 2 — 显著的规模依赖性与 Chinchilla 倍率混淆因素</a></li><li class="toc-h3"><a href="#slide-41问题-25-建立可靠的缩放律绝非易事delphi-崩溃案例">Slide 41：问题 2.5 — 建立可靠的缩放律绝非易事（Delphi 崩溃案例）</a></li><li class="toc-h3"><a href="#slide-42关于-muon-优化器的原理速览">Slide 42：关于 Muon 优化器的原理速览</a></li><li class="toc-h3"><a href="#slide-43muon-在不同尺度下的工程表现">Slide 43：Muon 在不同尺度下的工程表现</a></li><li class="toc-h2"><a href="#五最大更新参数化-mup-的数学推导与实践边界slides-4458">五、最大更新参数化 $\mu$P 的数学推导与实践边界（Slides 44–58）</a></li><li class="toc-h3"><a href="#slide-44深入-mupmaximum-update-parametrization的核心承诺">Slide 44：深入 $\mu$P（Maximum Update Parametrization）的核心承诺</a></li><li class="toc-h3"><a href="#slide-45cerebrasgpt2023的-mup-工业级实证">Slide 45：CerebrasGPT（2023）的 $\mu$P 工业级实证</a></li><li class="toc-h3"><a href="#slide-46究竟什么是-mup特征学习的谱条件婴儿版-mup">Slide 46：究竟什么是 $\mu$P？特征学习的谱条件（“婴儿版 $\mu$P”）</a></li><li class="toc-h3"><a href="#slide-47推导-mup-条件-a1初始化方差规则">Slide 47：推导 $\mu$P 条件 A1（初始化方差规则）</a></li><li class="toc-h3"><a href="#slide-48推导-mup-条件-a2单步更新谱范数要求">Slide 48：推导 $\mu$P 条件 A2（单步更新谱范数要求）</a></li><li class="toc-h3"><a href="#slide-49推导-mup-条件-a2第二部分导出-sgd-与-adam-的学习率">Slide 49：推导 $\mu$P 条件 A2（第二部分：导出 SGD 与 Adam 的学习率）</a></li><li class="toc-h3"><a href="#slide-50mup-小结-与标准参数化sp的核心差异">Slide 50：$\mu$P 小结 — 与标准参数化（SP）的核心差异</a></li><li class="toc-h3"><a href="#slide-51深入-transformer-实战中的-mup-规则lingle-2024">Slide 51：深入 Transformer 实战中的 $\mu$P 规则（Lingle 2024）</a></li><li class="toc-h3"><a href="#slide-52复现验证-mup-问题-1跨宽度放大时最优-lr-真能保持恒定吗">Slide 52：复现验证 $\mu$P — 问题 1：跨宽度放大时最优 LR 真能保持恒定吗？</a></li><li class="toc-h3"><a href="#slide-53mup-究竟对哪些现代-llm-组件鲁棒或不鲁棒">Slide 53：$\mu$P 究竟对哪些现代 LLM 组件鲁棒（或不鲁棒）？</a></li><li class="toc-h3"><a href="#slide-54破坏-mup-的组件-1-rmsnorm-可学习增益learnable-gains">Slide 54：破坏 $\mu$P 的组件 1 — RMSNorm 可学习增益（Learnable Gains）</a></li><li class="toc-h3"><a href="#slide-55破坏-mup-的组件-2-非常规符号优化器lion">Slide 55：破坏 $\mu$P 的组件 2 — 非常规符号优化器（Lion）</a></li><li class="toc-h3"><a href="#slide-56破坏-mup-的组件-3-强解耦权重衰减strong-weight-decay">Slide 56：破坏 $\mu$P 的组件 3 — 强解耦权重衰减（Strong Weight Decay）</a></li><li class="toc-h3"><a href="#slide-57总结评判-mup-在实践中到底有没有用">Slide 57：总结评判 — $\mu$P 在实践中到底有没有用？</a></li><li class="toc-h3"><a href="#slide-58全讲回顾-真实世界中的语言模型缩放scaling-in-the-wild">Slide 58：全讲回顾 — 真实世界中的语言模型缩放（Scaling in the Wild）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

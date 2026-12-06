@@ -1,0 +1,903 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 9: Scaling Laws 基础、Kaplan vs Chinchilla 与 IsoFLOP 建模 · 完整讲义版 · CS336 Spring 2026</title>
+  <meta name="description" content="Tatsunori Hashimoto · lecture_09.pdf：幂律拟合、三种估算方法论与计算最优分配 D ≈ 20N" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/lec09-scaling-laws-isoflop/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://github.com/stanford-cs336/lectures/blob/main/lecture_09.pdf" target="_blank" rel="noopener">原讲义/规范 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与 2026 日程</span></a>
+<div class="sidebar-group-title">01 · 基础与现代架构 (L01–L04)</div>
+<a class="nav-link" href="../lec01-overview-tokenization/"><span class="nav-part">L01</span><span>L01 课程动机与 BPE 分词</span></a>
+<a class="nav-link" href="../lec02-pytorch-accounting/"><span class="nav-part">L02</span><span>L02 PyTorch 与资源核算</span></a>
+<a class="nav-link" href="../lec03-architectures/"><span class="nav-part">L03</span><span>L03 Transformer 现代架构</span></a>
+<a class="nav-link" href="../lec04-attention-moe/"><span class="nav-part">L04</span><span>L04 注意力变体与 MoE</span></a>
+<div class="sidebar-group-title">02 · 硬件、系统与缩放 (L05–L11)</div>
+<a class="nav-link" href="../lec05-gpus-tpus/"><span class="nav-part">L05</span><span>L05 GPU 与 TPU 微架构</span></a>
+<a class="nav-link" href="../lec06-kernels-triton/"><span class="nav-part">L06</span><span>L06 Profiling 与 Triton 核</span></a>
+<a class="nav-link" href="../lec07-parallelism-collectives/"><span class="nav-part">L07</span><span>L07 集合通信与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../lec08-parallelism-3d/"><span class="nav-part">L08</span><span>L08 张量/流水线 3D 并行</span></a>
+<a class="nav-link active" href="../lec09-scaling-laws-isoflop/"><span class="nav-part">L09</span><span>L09 Scaling Laws 与 IsoFLOP</span></a>
+<a class="nav-link" href="../lec10-inference/"><span class="nav-part">L10</span><span>L10 LLM 推理系统</span></a>
+<a class="nav-link" href="../lec11-scaling-laws-mup/"><span class="nav-part">L11</span><span>L11 μP 迁移与缩放工程实践</span></a>
+<div class="sidebar-group-title">03 · 评测、数据、对齐与多模态 (L12–L17)</div>
+<a class="nav-link" href="../lec12-evaluation/"><span class="nav-part">L12</span><span>L12 大模型评估体系</span></a>
+<a class="nav-link" href="../lec13-data-sources/"><span class="nav-part">L13</span><span>L13 预训练数据来源</span></a>
+<a class="nav-link" href="../lec14-data-processing/"><span class="nav-part">L14</span><span>L14 数据清洗、去重与合成</span></a>
+<a class="nav-link" href="../lec15-post-training-sft-rlhf/"><span class="nav-part">L15</span><span>L15 中训练、SFT 与 RLHF/DPO</span></a>
+<a class="nav-link" href="../lec16-rlvr-grpo/"><span class="nav-part">L16</span><span>L16 RLVR 推理强化学习 (GRPO)</span></a>
+<a class="nav-link" href="../lec17-multimodality/"><span class="nav-part">L17</span><span>L17 多模态基础模型</span></a>
+<div class="sidebar-group-title">04 · 官方五大工程作业 (A1–A5)</div>
+<a class="nav-link" href="../asst1-basics/"><span class="nav-part">Asst 1</span><span>A1 BPE、Transformer 与 B200 榜单</span></a>
+<a class="nav-link" href="../asst2-systems/"><span class="nav-part">Asst 2</span><span>A2 FlashAttention-2 与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../asst3-scaling/"><span class="nav-part">Asst 3</span><span>A3 Chinchilla 缩放定律拟合</span></a>
+<a class="nav-link" href="../asst4-data/"><span class="nav-part">Asst 4</span><span>A4 WARC 清洗与 MinHash 去重</span></a>
+<a class="nav-link" href="../asst5-alignment/"><span class="nav-part">Asst 5</span><span>A5 数学推理 GRPO 与 DPO 对齐</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">L09 · 完整讲义版</div>
+        <h1 class="chapter-title">Lecture 9: Scaling Laws 基础、Kaplan vs Chinchilla 与 IsoFLOP 建模</h1>
+        <p class="chapter-subtitle">Tatsunori Hashimoto · lecture_09.pdf：幂律拟合、三种估算方法论与计算最优分配 D ≈ 20N</p>
+        <div class="chapter-meta">
+          <span>原资料：<a href="https://github.com/stanford-cs336/lectures/blob/main/lecture_09.pdf" target="_blank" rel="noopener">L09 官方源码/讲义 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/lec09-scaling-laws-isoflop/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲为 Stanford CS336 Spring 2026 第九讲（Tatsunori Hashimoto 主讲），系统探讨大语言模型的<strong>缩放定律（Scaling Laws）</strong>：从早期经验样本复杂度与幂律收敛理论出发，剖析数据规模、数据分布偏移与数据重复对性能的影响；随后深入模型工程中的架构、优化器、深度/宽高比、临界批大小（Critical Batch Size）与 $\mu\text{P}$ 超参数缩放规律；最后对比 <strong>Kaplan et al. (2020)</strong> 与 <strong>Chinchilla / Hoffmann et al. (2022)</strong> 在算力-数据权衡上的三种拟合方法、二者产生分歧的深层原因，以及面向推理部署的“过训练（Over-training）”范式。</p>
+<hr>
+<h2 id="课程导入为什么要认真对待-scaling-laws">课程导入：为什么要认真对待 Scaling Laws？</h2>
+<h3 id="slide-01-课程标题页">Slide 01 · 课程标题页</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-01.jpg" alt="Slide 01" loading="lazy" /><figcaption>Slide 01</figcaption></figure>
+<p><strong>Lecture 9：Scaling Laws 基础（CS336）</strong></p>
+<p>本讲聚焦于大语言模型预训练中最核心的资源配置与预测科学问题：如何在耗资数千万美元启动大规模训练之前，通过小规模实验准确预测大模型行为并确定最优配置。</p>
+<hr>
+<h3 id="slide-02-认真对待缩放问题taking-scaling-seriously">Slide 02 · 认真对待缩放问题（Taking scaling seriously）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-02.jpg" alt="Slide 02" loading="lazy" /><figcaption>Slide 02</figcaption></figure>
+<p>想象以下真实工程场景：</p>
+<blockquote>
+<p>你的朋友借给你 <strong>10,000 张 NVIDIA B200 GPU</strong>，使用期为一个月，并请你打造一个优秀的开源语言模型。</p>
+</blockquote>
+<p>你会怎么做？</p>
+<ul>
+<li><strong>组建基础设施团队与分布式训练框架</strong>（对应 Assignment 2，A2）</li>
+<li><strong>构建高质量的预训练数据集</strong>（对应 Assignment 4，A4）</li>
+<li><strong>运行一个大模型（但究竟该训练哪一个模型配置？？）</strong> $\leftarrow$ <strong>这正是本讲所处的位置。</strong></li>
+</ul>
+<hr>
+<h3 id="slide-03-缩放并非易事scaling-isnt-easy">Slide 03 · 缩放并非易事（Scaling isn’t easy）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-03.jpg" alt="Slide 03" loading="lazy" /><figcaption>Slide 03</figcaption></figure>
+<p>模型变宽（wide）还是变深（deep）？设置多少个注意力头（heads）？选择哪种非线性激活函数（nonlinearity）？</p>
+<ul>
+<li>图中展示了从 2017 年 Original Transformer、GPT、GPT-2、T5 (11B)、GPT-3 (175B)、mT5、Gopher (280B)、LaMDA、GPT-J、Chinchilla、PaLM (540B)、OPT (175B)、BLOOM (175B)、GPT-NeoX、GPT-4 到 2023 年 LLaMA (65B)、Llama 2 (70B)、Mistral (7B) 的架构配置汇总表，涵盖分词器类型（BPE / SentencePiece）、词表大小、归一化（LayerNorm / RMSNorm）、串行/并行层、Pre-Norm、位置编码（Sine / Absolute / Relative / RoPE / ALiBi）、激活函数（ReLU / GeLU / GeGLU / SwiGLU）、MLP 倍率（$d_{\text{ff}}/d_{\text{model}}$）、层数与隐藏维度等大量自由度。</li>
+<li><strong>核心困惑</strong>：我们固然可以“盲目照搬（cargo cult）”现有开源/前沿语言模型的现成超参数……但最初这些架构配置究竟是如何被优化出来的？</li>
+</ul>
+<hr>
+<h3 id="slide-04-今日主题描述-lm-行为的简洁预测定律">Slide 04 · 今日主题：描述 LM 行为的简洁预测“定律”</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-04.jpg" alt="Slide 04" loading="lazy" /><figcaption>Slide 04</figcaption></figure>
+<p><strong>研究范式</strong>：<strong>缩放定律（Scaling Laws）</strong>是用于预测模型性能的简洁规则。</p>
+<ul>
+<li><strong>过去令人痛苦的做法（Old and unpleasant）</strong>：直接在大模型上调参（试错成本极高）。</li>
+<li><strong>新的（或许过于？）乐观的做法（New (over?) optimism）</strong>：在小模型上调参并拟合规律，然后外推（extrapolate）到大模型上。</li>
+<li><strong>左图（Kaplan+ 2020）</strong>：横轴为计算量 Compute（PetaFLOP/s-days），纵轴为验证损失 Validation Loss，颜色表示参数量（$10^5$ 到 $10^{11}$）。所有不同规模模型的训练曲线下包络线呈现一条清晰的幂律直线：$L = 2.57 \cdot C^{-0.048}$。</li>
+<li><strong>右图（Kaplan+ 2020）</strong>：横轴为非嵌入参数量 Parameters (non-embedding)，纵轴为测试损失 Test Loss，分别绘制了 1 层、2 层、3 层、6 层与 $>6$ 层的曲线。只要层数 $\ge 2$，各条曲线几乎重合在同一条幂律直线上。</li>
+</ul>
+<hr>
+<h2 id="part-1scaling-laws-的历史渊源与理论背景">Part 1：Scaling Laws 的历史渊源与理论背景</h2>
+<h3 id="slide-05-第一部分导览">Slide 05 · 第一部分导览</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-05.jpg" alt="Slide 05" loading="lazy" /><figcaption>Slide 05</figcaption></figure>
+<p><strong>Part 1. 缩放定律的历史与背景（History and background）</strong></p>
+<ul>
+<li>将数据缩放视为<strong>经验样本复杂度（empirical sample complexities）</strong></li>
+<li>理解神经网络随数据规模缩放的早期探索</li>
+</ul>
+<hr>
+<h3 id="slide-06-样本复杂度与收敛速率sample-complexity-and-rates">Slide 06 · 样本复杂度与收敛速率（Sample complexity and rates）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-06.jpg" alt="Slide 06" loading="lazy" /><figcaption>Slide 06</figcaption></figure>
+<p>理论学家长期以来一直在思考“缩放（scaling）”问题：</p>
+<ol>
+<li><strong>有限假设集学习（learning in a finite set of $k$ hypotheses）</strong>：
+\[\epsilon(\hat{h}) \le \left(\min_{h \in H} \epsilon(h)\right) + 2\sqrt{\frac{1}{m}\log\frac{2k}{\delta}}\]
+（引自 CMU 10-701 讲义 <code>lecture16-VC.pdf</code>，经典 PAC 泛化误差上界随样本数 $m$ 以 $O(m^{-1/2})$ 衰减）</li>
+<li><strong>光滑密度的生成建模（generative modeling for smooth densities，Hall, 1989）</strong>：
+在定理 1.5 的假设下，密度估计器 $\hat{p}_n(x_0)$ 的收敛速率为 $\psi_n = n^{-\frac{\beta}{2\beta+1}}$，即存在有限常数 $C$ 使得对所有 $n \ge 1$ 有：
+\[\sup_{p \in \mathcal{P}(\beta, L)} \mathbb{E}_p\left[(\hat{p}_n(x_0) - p(x_0))^2\right] \le C\psi_n^2\]</li>
+</ol>
+<p><strong>理论与实践的鸿沟</strong>：但上述理论结果都是<strong>最坏情况上界（upper bounds）</strong>，而非实际观测到的真实损失数值（realized loss values）。</p>
+<hr>
+<h3 id="slide-07-最早的数据缩放定律论文-1993-年">Slide 07 · 最早的（数据）缩放定律论文 —— 1993 年</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-07.jpg" alt="Slide 07" loading="lazy" /><figcaption>Slide 07</figcaption></figure>
+<p><strong>Cortes, Jackel, Solla, Vapnik, and Denker (1993)</strong>（AT&amp;T 贝尔实验室），发表于 <em>NeurIPS / Learning Curves: Asymptotic Values and Rate of Convergence</em>：</p>
+<ul>
+<li>论文摘要指出：在大规模数据库上训练分类器计算代价高昂，因此需要一种高效且有理论依据的方法，仅利用较小训练集上的表现就能可靠预测分类器在完整训练集上的渐近性能与收敛速率，从而尽早淘汰劣质候选模型。</li>
+<li>论文右上角明确将测试误差与训练误差建模为关于训练集大小 $l$ 的<strong>幂律衰减（power-law decays）</strong>，共同收敛至渐近误差 $a$：
+\[\mathcal{E}_{\text{test}} = a + \frac{b}{l^\alpha} \qquad \text{以及} \qquad \mathcal{E}_{\text{train}} = a - \frac{c}{l^\beta}\]</li>
+<li>右下角图展示了训练集大小 $l$ 从 $2560$ 到 $15360$ 的实测点（实线）与虚线预测曲线（predicted learning curves），<code>test error</code> 从上向下、<code>training error</code> 从下向上共同趋近同一水平渐近线。</li>
+</ul>
+<hr>
+<h3 id="slide-08-数据缩放定律早期历史-banko-amp-brill-2001">Slide 08 · 数据缩放定律早期历史 —— Banko &amp; Brill (2001)</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-08.jpg" alt="Slide 08" loading="lazy" /><figcaption>Slide 08</figcaption></figure>
+<p><strong>随数据规模呈对数-线性缩放（Log-linear scaling with data）[Banko and Brill ‘01]</strong></p>
+<ul>
+<li><strong>Figure 1（混淆词集消歧学习曲线）</strong>：横轴为词数（Millions of Words，对数刻度 $0.1, 1, 10, 100, 1000$），纵轴为测试准确率（Test Accuracy，$0.70 \sim 1.00$）。对比了 Memory-Based、Winnow、Perceptron 与 Naive Bayes 四种算法，所有算法的准确率都随着数据量呈稳步的对数线性提升，且彼此间的相对差距远小于数据量扩大 1000 倍带来的收益。</li>
+<li><strong>论文核心引文</strong>：
+<blockquote>
+<p>“这些结果提示我们，或许应当重新权衡将时间与资金投入到<strong>算法改进</strong>还是<strong>语料库扩建</strong>上。至少在易混淆词消歧这一问题上，所有被测试的学习器在当前领域惯用的语料规模下，均远未接近性能渐近饱和。”</p>
+</blockquote>
+</li>
+</ul>
+<hr>
+<h3 id="slide-09-数据缩放定律早期历史-函数形式的早期检验">Slide 09 · 数据缩放定律早期历史 —— 函数形式的早期检验</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-09.jpg" alt="Slide 09" loading="lazy" /><figcaption>Slide 09</figcaption></figure>
+<p><strong>函数形式的早期实证检验：Kolachina et al. (2012)</strong> —— 数据量与下游机器翻译性能（BLEU 分数）之间的幂律关系：</p>
+<ul>
+<li><strong>左侧曲线图（Curve Fit using Recursive least squares）</strong>：横轴为训练样本量（0 至 $>1.2\times 10^6$），纵轴为 BLEU 分数（$0.14 \sim 0.22$），对比了 6 种候选函数族对实测曲线的拟合外推效果。</li>
+<li><strong>右侧 Table 1（候选曲线族汇总）</strong>：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型名称 (Model)</th>
+<th style="text-align:left">函数公式 (Formula)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">$\text{Exp}_3$</td>
+<td style="text-align:left">$y = c - e^{-ax + b}$</td>
+</tr>
+<tr>
+<td style="text-align:left">$\text{Exp}_4$</td>
+<td style="text-align:left">$y = c - e^{-ax^\alpha + b}$</td>
+</tr>
+<tr>
+<td style="text-align:left">$\text{ExpP}_3$</td>
+<td style="text-align:left">$y = c - e^{(x-b)^\alpha}$</td>
+</tr>
+<tr>
+<td style="text-align:left">$\text{Pow}_3$</td>
+<td style="text-align:left">$y = c - a x^{-\alpha}$</td>
+</tr>
+<tr>
+<td style="text-align:left">$\text{Pow}_4$</td>
+<td style="text-align:left">$y = c - (-ax + b)^{-\alpha}$</td>
+</tr>
+<tr>
+<td style="text-align:left">$\text{ILog}_2$</td>
+<td style="text-align:left">$y = c - (a / \log x)$</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h3 id="slide-10-hestness-et-al-2017现代大规模神经网络缩放研究的开山之作">Slide 10 · Hestness et al. (2017)：现代大规模神经网络缩放研究的开山之作</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-10.jpg" alt="Slide 10" loading="lazy" /><figcaption>Slide 10</figcaption></figure>
+<p><strong>最早的“大规模神经网络”缩放研究：Hestness et al. (2017)</strong></p>
+<p>该工作在机器翻译（MT）、语言模型（LM）与语音识别（Speech）等多个任务上发现了可预测的缩放规律，并提出了经典的缩放形态假说：</p>
+<ul>
+<li><strong>左图（神经机器翻译学习曲线）</strong>：各自独立的模型（208 Hidden 与 512 Hidden）均遵循 $\varepsilon(m) = \alpha m^{\beta_g} + \gamma$（图中拟合为 $\varepsilon_{208}(m) = 41.2 m^{-0.36} + 0.39$ 与 $\varepsilon_{512}(m) = 21.5 m^{-0.30} + 0.32$）；中间图展示每个数据规模下最优拟合模型的包络线（Token Error Rate），遵循纯幂律 $\varepsilon(m) = 3.87 m^{-0.13}$。</li>
+<li><strong>右图（泛化误差随训练集大小变化的经典三段式假说图）</strong>（横纵轴均为对数坐标 Log-scale）：
+<ol>
+<li><strong>小数据区（Small Data Region）</strong>：性能停留在随机/最优猜测误差平台（Best Guess Error）；</li>
+<li><strong>幂律区（Power-law Region）</strong>：泛化误差随数据规模的对数呈稳定的线性下降；</li>
+<li><strong>不可约误差区（Irreducible Error Region）</strong>：受限于数据内在熵与噪声下界，误差最终触及不可约误差平台（Irreducible Error）。</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-11-hestness-et-al-2017-ii极具前瞻性的洞见">Slide 11 · Hestness et al. (2017) II：极具前瞻性的洞见</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-11.jpg" alt="Slide 11" loading="lazy" /><figcaption>Slide 11</figcaption></figure>
+<p>这篇论文在思想上<strong>极其超前于它的时代</strong>：</p>
+<ol>
+<li><strong>“涌现（Emergence）”现象的早期预言</strong>：
+<blockquote>
+<p>尽管小数据集测试可行，但很难确保训练数据大到足以进入幂律学习曲线区域。我们发现，优化器参数化不良或先验/初始化较差的模型会出现“准确率悬崖（accuracy cliffs）”——起初准确率仅与随机最佳猜测相当，直到模型在足够多的数据上训练才进入幂律下降区。研究者在用小数据测试时，必须格外注意如何界定“足够大”的训练集。</p>
+</blockquote>
+</li>
+<li><strong>按算力缩放（Scaling by compute / Computational Limits）</strong>：
+<blockquote>
+<p>一旦确定了适合扩展到更大数据集的模型，下一个瓶颈就是计算速度。虽然训练超大模型在现有系统上可能需耗时数月乃至数年，但可预测的学习曲线与模型尺寸曲线能够反推出达到特定精度所需的<strong>算力预算（compute requirements）</strong>，从而指导我们如何扩展算力基础设施以解锁这些算力受限的应用。</p>
+</blockquote>
+</li>
+<li><strong>速度 = 精度（Speed = accuracy / The Performance-Accuracy Trade-off）</strong>：
+<blockquote>
+<p>许多深度学习软硬件技术（如低精度计算、量化与稀疏模型）会在“模型精度”与“计算速度”之间做权衡（例如牺牲最高达 20% 的精度以换取更高的计算吞吐）。借助学习曲线与模型尺寸缩放律，若算力吞吐的提升能让开发者在更大数据集上训练更大模型，这些损失的精度往往能被轻松弥补回来。</p>
+</blockquote>
+</li>
+</ol>
+<hr>
+<h2 id="part-2神经语言模型llm的缩放行为">Part 2：神经语言模型（LLM）的缩放行为</h2>
+<h3 id="slide-12-第二部分核心问题">Slide 12 · 第二部分核心问题</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-12.jpg" alt="Slide 12" loading="lazy" /><figcaption>Slide 12</figcaption></figure>
+<p><strong>Part 2. 神经网络（LLM）的缩放行为（Neural (LLM) scaling behaviors）</strong></p>
+<ol>
+<li><strong>数据 vs 性能</strong>：是否存在简洁规则来刻画数据规模如何影响模型性能？</li>
+<li><strong>数据 vs 模型大小</strong>：在预算有限时，我们应该在更多数据上训练，还是训练更大的模型？</li>
+<li><strong>超参数 vs 性能</strong>：我们究竟应当如何为最终的大模型设置超参数？</li>
+</ol>
+<hr>
+<h3 id="slide-13-缩放定律多维度上的幂律关系">Slide 13 · 缩放定律：多维度上的幂律关系</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-13.jpg" alt="Slide 13" loading="lazy" /><figcaption>Slide 13</figcaption></figure>
+<p>缩放定律在<strong>多种截然不同的现象</strong>上均成立！</p>
+<ul>
+<li><strong>上方三张经典图（[Kaplan+ 2020]）</strong>：Test Loss 分别对以下三个量在双对数坐标系中呈严格线性关系（幂律）：
+<ul>
+<li><strong>算力（Compute，PF-days, non-embedding）</strong>：下包络线拟合为 $L = (C_{\min} / 2.3 \cdot 10^8)^{-0.050}$</li>
+<li><strong>数据集大小（Dataset Size，tokens）</strong>：$L = (D / 5.4 \cdot 10^{13})^{-0.095}$</li>
+<li><strong>模型参数量（Parameters，non-embedding）</strong>：$L = (N / 8.8 \cdot 10^{13})^{-0.076}$</li>
+</ul>
+</li>
+<li><strong>下方三张图（它们甚至在非标准设定下依然成立）</strong>：
+<ul>
+<li>下游特定任务（如 Word Unscramble 单词重组、Persian QA 波斯语问答）的准确率虽然因存在阈值效应而呈现 Sigmoid 形状（$y = \text{sigmoid}(2.00 x - 6.11)$ 与 $y = \text{sigmoid}(2.32 x - 8.43)$），但对 $\log_{10}(\text{Llama-2-Equiv. FLOPs})$ 的映射依然具有极高可预测性（$\text{MSE}_{\text{test}} \sim 10^{-3}$）。</li>
+<li>Epoch AI 的 <strong>Epoch Capabilities Index (ECI)</strong> 综合能力得分随时间与前沿模型发布（如 LLaMA-65B、GPT-4、Claude 3.5 Sonnet、Gemini 2.5 Pro、o1、GPT-5、Grok 4 等）也呈现出持续可追踪的趋势。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-14-数据-vs-性能什么是数据缩放定律">Slide 14 · 数据 vs 性能：什么是数据缩放定律？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-14.jpg" alt="Slide 14" loading="lazy" /><figcaption>Slide 14</figcaption></figure>
+<p><strong>什么是数据缩放定律（Data scaling law）？</strong></p>
+<ul>
+<li><strong>定义</strong>：将数据规模 $n$ 映射到误差（error）的简洁公式。</li>
+<li><strong>我们对缩放定律的先验预期是什么？</strong>
+如 <strong>[Hestness+ 2017]</strong> 所示，是一条在双对数坐标系下由“最佳猜测误差”平台过渡到“幂律斜坡区”、最终趋近“不可约误差”底线的<strong>单调、类 Logistic（monotonic, logistic-like）曲线</strong>。</li>
+</ul>
+<hr>
+<h3 id="slide-15-语言模型的数据缩放定律核心实证观测">Slide 15 · 语言模型的数据缩放定律：核心实证观测</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-15.jpg" alt="Slide 15" loading="lazy" /><figcaption>Slide 15</figcaption></figure>
+<p>首先看一个来自 <strong>[Kaplan+ 2020]</strong> 的核心实证观测：</p>
+<ul>
+<li><strong>Test Loss 与数据集大小（Dataset Size，tokens）在双对数坐标图（log-log plot）上呈严格线性关系</strong>。</li>
+<li>图中实测曲线（$10^7$ 至 $>10^9$ tokens）与幂律拟合曲线高度吻合：
+\[L = \left(\frac{D}{5.4 \cdot 10^{13}}\right)^{-0.095}\]</li>
+<li>这种形式在物理学与统计学中被称为<strong>“无尺度（Scale-free）”</strong>或<strong>“幂律（Power law）”</strong>关系。</li>
+</ul>
+<hr>
+<h3 id="slide-16-数据缩放定律的概念基础为什么会出现幂律">Slide 16 · 数据缩放定律的概念基础：为什么会出现幂律？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-16.jpg" alt="Slide 16" loading="lazy" /><figcaption>Slide 16</figcaption></figure>
+<ul>
+<li><strong>问题（Q）</strong>：为什么会出现缩放定律？我们知道随着数据增多，误差应当是单调下降的（参考 Hestness 曲线），<strong>但为什么它恰好在 log-log 坐标下是线性 / 幂律的呢？</strong></li>
+<li><strong>回答（A?）</strong>：<strong>估计误差（estimation error）在统计学上天然以多项式速率衰减（decays polynomially）。</strong></li>
+<li>为了直观理解这一看似抽象的答案，我们通过一个具体例子来推导：<strong>例：如果我们的任务是估计一个数据集的均值，它的缩放定律是什么？</strong></li>
+</ul>
+<hr>
+<h3 id="slide-17-玩具示例均值估计toy-example-mean-estimation">Slide 17 · 玩具示例：均值估计（Toy example: mean estimation）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-17.jpg" alt="Slide 17" loading="lazy" /><figcaption>Slide 17</figcaption></figure>
+<ul>
+<li><strong>输入</strong>：$x_1, \dots, x_n \stackrel{\text{i.i.d.}}{\sim} \mathcal{N}(\mu, \sigma^2)$</li>
+<li><strong>任务</strong>：用样本均值估计总体均值 $\hat{\mu} = \frac{\sum_i x_i}{n}$</li>
+<li><strong>误差是多少？</strong> 由标准统计性质直接可得均方误差：
+\[\mathbb{E}\left[(\hat{\mu} - \mu)^2\right] = \frac{\sigma^2}{n}\]</li>
+<li><strong>这就是一条“缩放定律”</strong>：两边取对数得到
+\[\log(\text{Error}) = -\log n + 2\log \sigma\]</li>
+<li><strong>一般化结论</strong>：更普遍地，任何形如 $1/n^\alpha$ 的多项式收敛速率，在 log-log 空间中都是一条斜率为 $-\alpha$ 的直线，即一条缩放定律。</li>
+</ul>
+<hr>
+<h3 id="slide-18-缩放定律的指数一个耐人寻味之谜">Slide 18 · 缩放定律的指数：一个耐人寻味之谜</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-18.jpg" alt="Slide 18" loading="lazy" /><figcaption>Slide 18</figcaption></figure>
+<p><strong>事实</strong>：类似的经典统计推导表明，大多数“经典（classical）”参数模型（如线性回归等）都具有 $\frac{1}{n}$ 的 MSE 缩放速率（或 $n^{-1/2}$ 的误差速率）。这意味着在 log-log 图上，我们理应看到斜率为 $-1$ 的直线：$y = -x + C$。</p>
+<p><strong>然而我们在神经网络缩放定律中实际观测到了什么？</strong></p>
+<ul>
+<li><strong>机器翻译（Machine translation）</strong>：$\varepsilon(m) = 3.87 m^{-0.13}$（指数仅约 $0.13$）</li>
+<li><strong>语音识别（Speech）</strong>：$\varepsilon(m) = 0.95 m^{-0.30}$ 或 $1.36 m^{-0.30}$（指数约 $0.30$）</li>
+<li><strong>语言建模（Language modeling）</strong>：$L = (D / 5.4 \cdot 10^{13})^{-0.095}$（指数仅约 $0.095$）</li>
+</ul>
+<p><strong>疑问</strong>：这与经典统计的 $n^{-1}$ 预测截然不同……为什么会这样呢？</p>
+<hr>
+<h3 id="slide-19-绕道深入非参数学习的缩放定律">Slide 19 · 绕道深入：（非参数）学习的缩放定律</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-19.jpg" alt="Slide 19" loading="lazy" /><figcaption>Slide 19</figcaption></figure>
+<p>神经网络具有逼近任意复杂函数的能力，让我们把这一性质转化为一个非参数估计的直观例子：</p>
+<ul>
+<li><strong>输入</strong>：$x_1, \dots, x_n$ 均匀分布在二维（2D）单位正方形内，$y_i = f(x_i) + \mathcal{N}(0, 1)$</li>
+<li><strong>任务</strong>：估计未知平滑函数 $f(x)$</li>
+<li><strong>方法（直方图/分箱估计）</strong>：将 2D 空间切分为边长为 $n^{-1/4}$ 的小方格（boxes）。</li>
+<li><strong>估计误差是多少？</strong>
+直观来看，总共有 $(1/n^{-1/4})^2 = \sqrt{n}$ 个格子，平均每个格子分到 $n / \sqrt{n} = \sqrt{n}$ 个样本，因此每个格子内局部平均的方差误差为：
+\[\text{Error} \approx \frac{1}{\sqrt{n}} + (\text{其他平滑度偏置项, other smoothness terms})\]</li>
+<li><strong>推广到 $d$ 维空间</strong>：这变成了 $\text{Error} = n^{-1/d}$（若考虑 Lipschitz 函数的最优非参数极小极大速率则为 $n^{-2/(2+d)}$，核心均为指数随维度 $d$ 成反比缩放）。在 log-log 图上即为：
+\[y = -\frac{1}{d} x + C\]</li>
+<li><strong>核心启示（Takeaway）</strong>：灵活的“非参数（nonparametric）”学习天然具有<strong>依赖于数据维度的缩放定律</strong>（维度越高，幂律衰减越缓慢）。</li>
+</ul>
+<hr>
+<h3 id="slide-20-数据缩放定律的内在维度理论intrinsic-dimensionality-theory">Slide 20 · 数据缩放定律的内在维度理论（Intrinsic dimensionality theory）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-20.jpg" alt="Slide 20" loading="lazy" /><figcaption>Slide 20</figcaption></figure>
+<p><strong>Bahri et al. (2021)</strong> 等研究者提出了如下理论解释：</p>
+<ol>
+<li>缩放定律源自学习过程中的多项式收敛速率 $\frac{1}{n^\alpha}$；</li>
+<li>一些学者认为，幂律斜率 $\alpha$ 与数据的<strong>内在维度（intrinsic dimensionality）</strong> $d$ 密切相关（如图中在 Teacher-Student、CIFAR-10、CIFAR-100、SVHN、FashionMNIST、MNIST 等数据集上绘制了 $4/\alpha_D$ 与内在维度估计值 Dimension 的相关性，并给出 $4/\alpha_D$ 与 $2/\alpha_D$ 两条参考斜线）。</li>
+</ol>
+<p><strong>但需保持审慎</strong>：目前对高维真实数据“内在维度”的估计方法本身非常粗糙（sketchy），因此这一理论远非滴水不漏（not airtight）。</p>
+<hr>
+<h3 id="slide-21-其他数据缩放定律超越纯数据量">Slide 21 · 其他数据缩放定律：超越纯数据量</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-21.jpg" alt="Slide 21" loading="lazy" /><figcaption>Slide 21</figcaption></figure>
+<p>到目前为止我们讨论的是“数据规模（dataset size）如何影响性能”。一个紧随其后的关键工程问题是：<strong>数据集的构成（composition）如何影响性能？</strong></p>
+<p>这对应着以下三大实践问题：</p>
+<ul>
+<li><strong>利用小规模模型挑选最优的数据混合配比（data mixture）</strong></li>
+<li><strong>决定是否应当重复使用数据（data repetition）</strong></li>
+<li><strong>将二者结合，在数据质量与重复率（repetition rate）之间取得平衡</strong></li>
+</ul>
+<hr>
+<h3 id="slide-22-进阶数据缩放定律分布偏移distribution-shift">Slide 22 · 进阶数据缩放定律：分布偏移（Distribution shift）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-22.jpg" alt="Slide 22" loading="lazy" /><figcaption>Slide 22</figcaption></figure>
+<p>针对“数据集构成如何影响性能”的问题，<strong>[Hashimoto 2021]</strong> 给出了一个清晰的实证与理论回答：</p>
+<ul>
+<li><strong>结论（A）</strong>：<strong>数据配比主要影响幂律曲线的截距/偏移量（offset），而不改变其斜率（slope）。</strong></li>
+<li><strong>左图</strong>：横轴为训练数据规模（Training data size），纵轴为超额误差（Excess error）。不同数据配比比例 $q \in \{0.00, 0.22, 0.56\}$ 在 log-log 图上对应三条<strong>相互平行</strong>的直线——斜率相同，仅上下平移。</li>
+<li><strong>右图（Expected error intercept）</strong>：横轴为某一数据源的占比（Data source proportion，0.0 到 1.0），纵轴为对数截距 $\log C(q)$，呈明显的 U 型曲线，在混合比例约 $0.45\sim 0.55$ 时取得最低误差截距（单一数据源 $0.0$ 或 $1.0$ 时均显著恶化）。</li>
+<li><strong>意义</strong>：这类“分布偏移”缩放定律定量揭示了<strong>收集多样化数据（diverse data）的重要性</strong>。</li>
+</ul>
+<hr>
+<h3 id="slide-23-实践困境通过缩放律筛选数据配比并不容易">Slide 23 · 实践困境：通过缩放律筛选数据配比并不容易</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-23.jpg" alt="Slide 23" loading="lazy" /><figcaption>Slide 23</figcaption></figure>
+<p>在真实工程实践中，利用缩放律自动选择数据混合配比极具挑战性：</p>
+<ul>
+<li><strong>自然想法 —— 构建数据混合缩放定律（左图：Ye et al., <em>Data Mixing Laws</em>）</strong>：
+设计三步外推管线——先在小模型、少步数、已观测配比上采样，再分别沿着①训练步数缩放律（Training Step Laws）、②模型大小缩放律（Model Size Laws）与③数据混合定律（Data Mixing Laws）进行三维曲面拟合，预测目标大模型、大步数及未见配比下的最小损失。</li>
+<li><strong>实证评估的朴素发现（右图：Magnusson et al., <em>DataDecide</em>）</strong>：
+系统评估了用小实验预测“哪个预训练数据集更好”的决策准确率（Decision Accuracy）。结果显示在 150M 参数规模上预训练对比 25 个数据集，预测 1B 模型上的两两优劣排序约有 80% 的准确率；而在极小算力（$<10^{-4}$ 目标算力）下预测准确率接近随机猜测。结论往往退化为：如果算力允许，直接在目标尺度允许的较大代理模型上挑选表现最好的数据集（just take the best small dataset）。</li>
+</ul>
+<hr>
+<h3 id="slide-24-数据重复下的缩放定律scaling-laws-under-data-repetition">Slide 24 · 数据重复下的缩放定律（Scaling laws under data repetition）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-24.jpg" alt="Slide 24" loading="lazy" /><figcaption>Slide 24</figcaption></figure>
+<p>在现实中，高质量的独立语料库规模总是有限的——<strong>重复训练样本会如何影响缩放定律？</strong></p>
+<p>本页引用 Muennighoff et al. (2023) 的经典论文 <strong><em>Scaling Data-Constrained Language Models</strong></em>：</p>
+<ul>
+<li><strong>核心有效数据量公式</strong>：
+\[D' = U_D + U_D R_D^* \left(1 - e^{-\frac{R_D}{R_D^*}}\right)\]
+其中：
+<ul>
+<li>$D'$ = <strong>有效数据量（Effective data）</strong></li>
+<li>$U_D$ = <strong>唯一/去重后的 Token 数（Unique tokens）</strong></li>
+<li>$R_D^*$ = <strong>常数</strong>（特征衰减阈值，经验值通常约为 $15$ 左右）</li>
+<li>$R_D$ = <strong>重复轮数/次数（Repetition，即 Epoch 数减 1 或总暴露倍数相关项）</strong></li>
+</ul>
+</li>
+<li><strong>左图（Return on compute when repeating）</strong>：
+<ul>
+<li>重复训练高达 <strong>$\approx 4$ 个 epochs</strong> 时，其效果几乎与全新数据一样好（虚线与实线几乎贴合）；</li>
+<li>超过 4 epochs 后，更多重复带来<strong>急剧递减的收益（rapidly diminishing returns）</strong>；</li>
+<li>到 <strong>40 epochs</strong> 时，继续重复数据几乎毫无价值（曲线完全趋平）。</li>
+</ul>
+</li>
+<li><strong>右图（Allocating compute when repeating）</strong>：在固定 $10^{22}$ FLOPs 预算下，若不考虑重复衰减（黑线），会得出 $8.67\text{B}$ 参数 + $178\text{B}$ tokens（7.1 epochs）的配比（Loss 2.376）；而计入数据约束缩放律后（红橙色前沿），应当缩减模型参数量至 $6.34\text{B}$ 并分配更多训练步数至 $242\text{B}$ tokens（9.7 epochs），从而取得更优的 Loss（2.359）。</li>
+</ul>
+<hr>
+<h3 id="slide-25-无算力上限设定下的缩放定律compute-unbounded-settings">Slide 25 · 无算力上限设定下的缩放定律（Compute unbounded settings）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-25.jpg" alt="Slide 25" loading="lazy" /><figcaption>Slide 25</figcaption></figure>
+<p>引用斯坦福团队论文 <strong><em>Pre-training under infinite compute</strong></em>（Kim, Kotha, Liang, Hashimoto），强调两条关键工程警示：</p>
+<ol>
+<li><strong>盲目套用缩放定律可能会“失效/崩溃（break）”</strong>（见左图与中图）：
+<ul>
+<li><strong>左图（Increasing epoch count）</strong>：当在固定数据集上不断增加 epoch 数（1 到 128 epochs）并调节学习率时，Loss 并非单调下降或持平，而是在超过 8 epochs 后<strong>急剧反弹恶化</strong>（过拟合崩溃，从 3.8 恶化到接近 5.0）；</li>
+<li><strong>中图（Increasing parameter count）</strong>：当唯一数据量固定、仅增大模型参数量（150M $\to$ 1.4B）时，Loss 在 600M 之后停滞甚至轻微变差，不再遵循标准幂律下降。</li>
+</ul>
+</li>
+<li><strong>缩放定律只是特定训练配方下的“下界（lower bounds）”——通过改进方法你总有可能做得更好</strong>（见右图）：
+<ul>
+<li>跨越不同种子 Token 量 $D$（209M $\to$ 1.67B），标准配方（Standard recipe）拟合为 $1.30/D^{0.23} + 1.89$；采用正则化渐近线（Regularized asymptotes）可降至 $1.03/D^{0.23} + 1.96$；而采用集成渐近线（Ensemble asymptotes）则进一步大幅降低截距至 $0.88/D^{0.24} + 1.90$。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h3 id="slide-26-考虑数据有限性时的数据筛选缩放律">Slide 26 · 考虑数据有限性时的数据筛选缩放律</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-26.jpg" alt="Slide 26" loading="lazy" /><figcaption>Slide 26</figcaption></figure>
+<p>引用 Goyal, Maini, Lipton, Raghunathan, Kolter 的 <strong><em>Scaling Laws for Data Filtering—Data Curation cannot be Compute Agnostic</strong></em>：</p>
+<p>既然重复数据的边际价值更低，<strong>数据筛选（data selection/filtering）策略就必须随算力规模自适应调整（adaptive to scale）！</strong></p>
+<ul>
+<li><strong>左侧机制图解</strong>：Web 数据质量是不均匀的（质量由高到低分为 E、D、C、A、B、F 池）。当过滤极其严格、仅保留最高质量池 E 时，一旦总训练 Token 预算超过池 E 的容量，模型就不得不在 Epoch 2、Epoch 3 重复消费池 E（效用下降），此时质量-数量权衡（Quality-Quantity Tradeoff, QQT）要求纳入次高质量池（E+D 甚至 E+D+C）。</li>
+<li><strong>右侧实测与预测曲线（ImageNet-1k 估计误差 vs 已训练总样本数）</strong>：
+<ul>
+<li><strong>小算力（Small Compute）</strong>：高度激进的过滤（仅用最高质量子集 Bucket E）最优；</li>
+<li><strong>中等算力（Medium Compute）</strong>：适度激进的过滤（E+D）反超；</li>
+<li><strong>大算力（Large Compute）</strong>：更温和、宽松的过滤以换取足够大的去重样本池（E+D+C）最终胜出。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-27-小结数据缩放定律">Slide 27 · 小结：数据缩放定律</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-27.jpg" alt="Slide 27" loading="lazy" /><figcaption>Slide 27</figcaption></figure>
+<p><strong>数据缩放定律回顾（Recap: data scaling laws）</strong></p>
+<ul>
+<li>对数数据规模（$\log D$）与对数误差（$\log \text{Error}$）之间存在极其显著的<strong>线性关系</strong>；</li>
+<li>该现象跨越不同领域（文本、语音、翻译、图像）与不同模型架构普遍成立；</li>
+<li><strong>理论理解</strong>：与统计泛化界类似（可通过均值估计与非参数分箱的 $n^{-1/d}$ 速率直观理解）；</li>
+<li><strong>工程应用</strong>：直接指导预训练数据的采集、去重、混合配比与算力自适应过滤策略。</li>
+</ul>
+<hr>
+<h3 id="slide-28-面向模型工程的缩放定律scaling-laws-for-model-engineering">Slide 28 · 面向模型工程的缩放定律（Scaling laws for model engineering）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-28.jpg" alt="Slide 28" loading="lazy" /><figcaption>Slide 28</figcaption></figure>
+<p>现在进入开篇承诺的核心议题：<strong>模型缩放（model scaling）！</strong></p>
+<ul>
+<li><strong>核心动机</strong>：我们如何高效设计超大规模语言模型？
+<ul>
+<li>架构抉择：LSTM 还是 Transformer？</li>
+<li>优化器抉择：Adam 还是 SGD？</li>
+</ul>
+</li>
+<li><strong>资源分配决策</strong>：在有限资源下如何权衡？
+<ul>
+<li>将模型训练得更久（train longer）还是训练更大的模型（train bigger）？</li>
+<li>去收集更多数据还是去购买/租用更多 GPU？</li>
+</ul>
+</li>
+<li>缩放定律为回答上述问题提供了一套简洁的定量流程。</li>
+</ul>
+<hr>
+<h3 id="slide-29-超参数设计问题清单">Slide 29 · 超参数设计问题清单</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-29.jpg" alt="Slide 29" loading="lazy" /><figcaption>Slide 29</figcaption></figure>
+<p>接下来我们将在经典的 <strong>Kaplan et al. (2020)</strong> 缩放论文语境下，逐一审视以下关键设计选择：</p>
+<ul>
+<li><strong>模型架构（Architecture）</strong></li>
+<li><strong>优化器（Optimizer）</strong></li>
+<li><strong>宽高比 / 深度（Aspect ratio / depth）</strong></li>
+<li><strong>批大小（Batch size）</strong></li>
+<li>（以及后续补充的 <strong>学习率与 $\mu\text{P}$</strong>）</li>
+</ul>
+<hr>
+<h3 id="slide-30-1-架构选择transformers-vs-lstms">Slide 30 · 1. 架构选择：Transformers vs LSTMs</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-30.jpg" alt="Slide 30" loading="lazy" /><figcaption>Slide 30</figcaption></figure>
+<p><strong>问题（Q）</strong>：Transformer 比 LSTM 更好吗？</p>
+<ul>
+<li><strong>蛮力做法（Brute force way）</strong>：花数千万美元去从头训练一个 GPT-3 规模的 LSTM。</li>
+<li><strong>缩放定律做法（Scaling law way）[Kaplan+ 2020/2021]</strong>：
+在横轴为非嵌入参数量（$10^5 \sim 10^9$）、纵轴为 Test Loss 的双对数图上，在中小规模下对比 Transformer 与不同层数（1、2、4 层）的 LSTM。可以看到，<strong>Transformer 不仅在整个可测参数区间上以更低的截距（offset）一致领先于 LSTM，且在较大参数量处展现出更陡峭的斜率优势</strong>——从而在小算力阶段就能以极低成本确立跨尺度胜出结论。</li>
+</ul>
+<hr>
+<h3 id="slide-31-1-多种架构的跨尺度缩放对比tay-et-al-2022">Slide 31 · 1. 多种架构的跨尺度缩放对比（Tay et al., 2022）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-31.jpg" alt="Slide 31" loading="lazy" /><figcaption>Slide 31</figcaption></figure>
+<p><strong>跨架构缩放研究（Cross-architecture scaling in Tay et al. 2022）</strong>：</p>
+<ul>
+<li>图中横轴为 FLOPs，纵轴为负对数困惑度（Negative Log-Perplexity，越高越好），对比了 11 种主流架构变体在不同规模（Tiny、Mini、Small、Base、Large、XL）下的缩放轨迹，包括：(a) ALBERT、(b) DConv、(c) Evolved Transformer、(d) Funnel Transformer、(e) Transformer-GLU、(f) LConv、(g) MLP Mixer、(h) MoS Transformer、(i) Performer、(j) Switch Transformer、(k) Universal Transformer。</li>
+<li><strong>核心发现</strong>：不同架构的缩放曲线存在显著差异（例如某些在小尺度下看似不错的架构如 Performer、ALBERT 在放大算力后显著落后，且不同架构的斜率并不相同），表明在评估架构创新时必须考察其<strong>跨算力尺度的缩放轨迹</strong>，而不能只看单点尺度下的消融实验。</li>
+</ul>
+<hr>
+<h3 id="slide-32-2-优化器选择adam-vs-sgd">Slide 32 · 2. 优化器选择：Adam vs SGD</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-32.jpg" alt="Slide 32" loading="lazy" /><figcaption>Slide 32</figcaption></figure>
+<p><strong>问题</strong>：Adam 与 SGD 在缩放趋势上表现如何？</p>
+<p>引自 <strong>[Hestness+ 2017]</strong>（注：该研究发表于 2017 年，早于 Transformer 普及时代，实验模型 RHN 为 Recurrent Highway Networks 深度循环高速网络）：</p>
+<ul>
+<li>横轴为训练集字符数（对数坐标，$2^{19} \sim 2^{27}$），纵轴为最小验证损失（对数坐标）。</li>
+<li>拟合趋势线分别为：
+<ul>
+<li>Depth-10 RHNs + SGD：$\varepsilon(m) = 5.37 m^{-0.094}$</li>
+<li>Depth-10 RHNs + Adam：$\varepsilon(m) = 5.25 m^{-0.095}$</li>
+</ul>
+</li>
+<li>两条曲线斜率几乎完全一致（$-0.094$ vs $-0.095$），但 Adam 以更低的常数项（偏移优势）稳定领先于 SGD，体现为在达到同等损失时所需的数据/计算倍增优势。</li>
+</ul>
+<hr>
+<h3 id="slide-33-3-深度与宽度网络层数的影响">Slide 33 · 3. 深度与宽度：网络层数的影响</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-33.jpg" alt="Slide 33" loading="lazy" /><figcaption>Slide 33</figcaption></figure>
+<p><strong>问题</strong>：在参数总量固定时，网络“更深”还是“更宽”会造成巨大差异吗？</p>
+<p>观察来自 Kaplan et al. (2020) 的实验曲线（横轴为非嵌入参数量 $10^3 \sim 10^9$，纵轴为 Test Loss）：</p>
+<ul>
+<li><strong>1 层与 2 层之间存在巨大差距</strong>（1 Layer 曲线明显高出一截，表达能力严重受限）；</li>
+<li><strong>在 $10^7$ 参数量以下，增加更多层数（3 层、6 层、$>6$ 层）的收益急剧递减</strong>，各条曲线几乎完全重合在同一条包络线上。</li>
+</ul>
+<hr>
+<h3 id="slide-34-3-深度宽度及其他-transformer-超参数kaplan-figure-5">Slide 34 · 3. 深度/宽度及其他 Transformer 超参数（Kaplan Figure 5）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-34.jpg" alt="Slide 34" loading="lazy" /><figcaption>Slide 34</figcaption></figure>
+<p><strong>问题</strong>：诸如模型宽高比（aspect ratio）等超参数是否强烈依赖于规模？</p>
+<p>图中展示了 <strong>[Kaplan+ 2020] Figure 5</strong> 的三组消融（纵轴均为相对于基线拟合 $L(N)$ 的损失增幅 Loss Increase，0% 到 10%）：</p>
+<ol>
+<li><strong>前馈网络比例（Feed-Forward Ratio $d_{\text{ff}} / d_{\text{model}}$，50M 参数）</strong>：在 $1\sim 4$ 附近几乎无损失变化（标准选择 $d_{\text{ff}} = 4 d_{\text{model}}$ 处于平坦最优盆地内），仅当比例过大（如 $>10$）时损失才明显上升；</li>
+<li><strong>宽高比（Aspect Ratio $d_{\text{model}} / n_{\text{layer}}$，涵盖 50M、274M、1.5B 三个尺度）</strong>：在高达 <strong>40 倍</strong>的宽高比变化范围内（大约 $10 \sim 400$），所有模型表现都非常相近（例如 $(n_{\text{layer}}, d_{\text{model}}) = (6, 4288)$ 的浅宽模型与 GPT-2 的 $(48, 1600)$ 深窄模型相比，损失差异仅在 3% 以内）；</li>
+<li><strong>注意力头维度（Attention Head Dimension $d_{\text{model}} / n_{\text{head}}$，25M 参数）</strong>：在宽泛范围内仅造成不到 $1\%$ 的微小损失波动（约 $22\%$ 的额外算力即可完全补偿 $1\%$ 的损失上升）。</li>
+</ol>
+<hr>
+<h3 id="slide-35-3-深度宽度但并非所有参数都生而平等">Slide 35 · 3. 深度/宽度：但并非所有参数都生而平等</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-35.jpg" alt="Slide 35" loading="lazy" /><figcaption>Slide 35</figcaption></figure>
+<p>我们一直泛泛地讨论“参数量 $N$”，但<strong>并非所有参数在缩放中扮演相同角色！</strong></p>
+<p>对比左右两张图（横轴分别为包含嵌入层参数 <code>Parameters (with embedding)</code> 与排除嵌入层参数 <code>Parameters (non-embedding)</code>）：</p>
+<ul>
+<li>当<strong>包含嵌入层参数</strong>（左图）时，0 层模型（纯词嵌入/线性预测）与 1 层、2 层、6 层模型之间分裂出完全不同的曲线，且在较小参数量下出现严重弯曲，不再是统一的直线；</li>
+<li>当<strong>排除嵌入层参数</strong>（右图）时，只要层数 $\ge 2$，不同深度的模型几乎完美坍缩（collapse）到同一条幂律直线上！</li>
+<li><strong>结论</strong>：嵌入层参数（Embedding layer parameters）的行为规律与 Transformer 主体线性层不同。</li>
+<li><strong>相关前沿</strong>：近期针对混合专家模型（Mixture-of-Experts, MoEs）缩放定律的研究也同样在探讨“参数价值不等价”的问题。</li>
+</ul>
+<hr>
+<h3 id="slide-36-补充说明参数的价值moe-中的参数与稀疏度">Slide 36 · 补充说明：“参数的价值”（MoE 中的参数与稀疏度）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-36.jpg" alt="Slide 36" loading="lazy" /><figcaption>Slide 36</figcaption></figure>
+<p>在 MoE 模型中，参数总量 $N$ 与前向激活参数量 $N_a$（Active Parameters）发生分离，参数缩放行为也随之改变。</p>
+<p>本页引用 Apple &amp; MIT 团队论文 <strong><em>Parameters vs FLOPs: Scaling Laws for Optimal Sparsity for Mixture-of-Experts Language Models</strong></em>（Abnar, Shah, Busbridge, Ali, Susskind, Thilak）：</p>
+<ul>
+<li><strong>左图（Optimal Total Parameters $N^*$）</strong>：固定算力预算下，随着 MoE 稀疏度 $S$（从 $0\%$ 稠密到 $95\%$ 高稀疏）提高，最优总参数量 $N^*$ 不断向右移动（从 $\sim 1\text{B}$ 增至 $\sim 10\text{B}$），同时最低预训练损失 $L$ 持续大幅下降；</li>
+<li><strong>中图（Optimal Active Parameters $N_a^*$）</strong>：相反，随着稀疏度 $S$ 提高，单 token 激活参数量 $N_a^*$ 反而向更小值移动（从 $\sim 1\text{B}$ 降至 $\sim 500\text{M}$）；</li>
+<li><strong>右图（3D IsoFLOP 曲面）</strong>：在固定 FLOPs 下同时刻画了主动参数 $N_{\text{active}}$、MoE 稀疏度 $S$ 与损失 $\mathcal{L}$ 之间的三维凹面关系。</li>
+</ul>
+<hr>
+<h3 id="slide-37-4-批大小临界批大小critical-batch-size">Slide 37 · 4. 批大小：临界批大小（Critical batch size）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-37.jpg" alt="Slide 37" loading="lazy" /><figcaption>Slide 37</figcaption></figure>
+<p>引自 OpenAI 经典论文 <strong><em>An Empirical Model of Large-Batch Training</strong></em>（McCandlish, Kaplan, Amodei, 2018）：</p>
+<ul>
+<li><strong>批大小（Batch size）</strong>在超过某一阈值后会出现强烈的收益递减（diminishing returns）。</li>
+<li><strong>左图直观解释</strong>：在小批量（Smaller batch，红色）下，单步随机梯度方差较大（红叉偏离），但几乎每条样本都带来有效方向信息；在大批量（Larger batch，蓝色）下，梯度的信噪比极高（几乎精确指向真实梯度方向），但同一批内后续新增样本高度冗余，无法进一步等比例加速收敛。</li>
+<li><strong>右图（Predicted Training Speed）</strong>：横轴为归一化批大小 $B / \mathcal{B}$（Batch Size / Noise Scale），纵轴为归一化训练速度 $\epsilon_{\text{opt}}(B) / \epsilon_{\max}$。在 $B \ll \mathcal{B}$ 区域处于<strong>完美线性缩放区（Perfect scaling）</strong>——批大小翻倍则所需步数减半；而在 $B \gg \mathcal{B}$ 区域进入<strong>无效缩放区（Ineffective scaling）</strong>——继续增大批大小几乎不再减少所需优化步数，只是白白浪费算力。</li>
+<li><strong>临界批大小（Critical batch）</strong>：出现显著收益递减前的最小样本数阈值（具体数学定义见下一页）。</li>
+</ul>
+<hr>
+<h3 id="slide-38-4-临界批大小的精确定义">Slide 38 · 4. 临界批大小的精确定义</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-38.jpg" alt="Slide 38" loading="lazy" /><figcaption>Slide 38</figcaption></figure>
+<p><strong>更精确地说，什么是临界批大小（Critical batch size）？</strong></p>
+<p>实验测量流程：</p>
+<ol>
+<li>选定一个目标损失值（target loss），在不同批大小 $B$ 上进行训练并扫描（sweep over batches）；</li>
+<li>记录达到该目标损失所需的 <strong>(1) 优化步数 $S$（Steps needed）</strong> 与 <strong>(2) 样本总量 $E = B \cdot S$（Examples needed）</strong>。</li>
+</ol>
+<p>实证曲线近似遵循如下双曲线权衡方程：
+\[\left(\frac{S}{S_{\min}} - 1\right) = \left(\frac{E}{E_{\min}} - 1\right)^{-1}\]
+其中 $S_{\min}$ 是无穷大批大小（纯真实梯度）下所需的理论最少步数，$E_{\min}$ 是极小批大小（批大小趋近于 1）下所需的理论最少样本数。通过拟合得到 $S_{\min}$ 与 $E_{\min}$ 后，定义<strong>临界批大小</strong>：
+\[\mathcal{B}_{\text{crit}} = \frac{E_{\min}}{S_{\min}}\]</p>
+<ul>
+<li><strong>物理意义</strong>：当取 $B = \mathcal{B}_{\text{crit}}$ 时，方程左右两项均为 $1$，即 $S = 2 S_{\min}$ 且 $E = 2 E_{\min}$，从而在“训练时间（步数）”与“计算效率（总样本量）”之间取得均衡（约为各自理论最优值的 2 倍）。</li>
+<li><strong>理论联系</strong>：McCandlish 等人证明，这一经验噪音尺度 $\mathcal{B}_{\text{noise}}$ 在理论上近似等于<strong>梯度协方差矩阵的迹与真实梯度模长平方之比</strong>：$\mathcal{B}_{\text{noise}} \approx \frac{\text{Tr}(\Sigma)}{\|G\|^2}$。</li>
+</ul>
+<hr>
+<h3 id="slide-39-4-批大小临界批大小与目标损失的关系">Slide 39 · 4. 批大小：临界批大小与目标损失的关系</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-39.jpg" alt="Slide 39" loading="lazy" /><figcaption>Slide 39</figcaption></figure>
+<p><strong>核心规律：目标损失越小（训练越深入），临界批大小越大！</strong></p>
+<ul>
+<li><strong>上方实证图（Critical Batch Size vs. Performance，Kaplan+ 2020）</strong>：横轴为 WebText2 训练损失 $L$（从左到右逐渐减小：$10^1 \to 6 \to 4 \to 3$），纵轴为临界批大小（Tokens，$10^3 \sim 10^6$）。无论对于 $N=3\text{M}$ 还是 $N=85\text{M}$ 的模型，实测 $\mathcal{B}_{\text{crit}}$ 与梯度噪声尺度点（绿点）几乎完全独立于模型参数量 $N$，而是沿着同一条幂律直线随损失单调上升：
+\[\mathcal{B}_{\text{crit}}(L) \approx 2.1 \times 10^8 \text{ tokens} \cdot L^{-4.8}\]</li>
+<li><strong>下方算力折算公式</strong>：
+\[C_{\min}(C) \equiv \frac{C}{1 + B / \mathcal{B}_{\text{crit}}(L)}\]
+含义是：只有当实际批大小 $B \ll \mathcal{B}_{\text{crit}}$ 时，实际消耗算力 $C$ 才近似等于达到该损失所需的最小有效算力 $C_{\min}$；若 $B > \mathcal{B}_{\text{crit}}$，算力效率就会打折扣（例如在 $B = \mathcal{B}_{\text{crit}}$ 时有效算力减半，需要 2 倍算力才能达到同一目标损失）。</li>
+</ul>
+<hr>
+<h3 id="slide-40-5-学习率mutextp-与尺度感知的学习率选择">Slide 40 · 5. 学习率：$\mu\text{P}$ 与尺度感知的学习率选择</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-40.jpg" alt="Slide 40" loading="lazy" /><figcaption>Slide 40</figcaption></figure>
+<p>如果我们天真地放大模型宽度，<strong>最优学习率会随模型规模发生剧烈漂移（optimum shifts）</strong>！我们需要<strong>尺度感知（scaling-aware）</strong>的初始化方差与学习率缩放策略（Yang et al. 2022, Yao et al. 2024）。</p>
+<ul>
+<li><strong>左图对比（Standard Practice vs. Our Work，$\mu\text{P}$）</strong>：
+<ul>
+<li>在标准参数化（Standard Practice）下，宽度从 128 放大到 8192 时，最优学习率 $\log_2(\text{LR})$ 不断向左漂移（从 $-10$ 移至 $-16$ 附近），且放大学习率会迅速发散崩溃；</li>
+<li>在最大更新参数化（<strong>$\mu\text{P}$, Maximal Update Parametrization</strong>）下，所有宽度的损失谷底<strong>稳定对齐在同一学习率处（optimum stable）</strong>，从而实现从窄模型向超宽模型的超参数零样本迁移（第 11 讲将深入展开 $\mu\text{P}$）。</li>
+</ul>
+</li>
+<li><strong>右表（Table 2：将模型 $M$ 宽度放大 $r$ 倍得到 $M'$ 时的 $\mu\text{P}$ 缩放规则）</strong>：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">超参数 (权重类型)</th>
+<th style="text-align:center">基准模型 $M$</th>
+<th style="text-align:center">放大 $r$ 倍模型 $M' \sim r$</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">AdamW 学习率 (matrix-like 矩阵参数)</td>
+<td style="text-align:center">$l$</td>
+<td style="text-align:center">$l / r$</td>
+</tr>
+<tr>
+<td style="text-align:left">AdamW 学习率 (others 其他参数，如向量/Embedding)</td>
+<td style="text-align:center">$l$</td>
+<td style="text-align:center">$l$</td>
+</tr>
+<tr>
+<td style="text-align:left">初始化方差 (matrix-like)</td>
+<td style="text-align:center">$\sigma$</td>
+<td style="text-align:center">$\sigma / r$</td>
+</tr>
+<tr>
+<td style="text-align:left">初始化方差 (others)</td>
+<td style="text-align:center">$\sigma$</td>
+<td style="text-align:center">$\sigma$</td>
+</tr>
+<tr>
+<td style="text-align:left">乘子 Multiplier (output 输出层 <code>lm_head</code>)</td>
+<td style="text-align:center">$\tau$</td>
+<td style="text-align:center">$\tau / r$</td>
+</tr>
+<tr>
+<td style="text-align:left">乘子 Multiplier (others)</td>
+<td style="text-align:center">$\tau$</td>
+<td style="text-align:center">$\tau$</td>
+</tr>
+</tbody>
+</table></div>
+<p>（注：表中“matrix-like”指随宽度趋于无穷时有 2 个维度同时趋于无穷的二维权重张量如隐藏层全连接矩阵；若无穷维数为 1 或 0，包括 Embedding 层，则归入“others”类；输出层指将无穷维映射到有限词表维度的 <code>lm_head</code>。）</p>
+<hr>
+<h3 id="slide-41-警示下游任务的缩放行为可能截然不同">Slide 41 · 警示：下游任务的缩放行为可能截然不同</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-41.jpg" alt="Slide 41" loading="lazy" /><figcaption>Slide 41</figcaption></figure>
+<p>引自 <strong>Tay et al. (2023)</strong>：</p>
+<ul>
+<li><strong>迄今为止的图景</strong>：语言模型预训练损失的缩放具有高度可预测性，且主要取决于参数规模（而不太挑剔具体的深宽形态）；</li>
+<li><strong>关键陷阱（Catch）</strong>：<strong>下游任务（downstream）的缩放行为往往要不可预测得多！</strong></li>
+<li><strong>对比双图（均以参数量 Params 为横轴）</strong>：
+<ul>
+<li><strong>左图（预训练上游指标：Negative Log-Perplexity）</strong>：十余种不同深宽配置（如 NL24、NL32、NL36、Large、NL32-LG、NL8-XL、NL6-XXL、NL12-XXL、NL32-XL、NL6-XXXL、NL12）几乎全部沿着一条单调递增的紧密斜线排列（预训练困惑度完美随参数量改善）；</li>
+<li><strong>右图（下游评测指标：SuperGLUE Accuracy）</strong>：同一批模型完全散落分布！例如同样约 $4\text{B}$ 参数下，更深的 <code>NL32-XL</code> 达到了近 $80\%$ 准确率，而更浅宽的 <code>NL6-XXXL</code> 即使参数更多却跌到了约 $75.2\%$，甚至低于许多小模型。这说明上游交叉熵损失并不能唯一决定全部下游迁移表现，架构形态（如适当深度）对下游任务依然重要。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-42-令人惊讶的核心结论超参数缩放设计流程">Slide 42 · 令人惊讶的核心结论：超参数缩放设计流程</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-42.jpg" alt="Slide 42" loading="lazy" /><figcaption>Slide 42</figcaption></figure>
+<p><strong>令人惊讶的结论</strong>：大语言模型上的超参数效果<strong>可以在正式大模型训练之前就被准确预测！</strong> 涵盖：</p>
+<ul>
+<li>优化器选择（Optimizer choice）</li>
+<li>模型深度（Model depth）</li>
+<li>架构选择（Architecture choice）</li>
+</ul>
+<p><strong>基于缩放定律的标准模型设计流程（3 步法）</strong>：</p>
+<ol>
+<li><strong>训练若干个小规模模型</strong>（跨越多个小的算力/规模梯度）；</li>
+<li><strong>建立各自的缩放定律</strong>（例如分别拟合 Adam 与 SGD 的缩放曲线）；</li>
+<li><strong>依据缩放定律在目标大算力处的预测结果，直接选定最优超参数与架构配置</strong>。</li>
+</ol>
+<hr>
+<h2 id="算力-数据联合权衡kaplan-vs-chinchilla-与-isoflop">算力-数据联合权衡：Kaplan vs Chinchilla 与 IsoFLOP</h2>
+<h3 id="slide-43-缩放定律的重要应用模型大小-vs-数据量联合缩放">Slide 43 · 缩放定律的重要应用：模型大小 vs 数据量联合缩放</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-43.jpg" alt="Slide 43" loading="lazy" /><figcaption>Slide 43</figcaption></figure>
+<p><strong>核心问题（Q）</strong>：我们需要更多数据，还是更大的模型？</p>
+<ul>
+<li>显然，将海量数据喂给极小的模型会造成严重的浪费（右上图：参数量 $393.2\text{K}$、$3\text{M}$ 等小模型在 $10^8\text{–}10^9$ tokens 后损失便彻底停滞瓶颈；只有大模型如 $708\text{M}$ 才能持续消化 $10^{10}$ tokens）。</li>
+<li><strong>联合数据-模型缩放定律（Joint data-model scaling laws）</strong>同时刻画二者的交互作用：
+<ul>
+<li><strong>来自 Rosenfeld et al. (2020)</strong>：
+\[\text{Error} = n^{-\alpha} + m^{-\beta} + C\]</li>
+<li><strong>来自 Kaplan et al. (2020)</strong>：
+\[\text{Error} = \left[m^{-\alpha} + n^{-1}\right]^{\beta}\]
+（注：在 Kaplan 原论文中实际参数化形式为 $L(N, D) = \left[(N_c/N)^{\alpha_N/\alpha_D} + D_c/D\right]^{\alpha_D}$，其中两个误差源通过幂次耦合在一起。）</li>
+</ul>
+</li>
+<li>右下角 WikiText-103 交叉熵三维曲面图表明，此类简洁公式对模型-数据联合误差曲面提供了惊人的高精度拟合。</li>
+</ul>
+<hr>
+<h3 id="slide-44-模型-数据联合缩放具有极高的外推精度">Slide 44 · 模型-数据联合缩放具有极高的外推精度</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-44.jpg" alt="Slide 44" loading="lazy" /><figcaption>Slide 44</figcaption></figure>
+<p>来自 <strong>Rosenfeld et al. (2020)</strong> 的验证实验：</p>
+<ul>
+<li><strong>实验设计（图 a）</strong>：仅在左侧绿点代表的<strong>小数据（$1/8$ 数据比例）与小模型（$1/16$ 模型比例）</strong>网格上拟合缩放指数，然后外推预测右上角红点（大模型、大数据区域）的性能。</li>
+<li><strong>验证结果（图 b ImageNet Top-1 Error 与图 c WikiText-103 Test Loss）</strong>：横轴为实测值，纵轴为预测值，绿色拟合点与红色外推点紧密贴合 $y=x$ 对角线（WikiText-103 外推残差均值仅 $\mu = 0.5\%$，标准差 $\sigma = 1.689\%$）。</li>
+<li><strong>工程应用</strong>：一旦拟合出联合误差函数 $n^{-\alpha} + m^{-\beta} + C$，即可结合硬件算力与数据采集成本进行联合最优资源规划。</li>
+</ul>
+<hr>
+<h3 id="slide-45-案例研究计算最优的算力与数据权衡kaplan-vs-chinchilla">Slide 45 · 案例研究：计算最优的算力与数据权衡（Kaplan vs Chinchilla）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-45.jpg" alt="Slide 45" loading="lazy" /><figcaption>Slide 45</figcaption></figure>
+<p>Rosenfeld 与 Kaplan 都预测了数据、模型与性能之间的关系，但 <strong>Chinchilla [Hoffmann et al., 2022]</strong> 指出：<strong>Kaplan 的拟合结论存在相当大的偏差（quite off）！</strong></p>
+<ul>
+<li><strong>Kaplan et al. (2020) 的结论</strong>：
+\[N_{\text{opt}} \propto C^{0.73}, \qquad D_{\text{opt}} \propto C^{0.27}\]
+这意味随着总算力预算 $C$ 增加，应当把绝大多数新增算力倾注到放大模型参数 $N$ 上，而<strong>每个参数分配到的训练 Token 数（$D/N \propto C^{-0.46}$）随 $C$ 增大而不断下降</strong>！受此指导，GPT-3 (175B)、Gopher (280B)、Megatron-Turing NLG (530B) 都选择了极其庞大的参数量但相对较少的训练 Token。</li>
+<li><strong>Hoffmann et al. (2022) 的对比图</strong>：图中横轴为 FLOPs（$10^{17}\sim 10^{25}$），纵轴为 Parameters（$10\text{M}\sim 1\text{T}$）。黑色虚线代表 Kaplan 的 $0.73$ 斜率（直接穿过 GPT-3 175B、Gopher 280B、MT-NLG 530B 三颗星）；而 Chinchilla 的三种拟合方法（Approach 1/2/3）呈现出截然不同的更平缓斜率（约 $0.50$），指出在 Gopher 相同的算力预算下，最优模型应当是 <strong>70B 参数（Chinchilla，青色星）</strong> 而非 280B！</li>
+</ul>
+<hr>
+<h3 id="slide-46-深入-chinchilla三大拟合方法概览">Slide 46 · 深入 Chinchilla：三大拟合方法概览</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-46.jpg" alt="Slide 46" loading="lazy" /><figcaption>Slide 46</figcaption></figure>
+<p>Chinchilla 论文（Hoffmann et al., 2022）提出了三种独立的方法来拟合计算最优缩放律，我们将逐一剖析。下表汇总了三种方法的拟合指数 $a$（$N_{\text{opt}} \propto C^a$）与 $b$（$D_{\text{opt}} \propto C^b$）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">方法 (Approach)</th>
+<th style="text-align:center">$N_{\text{opt}} \propto C^a$ 的指数 $a$</th>
+<th style="text-align:center">$D_{\text{opt}} \propto C^b$ 的指数 $b$</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>1. Minimum over training curves（训练曲线包络极小值）</strong></td>
+<td style="text-align:center">$0.50\ (0.488,\ 0.502)$</td>
+<td style="text-align:center">$0.50\ (0.501,\ 0.512)$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2. IsoFLOP profiles（等算力剖面曲线）</strong></td>
+<td style="text-align:center">$0.49\ (0.462,\ 0.534)$</td>
+<td style="text-align:center">$0.51\ (0.483,\ 0.529)$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>3. Parametric modelling of the loss（参数化损失曲面拟合）</strong></td>
+<td style="text-align:center">$0.46\ (0.454,\ 0.455)$</td>
+<td style="text-align:center">$0.54\ (0.542,\ 0.543)$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>对比：Kaplan et al. (2020)</strong></td>
+<td style="text-align:center">$0.73$</td>
+<td style="text-align:center">$0.27$</td>
+</tr>
+</tbody>
+</table></div>
+<p>可以看到，除了方法 3 略有偏差外（后文将揭示该方法在原论文中存在拟合细节瑕疵），方法 1 与方法 2 一致指向了极其对称的 <strong>$a \approx 0.50,\ b \approx 0.50$</strong>！</p>
+<hr>
+<h3 id="slide-47-方法-1所有训练曲线并集的极小值包络minimum-over-runs">Slide 47 · 方法 1：所有训练曲线并集的极小值包络（Minimum over runs）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-47.jpg" alt="Slide 47" loading="lazy" /><figcaption>Slide 47</figcaption></figure>
+<p>方法 1 与 Kaplan 原论文中的 FLOPs 包络图思路相似——<strong>所有训练曲线并集的下包络极小值构成一条幂律直线。</strong></p>
+<ul>
+<li><strong>实验设置（Figure 2：Training curve envelope）</strong>：
+<ul>
+<li><strong>左图</strong>：作者启动了从 $70\text{M}$ 到 $10\text{B}$ 参数的一系列模型，每个模型分别采用 <strong>4 种不同的余弦退火周期长度（cosine cycle lengths）</strong> 进行训练。随后在每个 FLOPs 水平切片上提取所有曲线中的最低训练损失点（灰色包络点）。</li>
+<li><strong>中图与右图</strong>：将包络线上每个点对应的模型参数量 $N$ 和训练 Token 数 $D$ 分别对 FLOPs 作 log-log 回归，得到极其干净的直线（斜率 $a=0.50,\ b=0.50$）。</li>
+<li><strong>外推到 Gopher 算力预算（$5.76 \times 10^{23}$ FLOPs，绿线标出）</strong>：方法 1 预测计算最优模型应当为 <strong>$67\text{B}$ 参数</strong>、训练 <strong>$1.5\text{T}$ tokens</strong>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-48-方法-2isoflop-剖面曲线isoflops">Slide 48 · 方法 2：IsoFLOP 剖面曲线（IsoFLOPS）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-48.jpg" alt="Slide 48" loading="lazy" /><figcaption>Slide 48</figcaption></figure>
+<p><strong>方法 2 的核心步骤</strong>：选定一组离散的固定算力预算 $C$（如 $6\times 10^{18}, 1\times 10^{19}, \dots, 3\times 10^{21}$ FLOPs），在每个固定算力预算下变化模型总参数量 $N$（并相应调整训练 Token 数 $D = C/(6N)$ 以及将<strong>余弦学习率衰减周期严格对齐到该目标 FLOPs 终点</strong>），对每条 IsoFLOP 曲线上的凸谷底（抛物线极小值）取极小，<strong>这些极小值点在双对数空间中连成一条幂律直线。</strong></p>
+<ul>
+<li><strong>Figure 3（IsoFLOP curves）解析</strong>：
+<ul>
+<li><strong>左图</strong>：每条固定 FLOPs 曲线在 <code>Loss vs Parameters</code> 上呈现清晰的 U 型/抛物线谷底（左侧欠参数化、训练过多但模型容量不够；右侧过参数化、模型太大但数据严重不足）。</li>
+<li><strong>中图与右图</strong>：提取每条抛物线拟合谷底的 $(N^*, D^*)$ 对 FLOPs 作线性回归（斜率 $a=0.49,\ b=0.51$）。</li>
+<li><strong>外推到 Gopher 算力预算（绿线标出）</strong>：方法 2 预测最优模型为 <strong>$63\text{B}$ 参数</strong>、训练 <strong>$1.4\text{T}$ tokens</strong>（对应约 $20\text{ tokens/param}$ 经验法则）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-49-方法-3联合参数化拟合joint-parametric-fits">Slide 49 · 方法 3：联合参数化拟合（Joint / Parametric fits）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-49.jpg" alt="Slide 49" loading="lazy" /><figcaption>Slide 49</figcaption></figure>
+<p><strong>方法 3 的思路</strong>：在 $(N, D)$ 网格上运行大量模型，使用最小二乘法（准确地说是带 Huber 损失的 L-BFGS 优化）直接拟合如下联合参数化损失函数：
+\[\hat{L}(N, D) = E + \frac{A}{N^\alpha} + \frac{B}{D^\beta}\]</p>
+<ul>
+<li><strong>Figure 4（Parametric fit）解析</strong>：
+<ul>
+<li><strong>左图（IsoLoss contours）</strong>：在 <code>(Training FLOPs, Model size)</code> 对数平面上绘制出等损失线（IsoLoss contours）。蓝色实线代表<strong>计算有效前沿（Efficient frontier）</strong>，即穿过每条等损失线“所需 FLOPs 最少”之切点的轨迹，在 log-log 空间是一条直线；各条虚线对应不同固定 FLOPs 的切片。</li>
+<li><strong>右图（IsoFLOPs slices）</strong>：将拟合出的 $\hat{L}(N, D)$ 沿各个固定 FLOPs 切片画出，与实测数据点对比吻合良好；据此方法 3 原论文预测 Gopher 预算下的最优模型规模为 <strong>$40\text{B}$ 参数</strong>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-50-为什么-kaplan-与-chinchilla-会产生如此巨大的差异">Slide 50 · 为什么 Kaplan 与 Chinchilla 会产生如此巨大的差异？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-50.jpg" alt="Slide 50" loading="lazy" /><figcaption>Slide 50</figcaption></figure>
+<p><strong>核心谜题</strong>：既然 Kaplan et al. (2020) 和 Chinchilla (2022) 都拟合了联合缩放定律，为什么 Kaplan 得出了 $N_{\text{opt}} \propto C^{0.73},\ D_{\text{opt}} \propto C^{0.27}$（即每参数 Token 数随算力下降），而 Chinchilla 却得出 $N_{\text{opt}} \propto C^{0.50},\ D_{\text{opt}} \propto C^{0.50}$？二者在 Gopher 算力处预测的最优模型规模相差超过 4 倍（$280\text{B}$ vs $67\text{B}/70\text{B}$）！</p>
+<hr>
+<h3 id="slide-51-解释一wortsman-et-al-对差异的逐步拆解">Slide 51 · 解释一：Wortsman et al. 对差异的逐步拆解</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-51.jpg" alt="Slide 51" loading="lazy" /><figcaption>Slide 51</figcaption></figure>
+<p>引用论文 <strong><em>Resolving Discrepancies in Compute-Optimal Scaling of Language Models</strong></em>（Porian, Wortsman, Jitsev, Schmidt, Carmon）：</p>
+<p>作者通过五步可控实验（图 a $\to$ b $\to$ c $\to$ d/e），精确复现并消除了 Kaplan 与 Chinchilla（Hoffmann）之间从 $a=0.835$ 到 $a=0.497$ 的全部指数偏差：</p>
+<ol>
+<li><strong>a. 复现 Kaplan 设定（Reproducing Kaplan et al.）</strong>：得到 $a = 0.835$，外推 Chinchilla 算力最优规模为 $N^*(C_C) = 3\text{T}$；</li>
+<li><strong>b. 计入最后一层（嵌入/输出头）FLOPs（Counting last layer FLOPs）</strong>：Kaplan 最初将嵌入层与最后一层参数/算力排除在统计之外；仅补回最后一层 FLOPs 后，指数从 $0.835$ 骤降至 <strong>$a = 0.706$</strong>（$N^*(C_C) = 787\text{B}$）；</li>
+<li><strong>c. 修正极小算力预算下过长的 Warmup（Correcting warmup）</strong>：Kaplan 对所有模型使用固定步数的 warmup，导致极小算力模型（小模型）几乎整个训练期都处于 warmup 未充分学习状态，人为压低了小模型的最优性；修正 warmup 长度后，指数降至 <strong>$a = 0.602$</strong>（$N^*(C_C) = 292\text{B}$）；</li>
+<li><strong>d. 加入余弦衰减（Cosine decay，未精细调参）</strong>：指数进一步降至 <strong>$a = 0.571$</strong>（$N^*(C_C) = 183\text{B}$）；</li>
+<li><strong>e. 优化器超参数（Batch size / LR）调优（Optimizer tuning, no decay）</strong>：当针对每个规模恰当调优 Batch size 与学习率后，即便不使用余弦衰减，指数也收敛到 <strong>$a = 0.497$</strong>，预测 $N^*(C_C) = 77\text{B}$——<strong>与 Chinchilla 完美吻合！</strong>（这说明“余弦衰减本身”或许并非关键，关键在于小模型/短训练期时 Warmup 与 LR/Batch 必须匹配尺度。）</li>
+</ol>
+<hr>
+<h3 id="slide-52-解释二pearce-amp-song-非嵌入参数选择与小尺度非线性效应">Slide 52 · 解释二：Pearce &amp; Song —— 非嵌入参数选择与小尺度非线性效应</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-52.jpg" alt="Slide 52" loading="lazy" /><figcaption>Slide 52</figcaption></figure>
+<p>引用论文 <strong><em>Reconciling Kaplan and Chinchilla Scaling Laws</strong></em>（Tim Pearce, Jinyeop Song）：</p>
+<p>即使从<strong>完全同一份 Chinchilla 拟合曲线</strong>出发：
+\[\text{Loss}(N_T, D) = \frac{482}{N_T^{0.35}} + \frac{2085}{D^{0.37}} + 1.82\]
+只要按 Kaplan 的研究范围（$1\text{k}$ 到 $1.5\text{B}$ 参数）生成训练曲线，并采用两种不同的统计口径，就会自动分裂出两个截然不同的幂律指数：</p>
+<ul>
+<li><strong>上方分支（Chinchilla 口径）</strong>：以<strong>总参数量 $N_T$</strong>（含嵌入层）与<strong>总算力 $C_T = 6 N_T D$</strong> 寻找计算最优前沿，拟合幂律指数为 <strong>$N_T^* \propto C_T^{0.51}$</strong>（与 Chinchilla 的 $0.50$ 吻合）；</li>
+<li><strong>下方分支（Kaplan 口径）</strong>：以<strong>非嵌入参数量 $N_{\setminus E}$</strong> 与<strong>非嵌入算力 $C_{\setminus E}$</strong> 寻找计算最优前沿时，在 Kaplan 所处的较小参数区间（$10^5\sim 10^8$），由于嵌入层参数在总参数中占比不可忽略且随 $N_{\setminus E}$ 变化呈现<strong>局部非线性弯曲</strong>（见右图红色前沿在左下角弯曲、右上角渐近趋直），对该局部区间做线性回归会得到 <strong>$N_{\setminus E}^* \propto C_{\setminus E}^{0.78}$</strong>（极其接近 Kaplan 的 $0.73$），而当 $N_{\setminus E}$ 足够大进入大尺度渐近区（右图橙线）时，斜率依然会回到 $0.51$！</li>
+</ul>
+<hr>
+<h3 id="slide-53-趣味补充chinchilla-方法-3-原论文中的拟合瑕疵besiroglu-et-al-2024">Slide 53 · 趣味补充：Chinchilla 方法 3 原论文中的拟合瑕疵（Besiroglu et al., 2024）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-53.jpg" alt="Slide 53" loading="lazy" /><figcaption>Slide 53</figcaption></figure>
+<p>引用 <strong>Besiroglu et al. (2024)</strong>（Epoch AI 团队）：</p>
+<ul>
+<li>Chinchilla 原论文中的<strong>方法 3（Parametric fit）其实存在拟合错误</strong>（原论文预测 $a=0.46, b=0.54$，导致图 4 中在 Gopher 算力下预测 $40\text{B}$ 而非方法 1/2 的 $63\text{B}\sim 67\text{B}$，且声称最优 $D/N$ 随算力不断大幅增长）。</li>
+<li>Besiroglu 等人通过“数据取证（data forensics）”从 Chinchilla 论文 PDF 矢量图中恢复了全部原始实验散点数据并重新拟合，发现：
+<ul>
+<li><strong>左图（Residuals 残差分布）</strong>：Hoffmann 原论文的拟合残差明显偏离零点（均值约 $-0.05$，系统性高估/偏置）；而重新正确优化后的拟合残差干净地以 $0.00$ 为中心对称分布；</li>
+<li><strong>右图（Optimal tokens per parameters ratio vs Training compute）</strong>：Hoffmann 原论文的方法 3 曲线（绿色）错误预测 $D/N$ 在 $10^{25}$ FLOPs 时会攀升至 $>100$；而修复后的方法 3 曲线（蓝色，附带置信带）与经典的 <strong>$D/N \approx 20$ 经验法则</strong>及方法 1、方法 2 高度一致！</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-54-重要工程注记训练最优往往并不是你真正想要的">Slide 54 · 重要工程注记：“训练最优”往往并不是你真正想要的！</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-54.jpg" alt="Slide 54" loading="lazy" /><figcaption>Slide 54</figcaption></figure>
+<p><strong>Chinchilla 回答的问题是：在固定训练算力预算（fixed training compute）下，如何获得 Loss 最低的模型。</strong></p>
+<p>但在真实生产部署中，<strong>绝大部分总算力消耗发生在推理阶段（inference）而非训练阶段</strong>！因此，现代大模型普遍采用<strong>“过训练（over-train）”策略</strong>——故意用远超 $20\times$ 参数量的 Token 去训练一个更小的模型，以换取极低的推理显存与延迟成本：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">代表模型</th>
+<th style="text-align:left">Token-to-Parameter 比例 ($D / N$)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>GPT-3 (175B)</strong></td>
+<td style="text-align:left"><strong>2 tokens / param</strong>（严重欠训练，受 Kaplan 定律影响）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Chinchilla (70B)</strong></td>
+<td style="text-align:left"><strong>20 tokens / param</strong>（严格训练算力最优基线）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>LLaMA-65B</strong></td>
+<td style="text-align:left"><strong>22 tokens / param</strong>（接近 Chinchilla 最优比例）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Llama 2 70B</strong></td>
+<td style="text-align:left"><strong>29 tokens / param</strong>（开始适度过训练）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Mistral 7B</strong></td>
+<td style="text-align:left"><strong>110 tokens / param</strong>（面向推理高度过训练）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Llama 3 70B</strong></td>
+<td style="text-align:left"><strong>215 tokens / param</strong>（15T tokens，深度过训练）</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>核心经济学直觉</strong>：模型部署后预期的推理调用量越大，在训练阶段多花前置成本（upfront cost）把小模型喂得更饱、压榨出更强性能就越划算。</p>
+<hr>
+<h3 id="slide-55-无处不在的-isoflopsisoflops-everywhere">Slide 55 · 无处不在的 IsoFLOPs（Isoflops everywhere）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-55.jpg" alt="Slide 55" loading="lazy" /><figcaption>Slide 55</figcaption></figure>
+<p>像 <strong>IsoFLOPs</strong> 这样的方法不仅易于工程执行，而且规律通常非常干净，目前已广泛推广到语言建模之外的各类生成式架构中：</p>
+<ul>
+<li><strong>上方（Diffusion 模型，Gulrajani+ 2023）</strong>：分别绘制了自回归语言模型（左图）与扩散语言模型（中图）的 IsoFLOP 曲线，均呈现干净的 U 型谷底（五角星标出最优参数点）；右图将二者的计算最优前沿曲线放在一起对比，量化衡量扩散模型相对自回归模型在 NLL 上的算力差距。</li>
+<li><strong>下方（MoE 混合专家模型，Abnar+ 2025）</strong>：在 MoE 中将二维 IsoFLOP 曲线推广为以稀疏度 $S$ 和参数量（总参数 $N$ 或激活参数 $N_{\text{active}}$）为底面的三维 IsoFLOP 损失曲面，同样干净地定位出给定算力预算下的最优稀疏度与最优参数配置。</li>
+</ul>
+<hr>
+<h2 id="本讲总结">本讲总结</h2>
+<h3 id="slide-56-模型与算力的缩放定律总结">Slide 56 · 模型与算力的缩放定律总结</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-56.jpg" alt="Slide 56" loading="lazy" /><figcaption>Slide 56</figcaption></figure>
+<p><strong>模型与算力的缩放定律（Scaling laws for models and compute）</strong>：</p>
+<ul>
+<li>对数-线性（log-linearity）规律不仅适用于数据规模，也同样完美延伸至<strong>模型参数量</strong>与<strong>训练算力</strong>！</li>
+<li><strong>基于小模型实现科学决策</strong>：
+<ul>
+<li>选择最优优化器（如 Adam vs SGD）</li>
+<li>选择最优模型架构与规模配置</li>
+</ul>
+</li>
+<li><strong>做出明智的资源分配权衡</strong>：
+<ul>
+<li>该训练更大的模型，还是投入更多数据？</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-57-全讲回顾令人惊叹且极其实用的-scaling-laws">Slide 57 · 全讲回顾：令人惊叹且极其实用的 Scaling Laws</h3>
+<figure class="book-figure"><img src="../assets/slides/lec09/slide-57.jpg" alt="Slide 57" loading="lazy" /><figcaption>Slide 57</figcaption></figure>
+<p><strong>Recap：缩放定律 —— 既令人惊叹又极其有用！</strong></p>
+<ul>
+<li><strong>数据缩放（Data scaling）</strong>：深刻理解数据规模、配比与重复如何影响模型性能，并拥有简洁清晰的统计理论解释（多项式估计误差与内在维度）；</li>
+<li><strong>模型缩放（Model scaling）</strong>：通过小规模先导实验预测大模型超参数与最优资源配比，大幅降低动辄数千万美元的大规模试错训练成本；</li>
+<li><strong>将缩放视为预测科学（Scaling as prediction）</strong>：定量看清哪些难题可以通过“算力蛮力（brute forced）”随规模自然攻克，哪些结构性瓶颈（如数据耗尽、下游失配、推理成本）必须依赖架构与系统工程创新。</li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec08-parallelism-3d/"><span class="pager-dir">← 上一章 (L08)</span><span class="pager-title">L08 张量/流水线 3D 并行</span></a>
+        <a class="pager-card next" href="../lec10-inference/"><span class="pager-dir">下一章 (L10) →</span><span class="pager-title">L10 LLM 推理系统</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#课程导入为什么要认真对待-scaling-laws">课程导入：为什么要认真对待 Scaling Laws？</a></li><li class="toc-h3"><a href="#slide-01-课程标题页">Slide 01 · 课程标题页</a></li><li class="toc-h3"><a href="#slide-02-认真对待缩放问题taking-scaling-seriously">Slide 02 · 认真对待缩放问题（Taking scaling seriously）</a></li><li class="toc-h3"><a href="#slide-03-缩放并非易事scaling-isnt-easy">Slide 03 · 缩放并非易事（Scaling isn’t easy）</a></li><li class="toc-h3"><a href="#slide-04-今日主题描述-lm-行为的简洁预测定律">Slide 04 · 今日主题：描述 LM 行为的简洁预测“定律”</a></li><li class="toc-h2"><a href="#part-1scaling-laws-的历史渊源与理论背景">Part 1：Scaling Laws 的历史渊源与理论背景</a></li><li class="toc-h3"><a href="#slide-05-第一部分导览">Slide 05 · 第一部分导览</a></li><li class="toc-h3"><a href="#slide-06-样本复杂度与收敛速率sample-complexity-and-rates">Slide 06 · 样本复杂度与收敛速率（Sample complexity and rates）</a></li><li class="toc-h3"><a href="#slide-07-最早的数据缩放定律论文-1993-年">Slide 07 · 最早的（数据）缩放定律论文 —— 1993 年</a></li><li class="toc-h3"><a href="#slide-08-数据缩放定律早期历史-banko-amp-brill-2001">Slide 08 · 数据缩放定律早期历史 —— Banko &amp;amp; Brill (2001)</a></li><li class="toc-h3"><a href="#slide-09-数据缩放定律早期历史-函数形式的早期检验">Slide 09 · 数据缩放定律早期历史 —— 函数形式的早期检验</a></li><li class="toc-h3"><a href="#slide-10-hestness-et-al-2017现代大规模神经网络缩放研究的开山之作">Slide 10 · Hestness et al. (2017)：现代大规模神经网络缩放研究的开山之作</a></li><li class="toc-h3"><a href="#slide-11-hestness-et-al-2017-ii极具前瞻性的洞见">Slide 11 · Hestness et al. (2017) II：极具前瞻性的洞见</a></li><li class="toc-h2"><a href="#part-2神经语言模型llm的缩放行为">Part 2：神经语言模型（LLM）的缩放行为</a></li><li class="toc-h3"><a href="#slide-12-第二部分核心问题">Slide 12 · 第二部分核心问题</a></li><li class="toc-h3"><a href="#slide-13-缩放定律多维度上的幂律关系">Slide 13 · 缩放定律：多维度上的幂律关系</a></li><li class="toc-h3"><a href="#slide-14-数据-vs-性能什么是数据缩放定律">Slide 14 · 数据 vs 性能：什么是数据缩放定律？</a></li><li class="toc-h3"><a href="#slide-15-语言模型的数据缩放定律核心实证观测">Slide 15 · 语言模型的数据缩放定律：核心实证观测</a></li><li class="toc-h3"><a href="#slide-16-数据缩放定律的概念基础为什么会出现幂律">Slide 16 · 数据缩放定律的概念基础：为什么会出现幂律？</a></li><li class="toc-h3"><a href="#slide-17-玩具示例均值估计toy-example-mean-estimation">Slide 17 · 玩具示例：均值估计（Toy example: mean estimation）</a></li><li class="toc-h3"><a href="#slide-18-缩放定律的指数一个耐人寻味之谜">Slide 18 · 缩放定律的指数：一个耐人寻味之谜</a></li><li class="toc-h3"><a href="#slide-19-绕道深入非参数学习的缩放定律">Slide 19 · 绕道深入：（非参数）学习的缩放定律</a></li><li class="toc-h3"><a href="#slide-20-数据缩放定律的内在维度理论intrinsic-dimensionality-theory">Slide 20 · 数据缩放定律的内在维度理论（Intrinsic dimensionality theory）</a></li><li class="toc-h3"><a href="#slide-21-其他数据缩放定律超越纯数据量">Slide 21 · 其他数据缩放定律：超越纯数据量</a></li><li class="toc-h3"><a href="#slide-22-进阶数据缩放定律分布偏移distribution-shift">Slide 22 · 进阶数据缩放定律：分布偏移（Distribution shift）</a></li><li class="toc-h3"><a href="#slide-23-实践困境通过缩放律筛选数据配比并不容易">Slide 23 · 实践困境：通过缩放律筛选数据配比并不容易</a></li><li class="toc-h3"><a href="#slide-24-数据重复下的缩放定律scaling-laws-under-data-repetition">Slide 24 · 数据重复下的缩放定律（Scaling laws under data repetition）</a></li><li class="toc-h3"><a href="#slide-25-无算力上限设定下的缩放定律compute-unbounded-settings">Slide 25 · 无算力上限设定下的缩放定律（Compute unbounded settings）</a></li><li class="toc-h3"><a href="#slide-26-考虑数据有限性时的数据筛选缩放律">Slide 26 · 考虑数据有限性时的数据筛选缩放律</a></li><li class="toc-h3"><a href="#slide-27-小结数据缩放定律">Slide 27 · 小结：数据缩放定律</a></li><li class="toc-h3"><a href="#slide-28-面向模型工程的缩放定律scaling-laws-for-model-engineering">Slide 28 · 面向模型工程的缩放定律（Scaling laws for model engineering）</a></li><li class="toc-h3"><a href="#slide-29-超参数设计问题清单">Slide 29 · 超参数设计问题清单</a></li><li class="toc-h3"><a href="#slide-30-1-架构选择transformers-vs-lstms">Slide 30 · 1. 架构选择：Transformers vs LSTMs</a></li><li class="toc-h3"><a href="#slide-31-1-多种架构的跨尺度缩放对比tay-et-al-2022">Slide 31 · 1. 多种架构的跨尺度缩放对比（Tay et al., 2022）</a></li><li class="toc-h3"><a href="#slide-32-2-优化器选择adam-vs-sgd">Slide 32 · 2. 优化器选择：Adam vs SGD</a></li><li class="toc-h3"><a href="#slide-33-3-深度与宽度网络层数的影响">Slide 33 · 3. 深度与宽度：网络层数的影响</a></li><li class="toc-h3"><a href="#slide-34-3-深度宽度及其他-transformer-超参数kaplan-figure-5">Slide 34 · 3. 深度/宽度及其他 Transformer 超参数（Kaplan Figure 5）</a></li><li class="toc-h3"><a href="#slide-35-3-深度宽度但并非所有参数都生而平等">Slide 35 · 3. 深度/宽度：但并非所有参数都生而平等</a></li><li class="toc-h3"><a href="#slide-36-补充说明参数的价值moe-中的参数与稀疏度">Slide 36 · 补充说明：“参数的价值”（MoE 中的参数与稀疏度）</a></li><li class="toc-h3"><a href="#slide-37-4-批大小临界批大小critical-batch-size">Slide 37 · 4. 批大小：临界批大小（Critical batch size）</a></li><li class="toc-h3"><a href="#slide-38-4-临界批大小的精确定义">Slide 38 · 4. 临界批大小的精确定义</a></li><li class="toc-h3"><a href="#slide-39-4-批大小临界批大小与目标损失的关系">Slide 39 · 4. 批大小：临界批大小与目标损失的关系</a></li><li class="toc-h3"><a href="#slide-40-5-学习率mutextp-与尺度感知的学习率选择">Slide 40 · 5. 学习率：$\mu\text{P}$ 与尺度感知的学习率选择</a></li><li class="toc-h3"><a href="#slide-41-警示下游任务的缩放行为可能截然不同">Slide 41 · 警示：下游任务的缩放行为可能截然不同</a></li><li class="toc-h3"><a href="#slide-42-令人惊讶的核心结论超参数缩放设计流程">Slide 42 · 令人惊讶的核心结论：超参数缩放设计流程</a></li><li class="toc-h2"><a href="#算力-数据联合权衡kaplan-vs-chinchilla-与-isoflop">算力-数据联合权衡：Kaplan vs Chinchilla 与 IsoFLOP</a></li><li class="toc-h3"><a href="#slide-43-缩放定律的重要应用模型大小-vs-数据量联合缩放">Slide 43 · 缩放定律的重要应用：模型大小 vs 数据量联合缩放</a></li><li class="toc-h3"><a href="#slide-44-模型-数据联合缩放具有极高的外推精度">Slide 44 · 模型-数据联合缩放具有极高的外推精度</a></li><li class="toc-h3"><a href="#slide-45-案例研究计算最优的算力与数据权衡kaplan-vs-chinchilla">Slide 45 · 案例研究：计算最优的算力与数据权衡（Kaplan vs Chinchilla）</a></li><li class="toc-h3"><a href="#slide-46-深入-chinchilla三大拟合方法概览">Slide 46 · 深入 Chinchilla：三大拟合方法概览</a></li><li class="toc-h3"><a href="#slide-47-方法-1所有训练曲线并集的极小值包络minimum-over-runs">Slide 47 · 方法 1：所有训练曲线并集的极小值包络（Minimum over runs）</a></li><li class="toc-h3"><a href="#slide-48-方法-2isoflop-剖面曲线isoflops">Slide 48 · 方法 2：IsoFLOP 剖面曲线（IsoFLOPS）</a></li><li class="toc-h3"><a href="#slide-49-方法-3联合参数化拟合joint-parametric-fits">Slide 49 · 方法 3：联合参数化拟合（Joint / Parametric fits）</a></li><li class="toc-h3"><a href="#slide-50-为什么-kaplan-与-chinchilla-会产生如此巨大的差异">Slide 50 · 为什么 Kaplan 与 Chinchilla 会产生如此巨大的差异？</a></li><li class="toc-h3"><a href="#slide-51-解释一wortsman-et-al-对差异的逐步拆解">Slide 51 · 解释一：Wortsman et al. 对差异的逐步拆解</a></li><li class="toc-h3"><a href="#slide-52-解释二pearce-amp-song-非嵌入参数选择与小尺度非线性效应">Slide 52 · 解释二：Pearce &amp;amp; Song —— 非嵌入参数选择与小尺度非线性效应</a></li><li class="toc-h3"><a href="#slide-53-趣味补充chinchilla-方法-3-原论文中的拟合瑕疵besiroglu-et-al-2024">Slide 53 · 趣味补充：Chinchilla 方法 3 原论文中的拟合瑕疵（Besiroglu et al., 2024）</a></li><li class="toc-h3"><a href="#slide-54-重要工程注记训练最优往往并不是你真正想要的">Slide 54 · 重要工程注记：“训练最优”往往并不是你真正想要的！</a></li><li class="toc-h3"><a href="#slide-55-无处不在的-isoflopsisoflops-everywhere">Slide 55 · 无处不在的 IsoFLOPs（Isoflops everywhere）</a></li><li class="toc-h2"><a href="#本讲总结">本讲总结</a></li><li class="toc-h3"><a href="#slide-56-模型与算力的缩放定律总结">Slide 56 · 模型与算力的缩放定律总结</a></li><li class="toc-h3"><a href="#slide-57-全讲回顾令人惊叹且极其实用的-scaling-laws">Slide 57 · 全讲回顾：令人惊叹且极其实用的 Scaling Laws</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

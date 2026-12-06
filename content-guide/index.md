@@ -1,237 +1,209 @@
----
-title: Stanford CS336 (Spring 2026)：从零构建大语言模型（交互精学版）
----
+**Stanford CS336 (Spring 2026)** 的核心目标不是教你调用 API 或背诵论文结论，而是带你从字节流与裸张量出发，亲手打穿大语言模型从分词、架构、CUDA/Triton 算子、多维分布式并行、缩放定律、网页语料清洗到 RLVR 推理强化的全栈工程体系。本交互精学导航页提供全课程 22 个独立模块的交互定位、端到端系统栈图解、五大单元技术路线、B200/H100/A100 硬件 Roofline 速查卡与核心定量自测。
 
-欢迎来到 **Stanford CS336: Language Modeling from Scratch (Spring 2026)** 中文交互精学版。本课程由斯坦福大学 Percy Liang 与 Tatsunori Hashimoto 联合执教，面向希望彻底掌握现代大语言模型底层机制与系统工程的研究者与工程师。与常规 AI 课程不同，CS336 **禁止使用 `transformers.Trainer` 等高层训练框架封装**，要求从原始字节、张量与 GPU 硬件指令出发，亲手构建完整的大语言模型全栈系统。
+<div data-widget="cs336-roadmap"></div>
 
-<div class="interactive-widget" data-widget="cs336-roadmap"></div>
+<div class="callout" markdown="1">
+**课程第一性原理：$\text{accuracy} = \text{efficiency} \times \text{resources}$**
 
----
-
-## 一、五大课程单元全景（The 5-Unit Arc）
-
-CS336 将大语言模型从数据到部署的完整生命周期拆解为 **5 个递进工程单元**，对应 **17 讲核心正课 + 2 场客座讲座 + 5 项硬核编程作业（A1–A5）**：
-
-<div class="guide-hero-grid">
-  <div markdown="1" class="guide-card accent-blue">
-    <div class="guide-card-title">Unit 1 · 基础与现代架构 (L1–L4 · A1)</div>
-    <p>手写 Byte-level BPE、Pre-Norm RMSNorm、SwiGLU、RoPE、AdamW 与 FLOPs/显存账本，延展至 GQA/MLA、线性注意力与 MoE。<br />→ <a href="basics-tokenization-accounting/">Part 1</a> · <a href="architectures-moe/">Part 2</a></p>
-  </div>
-  <div markdown="1" class="guide-card accent-green">
-    <div class="guide-card-title">Unit 2 · 系统、并行与推理 (L5–L8, L10 · A2)</div>
-    <p>剖析 A100/H100/B200 与 TPU 硬件、Roofline 与 Nsight，手写 Triton FlashAttention-2，打通 DDP/ZeRO/TP/PP 与推理优化。<br />→ <a href="gpus-kernels-triton/">Part 3</a> · <a href="parallelism/">Part 4</a> · <a href="inference/">Part 6</a></p>
-  </div>
-  <div markdown="1" class="guide-card accent-amber">
-    <div class="guide-card-title">Unit 3 · 缩放定律与超参迁移 (L9, L11 · A3)</div>
-    <p>从单点调参转向缩放配方（Scaling Recipe），推导 Chinchilla IsoFLOP、推理最优过训练权衡与 μP 跨尺度超参迁移。<br />→ <a href="scaling-laws/">Part 5</a></p>
-  </div>
-  <div markdown="1" class="guide-card accent-red">
-    <div class="guide-card-title">Unit 4 · 评测与预训练数据 (L12–L14 · A4)</div>
-    <p>建立基准评测与污染检验体系（含 ARC-AGI-3 / Agent 基准），手写 Common Crawl 抽取、分类器过滤、MinHash 去重与配比。<br />→ <a href="evaluation/">Part 7</a> · <a href="data-engineering/">Part 8</a></p>
-  </div>
-  <div markdown="1" class="guide-card accent-blue">
-    <div class="guide-card-title">Unit 5 · 对齐、RLVR 与多模态 (L15–L17 · A5)</div>
-    <p>掌握 SFT、奖励模型、PPO/DPO 与可验证奖励 GRPO 推理强化学习，并拓展至 CLIP/LLaVA/Qwen-VL/Chameleon 多模态架构。<br />→ <a href="post-training-rlvr/">Part 9</a> · <a href="multimodality/">Part 10</a> · <a href="assignments/">Part 11</a></p>
-  </div>
+为什么“从零手写一切”在 2026 年大模型工业化时代反而更有价值？因为 LLM 的软件栈充满**有漏洞的抽象（Leaky Abstractions）**：小模型与前沿大模型在 Attention/MLP 算力占比、数值稳定性、显存墙瓶颈上截然不同，但**底层机制（Mechanics）**与**榨干硬件的工程心智（Mindset）**可以 100% 跨尺度迁移。在固定算力与数据预算下，系统工程的本质就是**最小化数据搬运、最大化有效 FLOPs 利用率（MFU）与 Token 质量密度**。
 </div>
 
 ---
 
-## 二、为什么必须“从零手写”？第一性原理与 2026 前沿演进
+## 一、端到端 LLM 系统工程全栈图解
 
-<div markdown="1" class="intuition-box">
-<div class="box-label">核心洞察 · 抽象泄漏与效率第一性原理</div>
+CS336 将看似庞杂的大语言模型技术拆解为一条紧密耦合的**数据流—算力流—显存流**闭环。下方的全栈架构图展示了原始互联网字节如何一步步转化为高并发推理的自主推理智能体（对应课程全部 17 讲与 5 大作业）：
 
-从 2016 年自写模型训练、2018 年下载 BERT 微调，到 2026 年调用黑盒 API 构建智能体，抽象层级越高，底层实现越不可见。但大语言模型的抽象是严重**泄漏（Leaky）**的：BPE 切分边界直接制约代码与算术表现，HBM 带宽决定了自回归解码吞吐上限，数据去重与混合比例左右模型涌现能力。
+```text
++---------------------------------------------------------------------------------------------------+
+|                            Stanford CS336 (Spring 2026) 端到端系统工程全栈                          |
++---------------------------------------------------------------------------------------------------+
+  [1] 原始字节与分词 (L01, A1)
+      Raw UTF-8 Bytes ──► 正则预切分 + Byte-level BPE 合并 ──► Token IDs (压缩比 ~4 Bytes/Token)
+            │
+            ▼
+  [2] 现代序列架构与算力账本 (L02–L04, A1)
+      Token IDs ──► RoPE + GQA / MLA / DSA + RMSNorm + SwiGLU / 稀疏 MoE (Aux-free) + MTP
+      核心核算: 单步训练 FLOPs ≈ 6·N·D  |  AdamW 静态显存 = 16 Bytes/参数 (BF16权重+梯度+FP32状态)
+            │
+            ▼
+  [3] GPU/TPU 微架构与 Triton 融合核 (L05–L06, A2)
+      HBM3e (慢, 8 TB/s) ──[TMA/Tiling]──► SRAM / Shared Mem (快) ──► Tensor Core / TMEM
+      原则: 算子融合 (RMSNorm/GeLU) + 在线 Softmax 分块 (FlashAttention-2) 消除 HBM 往返读写
+            │
+            ▼
+  [4] 多机多卡 4D 分布式并行 (L07–L08, A2)
+      单机 NVLink/NVSwitch (1.8 TB/s) ──► GB200 NVL72 (72卡域) ──► 跨机 InfiniBand/RoCE RDMA
+      切分正交轴: DP (DDP/ZeRO-1/2/3) × TP (Megatron-LM) × PP (1F1B 气泡控制) × CP/EP
+            │
+            ▼
+  [5] 缩放定律与超参零样本迁移 (L09, L11, A3)
+      小尺度采样 (IsoFLOP 曲线) ──► 拟合幂律 L(N,D) = E + A/N^α + B/D^β ──► μP 超参跨尺度迁移
+      Compute-Optimal (D ≈ 20N) vs. Inference-Aware Over-training (D ≫ 20N)
+            │
+            ▼
+  [6] 评测基准、污染检验与数据工程 (L12–L14, A4)
+      Common Crawl WARC ──► HTML 正文抽取 ──► 启发式/FastText/DCLM 过滤 ──► MinHash LSH 去重
+      配比与合成: RegMix / OLMo-Mix 配比 + 合成数据重写 ──► HLE / Terminal-Bench / ARC-AGI-3 评测
+            │
+            ▼
+  [7] 后训练对齐、RLVR 推理与多模态扩展 (L15–L17, A5)
+      Mid-training (长上下文退火) ──► SFT ──► DPO/PPO 偏好对齐 ──► RLVR / GRPO (无 Critic 异步 Rollout)
+      多模态扩展: ViT/SigLIP + AnyRes / M-RoPE + Chameleon 离散图像词表 ──► 原生 Omni 智能体
+            │
+            ▼
+  [8] 高吞吐低延迟推理引擎 (L10)
+      Prefill (Compute-bound, 高算术强度) ──► KV Cache (MLA/GQA/CLA/FP8 压缩)
+      Decode  (Memory-bound, 逐 Token 生成) ──► 量化 (AWQ/FP8) + 投机采样 + Continuous Batching
++---------------------------------------------------------------------------------------------------+
+```
 
-CS336 将 Rich Sutton 的 *The Bitter Lesson* 提炼为一条量化恒等式：
-
-$$\text{Accuracy} = \text{Efficiency} \times \text{Resources}$$
-
-在大规模训练中，“算法不重要”是误读；真正决定上限的是**能够随规模线性扩展的算法（Algorithms that scale）**。在算力、显存容量与互联带宽受限的物理约束下，分词、架构、核函数、并行切分、缩放定律与数据清洗的唯一共同目标是**最大化单位资源换取的模型精度**。
-</div>
-
-### 2.1 三类知识的跨规模迁移边界
-
-学术界无法在课堂中直接复现耗资数亿美元或 23 万卡规模的前沿集群训练，而小模型（$<1\text{B}$）的 Attention/MLP 算力占比与能力涌现行为和千亿参数模型存在系统性差异。因此，本课程严格聚焦于**可跨规模迁移的知识**：
-
-<div class="compare-grid">
-  <div markdown="1" class="compare-card">
-    <h4>完全可迁移：Mechanics + Mindset</h4>
-    <ul>
-      <li><strong>Mechanics（机制）</strong>：Transformer 张量流、FlashAttention 分块在线 Softmax、AllReduce/ReduceScatter 通信量、GRPO 组内相对优势。</li>
-      <li><strong>Mindset（硬件与缩放思维）</strong>：任何代码改动先算 FLOPs、访存字节与算术强度，用小规模 IsoFLOP 外推指导大规模实验。</li>
-    </ul>
-  </div>
-  <div markdown="1" class="compare-card">
-    <h4>仅部分可迁移：Intuitions（经验直觉）</h4>
-    <ul>
-      <li>特定规模下的激活函数（如 SwiGLU）、归一化细节与数据配比，往往随参数量和 Token 规模变化而漂移。</li>
-      <li>课程不盲从经验法则，而是通过开源技术报告（DeepSeek-V3/V4、OLMo 2/3、Qwen 3、Marin）与受控消融实验交叉验证。</li>
-    </ul>
-  </div>
-</div>
-
-### 2.2 Spring 2026 版六大核心更新
-
-相比 Spring 2024 / 2025 往期课程，2026 春季版紧贴 2025–2026 工业界与开源界前沿完成了全面刷新：
-
-- **DGX B200（Blackwell / `sm100`）硬件栈**：硬件核算与作业榜单全面升级至 B200（148 SM、192 GB HBM3e、8 TB/s 带宽、2.25 PFLOP/s BF16 稠密算力、1.8 TB/s NVLink 5.0、TMEM 与 NVL72 机架域），由 Modal 赞助算力，Assignment 1 榜单直接在单张 B200 上比拼 45 分钟 OpenWebText 困惑度。
-- **DeepSeek-V3/V4 注意力与 2026 开源架构全景**：纳入 MLA 与 DeepSeek-V4 百万 Token 上下文高效注意力机制、无辅助损失 MoE 负载均衡、MTP 多步预测、Mamba-2/3 与 Gated DeltaNet，以及 Qwen 3、Kimi K2.5、GLM-5、OLMo 3、Nemotron 3 与 Marin 开源实践。
-- **RLVR 与 GRPO 推理强化学习（L16 & A5）**：应对语言模型向自主智能体（Agents）的范式转移，系统讲解可验证奖励强化学习（RLVR）、去 Critic 化的 GRPO 目标函数与异步 Rollout 系统的吞吐-在策略权衡。
-- **新一代交互式与代理评测（L12）**：引入 **ARC-AGI-3（2026 年 3 月交互式推理环境）**、Humanity's Last Exam（HLE）、SWE-rebench、Terminal-Bench 与 Cybench，并剖析污染检测与成本-能力帕累托前沿。
-- **新增多模态基础模型专讲（L17，Percy）**：完整打通 CLIP/SigLIP 对比编码、LLaVA-OneVision AnyRes、Qwen2/3-VL M-RoPE 到 Chameleon 原生离散多模态 Omni 架构。
-- **两场前沿客座讲座（L18–L19）**：特邀 **Daniel Selsam**（L18，数学推理与形式化前沿）与 **Dan Fu**（L19，GPU 核函数与 ThunderKittens / 高效系统架构），同时引入面向 Coding Agents 时代的教学型 `AGENTS.md` 规范。
-
-![原始 Transformer 架构（Vaswani et al., 2017）：从这一基线出发，掌握现代 LLM 在归一化位置、激活函数、位置编码、注意力机制与 FFN 稀疏化上的每一项演进动机](/assets/images/transformer-architecture.png)
+![随模型规模变化，Attention 与 MLP 在总 FLOPs 中所占比例的演进趋势](/assets/images/roller-flops.png)
 
 ---
 
-## 三、从零手写 LLM 算力与显存心算速查表
+## 二、五大模块（5-Unit）技术知识地图
 
-在 CS336 中，编写任何模型或系统代码前，第一步都是完成**一阶资源核算（Back-of-the-Envelope Resource Accounting）**。下面从第一性原理分步推导整门课程最高频的 4 组核心公式与硬件基准。
+为便于系统化攻克，本课程的 17 讲核心理论、2 场嘉宾讲座与 5 大硬核作业可清晰划分为 **5 个技术阶段（Units）**。每一行均直接链接至对应模块的**交互精学版**正文：
 
-<div markdown="1" class="formula-card">
-<div class="box-label">心算核心公式 · 4 步掌握任意规模 LLM 的算力、显存与瓶颈判定</div>
+### Unit 1：基础构件、资源核算与现代架构（L01–L04 + Asst 1）
 
-<span class="step-badge">Step 1</span> **矩阵乘法与训练总算力 $C \approx 6ND$**
+解决的核心问题：**模型的数学定义是什么？如何从字节流开始构建一个稳定、可高效扩展的现代 Transformer/MoE 骨架？**
 
-对一次矩阵乘 $Y = X W$，其中 $X \in \mathbb{R}^{B \times d_{\text{in}}}$、$W \in \mathbb{R}^{d_{\text{in}} \times d_{\text{out}}}$，输出矩阵共 $B \cdot d_{\text{out}}$ 个元素，每个元素需做 $d_{\text{in}}$ 次乘法与 $d_{\text{in}}$ 次加法，因此：
-
-$$\text{FLOPs}_{\text{matmul}}(B, d_{\text{in}}, d_{\text{out}}) = 2 B d_{\text{in}} d_{\text{out}} = 2 \times (\text{Token 数 } B) \times (\text{参数量 } d_{\text{in}} d_{\text{out}})$$
-
-反向传播计算两个梯度——对激活梯度 $\nabla_X L = (\nabla_Y L) W^\top$ 与对权重梯度 $\nabla_W L = X^\top (\nabla_Y L)$——各需一次同等规模的矩阵乘（即各 $2 B d_{\text{in}} d_{\text{out}}$ FLOPs）。忽略相对参数量更小的逐元素算子与短上下文注意力二次项后，对非嵌入参数量 $N$ 与总训练 Token 数 $D$：
-
-$$C_{\text{fwd}} \approx 2ND, \qquad C_{\text{bwd}} \approx 4ND \quad \Longrightarrow \quad C_{\text{train}} \approx 6ND$$
-
-若启用**激活重计算（Activation Checkpointing）**，反向传播前需额外重算一次前向，总计算量升至 $C_{\text{ckpt}} \approx 8ND$。
-
-<span class="step-badge">Step 2</span> **混合精度 AdamW 静态显存 $16N\text{ Bytes}$**
-
-采用行业标准的 BF16/FP32 混合精度训练（参数量记为 $N$，不含激活值）：
-- **前向计算权重（BF16）**：$2N\text{ Bytes}$
-- **反向传播梯度（BF16）**：$2N\text{ Bytes}$
-- **主权重副本（FP32 Master Weights）**：$4N\text{ Bytes}$（避免 BF16 小步长更新下溢丢失）
-- **AdamW 一阶矩 $m$ 与二阶矩 $v$（FP32）**：$4N + 4N = 8N\text{ Bytes}$
-
-$$M_{\text{static}}(\text{Mixed-Precision AdamW}) = (2 + 2 + 4 + 4 + 4)N = 16N\text{ Bytes}$$
-
-> **心算规律**：每 $1\text{B}$ 参数仅静态状态就占 **$16\text{ GB}$ 显存**（例如 $7\text{B}$ 模型需 $112\text{ GB}$，单张 80 GB H100 无法放下，必须使用 ZeRO/FSDP 切分或单张 192 GB B200；$70\text{B}$ 模型静态显存高达 $1.12\text{ TB}$）。全 FP32 训练同样是 $4+4+4+4 = 16N\text{ Bytes}$（无额外主权重副本，但计算与通信带宽减半且失去 BF16 Tensor Core 加速）。
-
-<span class="step-badge">Step 3</span> **算术强度（Arithmetic Intensity）与硬件屋顶线拐点 $I^*$**
-
-任何 GPU 算子的真实速度由“计算耗时”和“HBM 访存耗时”两者中的较大值决定。定义算术强度 $I$ 与硬件拐点（Ridge Point）$I^*$：
-
-$$I = \frac{\text{FLOPs}}{\text{Bytes Moved from/to HBM}}, \qquad I^* = \frac{\text{Peak Compute (FLOP/s)}}{\text{HBM Bandwidth (Byte/s)}}$$
-
-- 当 $I < I^*$ 时，算子处于 **Memory-Bound（访存受限）**（如 Elementwise 激活、Softmax、LayerNorm、小 Batch 的 Decode 阶段），优化目标是**算子融合减少 HBM 读写**。
-- 当 $I > I^*$ 时，算子处于 **Compute-Bound（计算受限）**（如大 Batch 矩阵乘、Prefill 阶段），优化目标是**提升 Tensor Core 利用率（MFU）**。
-
-代入课程 `facts.py` 与 `lecture_06.py` 给出的三代 GPU 精确参数（BF16 无稀疏稠密峰值）：
-- **A100 (80GB)**：$I^* = \frac{312\text{ TFLOP/s}}{2.0\text{ TB/s}} \approx 156\text{ FLOP/B}$
-- **H100 (SXM5)**（`facts.py`: `1979e12 / 2 = 989.5 TFLOP/s`, `3.35 TB/s`）：$I^* = \frac{989.5}{3.35} \approx 295\text{ FLOP/B}$
-- **B200 (Blackwell)**：$I^* = \frac{2250\text{ TFLOP/s}}{8.0\text{ TB/s}} \approx 281\text{ FLOP/B}$
-
-<span class="step-badge">Step 4</span> **Chinchilla 算力最优配比与集群训练墙钟时间**
-
-在不计入部署期推理成本的纯预训练算力预算 $C$ 下，Chinchilla 经验缩放定律给出近似最优数据-参数比 $D^* \approx 20 N^*$，代入 $C = 6ND$ 立即得到：
-
-$$N^* \approx \sqrt{\frac{C}{120}}, \qquad D^* \approx 20 N^* \approx \sqrt{\frac{10C}{3}}$$
-
-在 $G$ 张单卡峰值为 $\text{Peak}$、实测模型算力利用率（Model FLOPs Utilization）为 $\text{MFU}$（典型值 $0.35\text{–}0.55$）的集群上，端到端训练墙钟时间（秒）为：
-
-$$T_{\text{train}} = \frac{6ND}{G \cdot \text{Peak} \cdot \text{MFU}}$$
-</div>
-
-### 算力与显存速查对照表
-
-| 估算维度 | 快速心算公式 / 规则 | 典型数值示例（$70\text{B}$ 模型，$1\text{T}$ Tokens） |
+| 模块 | 核心内容与关键技术点 | 对应代码/规范 |
 | :--- | :--- | :--- |
-| **训练总 FLOPs** | $6ND$（激活重计算为 $8ND$） | $6 \times 70\times 10^9 \times 10^{12} = 4.2 \times 10^{23}\text{ FLOPs}$ |
-| **推理单 Token FLOPs（不含注意力 $L$ 项）** | $2N$（每个权重乘加一次） | $140\text{ GFLOP / token}$ |
-| **混合精度 AdamW 静态显存** | $16N\text{ Bytes}$ | $1.12\text{ TB}$（至少需 $14\times$ H100 或 $6\times$ B200 切分） |
-| **纯推理权重显存（BF16 / FP8）** | $2N\text{ Bytes}$ / $1N\text{ Bytes}$ | $140\text{ GB}$ (BF16) / $70\text{ GB}$ (FP8) |
-| **单卡 H100 vs B200 拐点 $I^*$** | $295\text{ FLOP/B}$ vs $281\text{ FLOP/B}$ | Decode 阶段 $B=1$ 时 $I \approx 1\text{ FLOP/B} \ll I^*$（极度访存受限） |
-| **Chinchilla 最优 Token 量** | $D \approx 20N$ | $70\text{B}$ 模型对应 $\sim 1.4\text{T}$ Tokens（现代推理友好型模型常过训练至 $100\text{–}200N$） |
+| **[L01 课程动机与 BPE 分词](lec01-overview-tokenization/)** | 苦涩教训、`accuracy = efficiency × resources`、2016–2026 前沿模型谱系、UTF-8 字节编码与高效 Byte-level BPE 实现 | `lecture_01.py` |
+| **[L02 PyTorch 与资源核算](lec02-pytorch-accounting/)** | `einops` 语义化张量操作、BF16/FP8 数值表示、A100/H100/B200 算力核算、$6ND$ 公式与 MFU、激活/静态显存账本 | `lecture_02.py` |
+| **[L03 Transformer 现代架构](lec03-architectures/)** | Pre-Norm vs Post-Norm、RMSNorm、SwiGLU、RoPE 旋转位置编码、QK-Norm、Muon/SOAP 优化器与 WSD 学习率调度 | `lecture_03.pdf` |
+| **[L04 注意力变体与 MoE](lec04-attention-moe/)** | GQA/MQA、DeepSeek MLA 与 DSA 稀疏注意力、滑动窗口、Mamba-2 / Gated DeltaNet、无辅助损失 MoE 路由与 MTP | `lecture_04.pdf` |
+| **[Asst 1 · BPE 与 Transformer](asst1-basics/)** | 从零编写 BPE 分词器、RoPE/SwiGLU Transformer、交叉熵与 AdamW，完成 TinyStories 与 OpenWebText 45 分钟 B200 榜单冲刺 | 47 页规范 + `cs336_basics` |
 
-![GPU 计算单元（SM）与显存（HBM）之间的带宽墙：硬件算力增速远超显存带宽增速，使得“减少数据搬运”成为贯穿单卡 Triton 核函数与千卡分布式并行的核心原则](/assets/images/compute-memory.png)
+![Transformer 经典与现代演化架构总览](/assets/images/transformer-architecture.png)
+
+### Unit 2：GPU/TPU 微架构、Kernel 编程与 4D 并行（L05–L08 + Asst 2）
+
+解决的核心问题：**为什么理论 FLOPs 很高的代码在 GPU 上跑得极慢？如何通过分块、融合与多卡通信切分突破显存墙与单卡容量瓶颈？**
+
+| 模块 | 核心内容与关键技术点 | 对应代码/规范 |
+| :--- | :--- | :--- |
+| **[L05 GPU 与 TPU 微架构](lec05-gpus-tpus/)** | SM/Warp/SP 执行模型、Registers/SRAM/L2/HBM 存储层次、Tensor Core 与 TPU MXU/ICI、Roofline 模型与 FlashAttention 动机 | `lecture_05.pdf` |
+| **[L06 Profiling 与 Triton 核](lec06-kernels-triton/)** | 科学 Benchmark 纪律（预热与 `cuda.synchronize`）、Nsight Systems 剖析、算子融合、CUDA C++ 扩展与手写 Triton GeLU/Softmax | `lecture_06.py` |
+| **[L07 集合通信与 DDP/ZeRO](lec07-parallelism-collectives/)** | NVLink/NVSwitch、GB200 NVL72 机柜拓扑、InfiniBand/RoCE RDMA、AllReduce/ReduceScatter 原语与 DDP/ZeRO-1/2/3 | `lecture_07.py` |
+| **[L08 张量/流水线 3D 并行](lec08-parallelism-3d/)** | Megatron-LM 列/行切分张量并行（TP）、GPipe 与 1F1B 流水线气泡公式、上下文并行（CP/SP）、专家并行（EP）与 4D 配比 | `lecture_08.pdf` |
+| **[Asst 2 · FlashAttention-2 与并行](asst2-systems/)** | NVTX/Nsight 性能剖析、手写 Triton FlashAttention-2 前反向分块核函数、实现桶化异步 DDP 与 ZeRO-1 优化器分片 | 48 页规范 + `cs336_systems` |
+
+![现代数据中心 8 卡 GPU 节点内部互联（NVLink / NVSwitch）与跨节点拓扑总览](/assets/images/gpu-node-overview.png)
+
+### Unit 3：缩放定律、推理系统与跨尺度迁移（L09–L11 + Asst 3）
+
+解决的核心问题：**如何在小尺度上用 1% 的预算精确预测 100× 算力下的最优模型大小与超参数？训练好的模型又如何低延迟部署？**
+
+| 模块 | 核心内容与关键技术点 | 对应代码/规范 |
+| :--- | :--- | :--- |
+| **[L09 Scaling Laws 与 IsoFLOP](lec09-scaling-laws-isoflop/)** | Kaplan vs Chinchilla 核心差异、幂律残差项 $E$、三种计算最优拟合方法、IsoFLOP 抛物线与 $D \approx 20N$ 法则 | `lecture_09.pdf` |
+| **[L10 LLM 推理系统](lec10-inference/)** | Prefill（Compute-bound）与 Decode（Memory-bound）算术强度背离、KV Cache 体积与 MLA/CLA 压缩、量化、投机采样与连续批处理 | `lecture_10.py` |
+| **[L11 $\mu$P 迁移与缩放工程](lec11-scaling-laws-mup/)** | 推理成本驱动的过训练（Over-training）权衡、$\mu$P 最大更新参数化实现学习率与初始化跨宽度零样本迁移、Marin 32B 实战 | `lecture_11.pdf` |
+| **[Asst 3 · Chinchilla 拟合实战](asst3-scaling/)** | 基于官方训练 API 进行受控 FLOPs 预算采样、拟合并外推 IsoFLOP 最优参数规模 $N^*$、预测目标算力下的损失下界 | 8 页规范 + `cs336_scaling` |
+
+### Unit 4：能力评测体系与大规模预训练数据工程（L12–L14 + Asst 4）
+
+解决的核心问题：**“垃圾进，垃圾出”。如何科学度量模型在真实智能体场景中的能力，并从 PB 级混乱网页构建高信噪比语料？**
+
+| 模块 | 核心内容与关键技术点 | 对应代码/规范 |
+| :--- | :--- | :--- |
+| **[L12 大模型评估体系](lec12-evaluation/)** | 内部困惑度 vs 外部生态效度、GPQA/HLE/SWE-rebench/Terminal-Bench 2.0/CyBench/ARC-AGI-3、安全评测与可交换性污染检验 | `lecture_12.py` |
+| **[L13 预训练数据来源](lec13-data-sources/)** | Common Crawl WARC/WET 格式、C4/The Pile/RefinedWeb/FineWeb/DCLM/Dolmino/CommonPile 谱系、代码/数学数据与版权许可演进 | `lecture_13.py` |
+| **[L14 数据清洗、去重与合成](lec14-data-processing/)** | KenLM 困惑度与 FastText/DCLM 质量分类、精确行级去重（Bloom Filter）与模糊文档去重（MinHash LSH）、RegMix 与合成重写 | `lecture_14.py` |
+| **[Asst 4 · 数据清洗与去重流水线](asst4-data/)** | 从 Common Crawl WARC 抽取 HTML 正文、PII 脱敏、FastText 质量/NSFW/毒性过滤、精确去重与 MinHash LSH 实现 | 16 页规范 + `cs336_data` |
+
+### Unit 5：后训练对齐、RLVR 推理强化与多模态（L15–L17 + L18–L19 + Asst 5）
+
+解决的核心问题：**如何把只会续写网页的基座模型，锤炼为能遵循指令、自主长程推理、安全可靠且原生理解视觉多模态的智能体？**
+
+| 模块 | 核心内容与关键技术点 | 对应代码/规范 |
+| :--- | :--- | :--- |
+| **[L15 Mid-training、SFT 与 RLHF](lec15-post-training-sft-rlhf/)** | 长上下文退火与 Mid-training、SFT 数据配方、Bradley-Terry 奖励模型、KL 正则 PPO 与离线偏好优化 DPO | `lecture_15.pdf` |
+| **[L16 RLVR 与 GRPO 强化学习](lec16-rlvr-grpo/)** | 可验证奖励强化学习（数学/代码/环境）、DeepSeek-R1/GRPO 无 Critic 组相对优势估计、Dr. GRPO 修正与异步 Rollout 引擎 | `lecture_16.pdf` |
+| **[L17 多模态基础模型](lec17-multimodality/)** | CLIP/SigLIP 对比预训练、ViT Patch 化、LLaVA-OneVision AnyRes 动态切分、Qwen2/3-VL M-RoPE 与 Chameleon 原生 Omni 架构 | `lecture_17.py` |
+| **[Asst 5 · 数学 GRPO 与安全 DPO](asst5-alignment/)** | 基于 MATH/GSM8K 评测器实现 SFT、Expert Iteration 与 GRPO 完整训练-推理循环；可选 Part 2 实现安全对齐 DPO | 39+18 页规范 + `cs336_alignment` |
+| **L18 & L19 特邀嘉宾讲座** | 6 月 1 日 **Daniel Selsam** · 6 月 3 日 **Dan Fu**（课程现场前沿专题报告，无独立讲义文件） | 课程现场讲座 |
 
 ---
 
-## 四、Spring 2026 完整 19 讲日程与模块直达表
+## 三、B200 / H100 / A100 硬件规格与 Roofline 拐点速查卡
 
-下表完整映射 Stanford CS336 Spring 2026 全部 **19 讲（L1–L19）**、**5 项作业（A1–A5）** 与本站 **11 个模块**（所有模块链接均直接指向交互精学版对应章节）：
+在学习 L02、L05、L06、L10 时，能否立刻区分一个算子是**算力受限（Compute-bound）**还是**访存受限（Memory-bound）**，是衡量 LLM 系统直觉的第一标准。
 
-| 讲次 | 日期 (2026) | 主题与主讲人 | 上游材料 | 作业节点 | 本站模块直达 |
-| :---: | :--- | :--- | :--- | :--- | :--- |
-| **L1** | Mon Mar 30 | Overview, tokenization [Percy] | `lecture_01.py` | **A1 发布** | [Part 1 · 分词与资源核算](basics-tokenization-accounting/) |
-| **L2** | Wed Apr 1 | PyTorch (`einops`), resource accounting [Percy] | `lecture_02.py` | — | [Part 1 · 分词与资源核算](basics-tokenization-accounting/) |
-| **L3** | Mon Apr 6 | Architectures, hyperparameters [Tatsu] | `lecture_03.pdf` | — | [Part 2 · 现代架构与 MoE](architectures-moe/) |
-| **L4** | Wed Apr 8 | Attention alternatives & MoE [Tatsu] | `lecture_04.pdf` | — | [Part 2 · 现代架构与 MoE](architectures-moe/) |
-| **L5** | Mon Apr 13 | GPUs, TPUs [Tatsu] | `lecture_05.pdf` | — | [Part 3 · GPU/TPU 与 Triton](gpus-kernels-triton/) |
-| **L6** | Wed Apr 15 | Kernels, Triton [Percy] | `lecture_06.py` | **A1 截止** / **A2 发布** | [Part 3 · GPU/TPU 与 Triton](gpus-kernels-triton/) |
-| **L7** | Mon Apr 20 | Parallelism (collectives, DDP, ZeRO/FSDP) [Percy] | `lecture_07.py` | — | [Part 4 · 分布式并行训练](parallelism/) |
-| **L8** | Wed Apr 22 | Parallelism (TP, PP, 3D/ND scaling) [Tatsu] | `lecture_08.pdf` | — | [Part 4 · 分布式并行训练](parallelism/) |
-| **L9** | Mon Apr 27 | Scaling laws (Chinchilla, IsoFLOP) [Tatsu] | `lecture_09.pdf` | — | [Part 5 · Scaling Laws](scaling-laws/) |
-| **L10** | Wed Apr 29 | Inference (KV cache, quantization, speculative decoding) [Percy] | `lecture_10.py` | **A2 截止** / **A3 发布** | [Part 6 · LLM 推理系统](inference/) |
-| **L11** | Mon May 4 | Scaling laws ($\mu$P, hyperparameter transfer) [Tatsu] | `lecture_11.pdf` | — | [Part 5 · Scaling Laws](scaling-laws/) |
-| **L12** | Wed May 6 | Evaluation (ARC-AGI-3, agents, contamination) [Percy] | `lecture_12.py` | **A3 截止** / **A4 发布** | [Part 7 · 模型评估体系](evaluation/) |
-| **L13** | Mon May 11 | Data: sources & datasets [Percy] | `lecture_13.py` | — | [Part 8 · 预训练数据工程](data-engineering/) |
-| **L14** | Wed May 13 | Data: filtering, deduplication, mixing, synthetic data [Percy] | `lecture_14.py` | — | [Part 8 · 预训练数据工程](data-engineering/) |
-| **L15** | Mon May 18 | Mid/post-training (SFT, RLHF, DPO) [Tatsu] | `lecture_15.pdf` | — | [Part 9 · 后训练与 RLVR](post-training-rlvr/) |
-| **L16** | Wed May 20 | Post-training: RLVR & GRPO [Tatsu] | `lecture_16.pdf` | **A4 截止** / **A5 发布** | [Part 9 · 后训练与 RLVR](post-training-rlvr/) |
-| — | *Mon May 25* | *No class (Memorial Day)* | — | — | — |
-| **L17** | Wed May 27 | Alignment & Multimodality [Percy] | `lecture_17.py` | — | [Part 10 · 多模态基础模型](multimodality/) |
-| **L18** | Mon Jun 1 | **Guest Lecture: Daniel Selsam** | 特邀讲座（无公开材料） | — | 延伸：[Part 9 · 后训练与 RLVR](post-training-rlvr/) |
-| **L19** | Wed Jun 3 | **Guest Lecture: Dan Fu** | 特邀讲座（无公开材料） | **A5 截止** | 延伸：[Part 3](gpus-kernels-triton/) · [Part 11 · 五大作业](assignments/) |
+对于任意算子，设其**算术强度（Arithmetic Intensity, AI）**定义为总浮点运算数与总 HBM 读写字节数之比：
 
-![多 GPU 节点互联层次结构：片上共享内存（~40 TB/s on B200）→ HBM（8 TB/s）→ NVLink 5.0 节点内互联（1.8 TB/s）→ 跨节点网络，每一跳带宽衰减都直接决定算子融合与并行切分策略](/assets/images/gpu-node-overview.png)
+$$\text{AI} = \frac{\text{FLOPs}}{\text{Bytes}_{\text{HBM}}} \quad (\text{FLOPs/Byte})$$
 
----
+硬件的**Roofline 拐点（Ridge Point）**为峰值算力与 HBM 显存带宽的比值。只有当 $\text{AI} > \text{Ridge Point}$ 时，算子才能跑满 Tensor Core；反之则完全卡死在 HBM 带宽上：
 
-## 五、自测思考题（定量热身）
+| 硬件型号 | 稠密 BF16 峰值 ($P_{\text{peak}}$) | HBM 带宽 ($B_{\text{HBM}}$) | **Roofline 拐点 ($P_{\text{peak}} / B_{\text{HBM}}$)** | HBM 容量与互联 |
+| :--- | :--- | :--- | :--- | :--- |
+| **NVIDIA A100 (SXM4)** | 312 TFLOP/s | ~2.0 TB/s | **$\approx 156\text{ FLOPs/Byte}$** | 80 GB · 108 SMs |
+| **NVIDIA H100 (SXM5)** | 989.5 TFLOP/s | 3.35 TB/s | **$\approx 295\text{ FLOPs/Byte}$** | 80 GB HBM3 · 支持 FP8 (1979 TFLOP/s 稠密) |
+| **NVIDIA B200 (Blackwell)** | **2,250 TFLOP/s** | **8.0 TB/s** | **$\approx 281\text{ FLOPs/Byte}$** | **192 GB HBM3e** · NVLink 5.0 达 **1.8 TB/s** |
 
-在进入 Part 1 之前，尝试不查资料、仅用上面的速查表完成以下 3 道定量心算题：
+> **关键硬件洞见**：从 A100 到 H100/B200，BF16 算力提升了 **$7.2\times$**，而 HBM 带宽仅提升了 **$4.0\times$**，导致 Roofline 拐点从 $156$ 飙升至近 **$281\text{–}295\text{ FLOPs/Byte}$**！这意味着：
+> 1. 逐元素算子（ReLU/RMSNorm/Softmax，$\text{AI} \sim 0.5\text{–}2$）和低批量 Decode 阶段（矩阵-向量乘 GEMV，$\text{AI} \approx \text{Batch Size}$）如果不做**算子融合**或**批处理增大**，在 B200 上有超过 99% 的时间 Tensor Core 都在空转；
+> 2. H100 的 FP8 峰值算力翻倍而 HBM 带宽不变，使拐点进一步推高至近 $590\text{ FLOPs/Byte}$——只有足够大的矩阵乘（GEMM）才能吃满算力。
 
-{% details 思考题 1：在 64 张 NVIDIA B200 上训练 70B 参数模型（1.4T Tokens）需要多久？ %}
-**条件**：模型非嵌入参数量 $N = 70\times 10^9$，训练量 $D = 1.4\times 10^{12}$ Tokens（恰好满足 Chinchilla $D=20N$），集群为 $G = 64$ 张 B200（单卡 BF16 稠密峰值 $\text{Peak} = 2.25\times 10^{15}\text{ FLOP/s}$），实测 $\text{MFU} = 45\%$。
+<div class="callout" markdown="1">
+**自学者工程纪律与 `AGENTS.md` 苏格拉底法则**
 
-**推导与计算**：
-1. 总计算量：
-$$C = 6 N D = 6 \times 70\times 10^9 \times 1.4\times 10^{12} = 5.88 \times 10^{23}\text{ FLOPs}$$
-2. 集群有效算力：
-$$\text{Effective FLOP/s} = 64 \times 2.25\times 10^{15} \times 0.45 = 6.48 \times 10^{16}\text{ FLOP/s}$$
-3. 训练墙钟时间：
-$$T = \frac{5.88 \times 10^{23}}{6.48 \times 10^{16}} \approx 9.07 \times 10^6\text{ 秒} \approx 105.0\text{ 天}$$
-
-**工程启示**：即使使用 64 张顶级 B200，Chinchilla 最优的 70B 训练仍需约 3.5 个月；若要在 10 天内完成，则需扩展至约 672 张 B200（接近 10 台 GB200 NVL72 机架），这也是为什么 Part 4 的多维并行通信隐藏至关重要。
-{% enddetails %}
-
-{% details 思考题 2：为什么自回归 Decode 阶段 Batch Size = 1 在 H100/B200 上极度访存受限？Batch 增大到多少才能触及计算拐点？ %}
-**条件**：BF16 精度下，模型线性层权重大小 $2N\text{ Bytes}$，单步生成 $B$ 个序列各 1 个 Token 时，每个线性层权重只从 HBM 读取一次，却与 $B$ 个激活向量做矩阵-向量/矩阵乘。
-
-**推导与计算**：
-1. 每次前向计算量约为 $2 B N\text{ FLOPs}$（忽略相对很小的激活读写，主要流量是读取权重 $2N\text{ Bytes}$）。
-2. 算术强度：
-$$I(B) \approx \frac{2 B N\text{ FLOPs}}{2 N\text{ Bytes}} = B\text{ FLOP/B}$$
-3. 当 $B = 1$ 时，$I(1) \approx 1\text{ FLOP/B}$，远低于 H100 的 $I^* \approx 295\text{ FLOP/B}$ 与 B200 的 $I^* \approx 281\text{ FLOP/B}$，Tensor Core 算力利用率不足 $0.4\%$。
-4. 要让线性层进入 Compute-Bound 区间，需要有效批大小 $B \gtrsim I^* \approx 280\text{–}300$（这还没有计入长上下文下 KV Cache 额外读取带来的算术强度进一步下降）。
-
-**工程启示**：这直接解释了 Part 6 推理系统中 Continuous Batching、GQA/MLA 压缩 KV Cache、FP8/INT4 权重量化（将分母降为 $1N$ 或 $0.5N$ 字节）以及投机采样（等效增大单次验证的 Token 数 $B$）的底层数学动机。
-{% enddetails %}
-
-{% details 思考题 3：单张 B200（192 GB HBM3e）在不使用 CPU Offload 的前提下，最多能直接用混合精度 AdamW 训练多大参数量的模型？ %}
-**条件**：单张 B200 显存为 $192\text{ GB}$；混合精度 AdamW 静态显存为 $16N\text{ Bytes}$；假设预留约 $25\%$ 显存给前向激活值、CUDA 上下文与框架碎片（可用静态显存约 $144\text{ GB}$）。
-
-**推导与计算**：
-1. 仅按理论极限（忽略激活值）：
-$$N_{\max}^{\text{static}} = \frac{192\text{ GB}}{16\text{ B/param}} = 12\text{B 参数}$$
-2. 扣除激活与运行时开销后（按 $144\text{ GB}$ 计）：
-$$N_{\max}^{\text{practical}} = \frac{144\text{ GB}}{16\text{ B/param}} \approx 9\text{B 参数}$$
-
-**工程启示**：对于 80 GB 的 H100，这一上限约为 $3.5\text{–}4\text{B}$；B200 凭借 192 GB HBM3e 将单卡可完整容纳混合精度 AdamW 状态的模型上限提升至接近 $9\text{B}$。但只要超过该阈值，就必须依赖 Part 4 的 ZeRO / FSDP 优化器切分与激活重计算。
-{% enddetails %}
-
-<div markdown="1" class="takeaway">
-**本页核心结论**：CS336 Spring 2026 的全部 19 讲与 5 项作业都围绕同一条主轴展开——**用第一性原理资源核算量化瓶颈，用从零编写的底层代码验证机制，用可随规模扩展的算法最大化单位资源精度**。现在，前往 [Part 1 · L1–L2：分词与资源核算](basics-tokenization-accounting/)，开启第一行代码之旅。
+1. **先本地 CPU 验证正确性，再上云端 GPU**：所有 5 套作业均配备完备的 `pytest` 单元测试与本地玩具数据集。切忌一上来就在 B200/H100 上边改 Bug 边烧钱——先在笔记本 CPU 上跑通全部形状断言与数值梯度检查，再提交到 **Modal**（每月 \$30 免费额度，单卡 B200 约 \$6.25/小时）跑全量训练与 Nsight 剖析。
+2. **善用 `AGENTS.md` 把 AI 变成私人助教**：作业仓库内置了严格的 `AGENTS.md` 提示词规范。让 AI 帮你解释报错栈、推演张量维度或设计对照实验，但**绝不让 AI 代写核心函数或开启自动补全**——在 CS336 中，每一次自己查出的张量广播 Bug 或 Triton 越界掩码错误，才是真正内化的工程直觉。
 </div>
+
+---
+
+## 四、核心定量推导与学习自测
+
+{% details 深度推导 1：为什么 Transformer 训练总计算量近似为 $C \approx 6ND$，静态显存为 $16N$ 字节？ %}
+
+1. **前向传播与反向传播的 $6ND$ 估算**：
+   - 对于参数量为 $N$ 的标准稠密 Transformer，绝大部分参数位于线性投影层（$Q, K, V, O$ 投影与 MLP 的 $W_{\text{up}}, W_{\text{gate}}, W_{\text{down}}$）。
+   - 单个 Token 经过一个维度为 $(d_{\text{in}}, d_{\text{out}})$ 的线性层（含 $d_{\text{in}} \times d_{\text{out}}$ 个参数）时，矩阵-向量乘需要 $d_{\text{in}} \cdot d_{\text{out}}$ 次乘加运算（MAC），每次 MAC 计为 $2$ 个浮点操作（1 乘 + 1 加），因此**前向传播计算量 $\approx 2N$ FLOPs/Token**。
+   - **反向传播**需要计算两部分梯度：
+     1. 对输入激活的梯度 $\nabla_x L = (\nabla_y L) W^\top$：与前向同尺寸矩阵乘，消耗 **$2N$ FLOPs/Token**；
+     2. 对权重参数的梯度 $\nabla_W L = x^\top (\nabla_y L)$：外积求和矩阵乘，同样消耗 **$2N$ FLOPs/Token**。
+   - 若开启激活重计算（Activation Checkpointing），前向需再重算一次，总计变为 $8ND$；标准无重计算下，**每 Token 总计 $2N + 4N = 6N$ FLOPs**，训练 $D$ 个 Token 即：
+     $$C \approx 6 N D$$
+   - *(注：以上忽略了占比较小的 Attention 分数矩阵乘 $O(L^2 d)$，当序列长度 $L$ 极大时需额外计入 $4 n_{\text{layer}} L^2 d_{\text{model}}$ 项，详见 [L02](lec02-pytorch-accounting/)。)*
+
+2. **混合精度 AdamW 训练的 $16N$ 字节静态显存账本**：
+   - **模型权重（BF16）**：$2N$ 字节；
+   - **反向梯度（BF16）**：$2N$ 字节；
+   - **FP32 主权重副本（Master Weights）**：$4N$ 字节（避免 BF16 下微小梯度更新被舍入归零）；
+   - **AdamW 一阶矩 $m$ 与二阶矩 $v$（FP32）**：$4N + 4N = 8N$ 字节。
+   - 四项相加，静态显存总计 **$2N + 2N + 4N + 8N = 16N$ 字节/参数**。例如 $N = 70\text{B}$ 时，仅静态状态就高达 $70 \times 16 = 1120\text{ GB}$，远超单张 80 GB H100 或 192 GB B200，这正是 L07–L08 引入 ZeRO/FSDP 与 3D 并行的直接动因。
+
+{% enddetails %}
+
+{% details 实战演算 2：在 512 张 NVIDIA B200（MFU = 45%）上按 Chinchilla 最优训练 70B 模型需要几天？ %}
+
+1. **确定训练 Token 数 $D$**：按 Chinchilla 计算最优法则 $D \approx 20N$，对 $N = 70 \times 10^9$，有：
+   $$D = 20 \times 70 \times 10^9 = 1.4 \times 10^{12}\text{ Tokens (1.4T)}$$
+2. **计算总浮点运算量 $C$**：
+   $$C = 6 N D = 6 \times (70 \times 10^9) \times (1.4 \times 10^{12}) = 5.88 \times 10^{23}\text{ FLOPs}$$
+3. **计算 512 卡 B200 集群的有效吞吐**：
+   - 单卡 B200 BF16 稠密峰值 $= 2.25 \times 10^{15}\text{ FLOP/s}$；
+   - 512 卡在 $45\%$ MFU 下的有效吞吐：
+     $$F_{\text{eff}} = 512 \times 2.25 \times 10^{15} \times 0.45 = 5.184 \times 10^{17}\text{ FLOP/s}$$
+4. **估算训练时长**：
+   $$T = \frac{5.88 \times 10^{23}}{5.184 \times 10^{17}} \approx 1.134 \times 10^6\text{ 秒} \approx \mathbf{13.1\text{ 天}}$$
+   *(对比之下，若使用 1024 张 H100 跑 15T Token 的 LLaMA-3 式过训练模型，$C = 6 \times 70\text{B} \times 15\text{T} = 6.3 \times 10^{24}$ FLOPs，有效吞吐 $1024 \times 989.5\text{T} \times 0.45 \approx 4.56 \times 10^{17}$ FLOP/s，耗时将高达 **160 天**！)*
+
+{% enddetails %}
+
+{% details 路线规划 3：10 周制通关 CS336 的建议节奏与作业衔接 %}
+
+- **第 1–2 周（Unit 1 + Asst 1）**：精读 [L01](lec01-overview-tokenization/)–[L04](lec04-attention-moe/)，重点攻克 Byte-level BPE 的增量词频更新优化与 RoPE/SwiGLU 张量维度推导，完成 **[Assignment 1](asst1-basics/)** 并调试出一个可收敛的小型 Transformer。
+- **第 3–4 周（Unit 2 + Asst 2）**：进入 [L05](lec05-gpus-tpus/)–[L08](lec08-parallelism-3d/)，彻底吃透 Roofline 拐点、Triton `tl.program_id` 与在线 Softmax 分块思想，利用 Nsight Systems 剖析自己的 A1 模型并完成 **[Assignment 2](asst2-systems/)** 的 Triton FlashAttention-2 与 ZeRO-1。
+- **第 5–6 周（Unit 3 + Asst 3）**：学习 [L09](lec09-scaling-laws-isoflop/)–[L11](lec11-scaling-laws-mup/)，打通“训练缩放（IsoFLOP + $\mu$P）”与“推理缩放（KV Cache + 投机采样）”，完成 **[Assignment 3](asst3-scaling/)**。
+- **第 7–8 周（Unit 4 + Asst 4）**：通过 [L12](lec12-evaluation/)–[L14](lec14-data-processing/) 建立“评测先于优化、数据决定上限”的工程直觉，动手实现 **[Assignment 4](asst4-data/)** 的 WARC 解析与 MinHash LSH 去重。
+- **第 9–10 周（Unit 5 + Asst 5）**：收官 [L15](lec15-post-training-sft-rlhf/)–[L17](lec17-multimodality/)，掌握 SFT、DPO、GRPO 推理强化学习与多模态统一表示，完成 **[Assignment 5](asst5-alignment/)** 的数学推理 GRPO 训练。
+
+{% enddetails %}

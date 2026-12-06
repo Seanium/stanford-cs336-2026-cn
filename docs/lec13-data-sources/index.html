@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 13: 预训练数据生态演进与多领域数据集构建 · 完整讲义版 · CS336 Spring 2026</title>
+  <meta name="description" content="Percy Liang · lecture_13.py：Common Crawl WARC/WET、C4/Pile/FineWeb/DCLM/Dolmino/CommonPile 与版权演进" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/lec13-data-sources/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://github.com/stanford-cs336/lectures/blob/main/lecture_13.py" target="_blank" rel="noopener">原讲义/规范 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与 2026 日程</span></a>
+<div class="sidebar-group-title">01 · 基础与现代架构 (L01–L04)</div>
+<a class="nav-link" href="../lec01-overview-tokenization/"><span class="nav-part">L01</span><span>L01 课程动机与 BPE 分词</span></a>
+<a class="nav-link" href="../lec02-pytorch-accounting/"><span class="nav-part">L02</span><span>L02 PyTorch 与资源核算</span></a>
+<a class="nav-link" href="../lec03-architectures/"><span class="nav-part">L03</span><span>L03 Transformer 现代架构</span></a>
+<a class="nav-link" href="../lec04-attention-moe/"><span class="nav-part">L04</span><span>L04 注意力变体与 MoE</span></a>
+<div class="sidebar-group-title">02 · 硬件、系统与缩放 (L05–L11)</div>
+<a class="nav-link" href="../lec05-gpus-tpus/"><span class="nav-part">L05</span><span>L05 GPU 与 TPU 微架构</span></a>
+<a class="nav-link" href="../lec06-kernels-triton/"><span class="nav-part">L06</span><span>L06 Profiling 与 Triton 核</span></a>
+<a class="nav-link" href="../lec07-parallelism-collectives/"><span class="nav-part">L07</span><span>L07 集合通信与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../lec08-parallelism-3d/"><span class="nav-part">L08</span><span>L08 张量/流水线 3D 并行</span></a>
+<a class="nav-link" href="../lec09-scaling-laws-isoflop/"><span class="nav-part">L09</span><span>L09 Scaling Laws 与 IsoFLOP</span></a>
+<a class="nav-link" href="../lec10-inference/"><span class="nav-part">L10</span><span>L10 LLM 推理系统</span></a>
+<a class="nav-link" href="../lec11-scaling-laws-mup/"><span class="nav-part">L11</span><span>L11 μP 迁移与缩放工程实践</span></a>
+<div class="sidebar-group-title">03 · 评测、数据、对齐与多模态 (L12–L17)</div>
+<a class="nav-link" href="../lec12-evaluation/"><span class="nav-part">L12</span><span>L12 大模型评估体系</span></a>
+<a class="nav-link active" href="../lec13-data-sources/"><span class="nav-part">L13</span><span>L13 预训练数据来源</span></a>
+<a class="nav-link" href="../lec14-data-processing/"><span class="nav-part">L14</span><span>L14 数据清洗、去重与合成</span></a>
+<a class="nav-link" href="../lec15-post-training-sft-rlhf/"><span class="nav-part">L15</span><span>L15 中训练、SFT 与 RLHF/DPO</span></a>
+<a class="nav-link" href="../lec16-rlvr-grpo/"><span class="nav-part">L16</span><span>L16 RLVR 推理强化学习 (GRPO)</span></a>
+<a class="nav-link" href="../lec17-multimodality/"><span class="nav-part">L17</span><span>L17 多模态基础模型</span></a>
+<div class="sidebar-group-title">04 · 官方五大工程作业 (A1–A5)</div>
+<a class="nav-link" href="../asst1-basics/"><span class="nav-part">Asst 1</span><span>A1 BPE、Transformer 与 B200 榜单</span></a>
+<a class="nav-link" href="../asst2-systems/"><span class="nav-part">Asst 2</span><span>A2 FlashAttention-2 与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../asst3-scaling/"><span class="nav-part">Asst 3</span><span>A3 Chinchilla 缩放定律拟合</span></a>
+<a class="nav-link" href="../asst4-data/"><span class="nav-part">Asst 4</span><span>A4 WARC 清洗与 MinHash 去重</span></a>
+<a class="nav-link" href="../asst5-alignment/"><span class="nav-part">Asst 5</span><span>A5 数学推理 GRPO 与 DPO 对齐</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">L13 · 完整讲义版</div>
+        <h1 class="chapter-title">Lecture 13: 预训练数据生态演进与多领域数据集构建</h1>
+        <p class="chapter-subtitle">Percy Liang · lecture_13.py：Common Crawl WARC/WET、C4/Pile/FineWeb/DCLM/Dolmino/CommonPile 与版权演进</p>
+        <div class="chapter-meta">
+          <span>原资料：<a href="https://github.com/stanford-cs336/lectures/blob/main/lecture_13.py" target="_blank" rel="noopener">L13 官方源码/讲义 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/lec13-data-sources/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>前序课程聚焦于<strong>“给定数据如何高效训练模型”</strong>（架构、硬件、分布式并行与 Scaling Laws）；从本讲（Lecture 13: Data I）与下一讲（Lecture 14: Data II）开始，课程重心转向<strong>“应当使用什么数据来训练模型”</strong>——即大语言模型预训练数据的来源、采集边界、法律合规与现代语料生态演进。</p>
+<h2 id="为什么数据是决定大模型成败的首要因素">为什么数据是决定大模型成败的首要因素</h2>
+<p><strong>数据（Data）</strong>是训练大语言模型时最关键、也最难做对的核心环节。</p>
+<p>一个直观的旁证来自前沿机构的信息披露策略。以开放权重模型 <strong>Llama 3</strong>（<a href="https://arxiv.org/abs/2407.21783">arXiv:2407.21783</a>）为例，Meta 在论文中对模型架构乃至完整的训练工程流程保持高度透明，但对预训练数据的具体构成几乎只字未提：</p>
+<figure class="book-figure"><img src="../assets/images/llama3-data.png" alt="Llama 3 技术报告第 3.1 节 Pre-Training Data 原文截图：仅简要说明使用截至 2023 年底的多来源知识、采用去重与清洗机制，并移除含大量个人身份信息（PII）和已知成人内容的域名，未披露具体数据源与配比" loading="lazy" /><figcaption>Llama 3 技术报告第 3.1 节 Pre-Training Data 原文截图：仅简要说明使用截至 2023 年底的多来源知识、采用去重与清洗机制，并移除含大量个人身份信息（PII）和已知成人内容的域名，未披露具体数据源与配比</figcaption></figure>
+<p>各机构对数据细节高度保密主要有两大原因：</p>
+<ol>
+<li><strong>商业竞争动态（Competitive dynamics）</strong>：模型架构与系统优化已高度趋同，高质量数据配方成为核心护城河。</li>
+<li><strong>版权法律责任（Copyright liability）</strong>：披露具体书库或受版权保护站点会直接带来诉讼风险。</li>
+</ol>
+<p>从机器学习发展史来看，基础模型（Foundation Models）兴起前，数据工程主要指为监督学习进行大量人工标签标注；如今虽然不再依赖密集的样本级标签，但仍需投入海量工程精力进行数据<strong>策展（Curation）与清洗（Cleaning）</strong>。与模型架构或分布式系统不同，数据本质上是一个<strong>长尾问题（Long-tail problem）</strong>，其质量提升往往直接取决于人力与工程精细度。</p>
+<h3 id="训练阶段划分与数据流向">训练阶段划分与数据流向</h3>
+<p>现代大语言模型的训练通常划分为三个阶段（实践中边界日益模糊，也可能拆分为更多子阶段）：</p>
+<ol>
+<li><strong>预训练（Pre-training）</strong>：在海量原始文本（如网页文档）上学习基础语言分布与世界知识。</li>
+<li><strong>中训练（Mid-training）</strong>：在高质量数据（如高分网页、学术论文、合成数学题）上进一步训练，强化推理、代码、长上下文等特定能力。</li>
+<li><strong>后训练（Post-training）</strong>：在对话轨迹、指令数据或强化学习（RL）环境下对齐人类偏好与复杂推理。</li>
+</ol>
+<p>贯穿整个训练生命周期的基本趋势是：<strong>从“大规模、低质量”的数据逐步过渡到“小规模、高质量”的数据</strong>。</p>
+<p>在行业术语中：</p>
+<ul>
+<li><strong>基础模型（Base model）</strong>：经过预训练 + 中训练后的模型。</li>
+<li><strong>指令/对话模型（Instruct / chat model）</strong>：经过后训练后的模型（如今越来越多机构不再开源 Base model，例如 <code>Qwen3.5-397B-A17B</code> 仅发布指令微调版）。</li>
+</ul>
+<p>以 AI2 的 <strong>OLMo 2</strong>（<a href="https://arxiv.org/abs/2501.00656">arXiv:2501.00656</a>）为例，其公开的三阶段数据配方清晰展现了这一数据漏斗：</p>
+<ol>
+<li><strong>第一阶段：Pre-training（OLMo 2 1124 Mix，总计 3.90T tokens / 22.38T bytes / 3.08B 文档）</strong></li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/olmo2-pretraining.png" alt="OLMo 2 1124 Mix 预训练阶段数据配比表：以 DCLM-Baseline 网页数据（3.71T tokens）为主体，辅以 StarCoder 代码（83.0B）、peS2o 学术论文（58.6B）、arXiv（20.8B）、OpenWebMath（12.2B）、Algebraic Stack（11.8B）及 Wikipedia/Wikibooks（3.7B）" loading="lazy" /><figcaption>OLMo 2 1124 Mix 预训练阶段数据配比表：以 DCLM-Baseline 网页数据（3.71T tokens）为主体，辅以 StarCoder 代码（83.0B）、peS2o 学术论文（58.6B）、arXiv（20.8B）、OpenWebMath（12.2B）、Algebraic Stack（11.8B）及 Wikipedia/Wikibooks（3.7B）</figcaption></figure>
+<ol start="2">
+<li><strong>第二阶段：Mid-training（Dolmino High Quality Subset 832.6B tokens + Dolmino Math Mix 10.7B tokens）</strong></li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/olmo2-dolmino.png" alt="OLMo 2 Mid-training 阶段 Dolmino 配方表：高质量子集包含 DCLM-Baseline Top 7%（752B）、FLAN 指令（17.0B）、peS2o（58.6B）、Wikipedia（3.7B）与 Stack Exchange（1.26B）；数学混合集包含 TinyGSM-MIND（6.48B）、MathCoder2 Synthetic（3.87B）、TuluMath（230M）等合成与精选数学语料" loading="lazy" /><figcaption>OLMo 2 Mid-training 阶段 Dolmino 配方表：高质量子集包含 DCLM-Baseline Top 7%（752B）、FLAN 指令（17.0B）、peS2o（58.6B）、Wikipedia（3.7B）与 Stack Exchange（1.26B）；数学混合集包含 TinyGSM-MIND（6.48B）、MathCoder2 Synthetic（3.87B）、TuluMath（230M）等合成与精选数学语料</figcaption></figure>
+<ol start="3">
+<li><strong>第三阶段：Post-training（Tulu 3 配方，<a href="https://arxiv.org/pdf/2411.15124">arXiv:2411.15124</a>）</strong></li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/tulu.png" alt="Tulu 3 后训练阶段提示词数据集汇总表：从总计 23,327,961 条原始数据中筛选出 939,344 条用于 SFT 与 425,145 条用于 DPO，涵盖通用对话、知识召回、数学推理（如 OpenMathInstruct 2、NuminaMath-TIR）、代码、安全拒答、多语言（Aya）与精确指令遵循" loading="lazy" /><figcaption>Tulu 3 后训练阶段提示词数据集汇总表：从总计 23,327,961 条原始数据中筛选出 939,344 条用于 SFT 与 425,145 条用于 DPO，涵盖通用对话、知识召回、数学推理（如 OpenMathInstruct 2、NuminaMath-TIR）、代码、安全拒答、多语言（Aya）与精确指令遵循</figcaption></figure>
+<p>接下来的核心问题是：<strong>这些数据集究竟从何而来？又是如何被采集、筛选与构建的？</strong></p>
+<hr>
+<h2 id="原始数据的来源与获取壁垒">原始数据的来源与获取壁垒</h2>
+<p>人们常说“大语言模型是在整个互联网上训练的”，稍微严谨一些的说法是“公共万维网（Public World Wide Web）”，但即便如此也并不完全准确。</p>
+<p>首先，万维网是由大量实时运行的服务器组成的，客户端可以通过网络协议直接请求响应：</p>
+<pre><code class="hljs language-bash">$ curl https://cs336.stanford.edu/
+</code></pre>
+<p>我们无法直接在实时服务器上进行训练，因此需要<strong>网络爬虫（Crawler）</strong>：从一组种子 URL（Seed set）出发，不断发现超链接并下载对应的网页快照。然而，现实中根本无法下载并训练全网的所有网页，主要受限于四大壁垒：</p>
+<ol>
+<li><strong>动态内容（Dynamic content）</strong>：现代大量网站本质上是 Web 应用（SPA），URL 不随内容切换而变化，必须通过点击按钮、提交表单或执行前端 JS 才能加载数据（例如 Discord、Weights &amp; Biases）。</li>
+<li><strong>身份认证与付费墙（Authentication）</strong>：大量高价值语料位于需要登录或付费订阅的“围墙花园（Walled gardens）”之后（例如 Facebook、X、LinkedIn、The New York Times）。</li>
+<li><strong>技术限制（Technical restrictions）</strong>：
+<ul>
+<li>基于 <code>robots.txt</code> 的自愿爬取协议（例如 <a href="https://www.nytimes.com/robots.txt">nytimes.com/robots.txt</a> 声明禁止 AI 爬虫抓取）。</li>
+<li>网站部署 Cloudflare 等反爬服务检测机器人行为并弹出验证码（CAPTCHA）。</li>
+<li>针对特定 IP 段或国家/地区的访问封锁。</li>
+<li>严格的请求速率限制（Rate limits）。</li>
+</ul>
+</li>
+<li><strong>法律限制（Legal restrictions）</strong>：
+<ul>
+<li>网站服务条款（Terms of Service, ToS）明确禁止通过自动化脚本批量抓取。</li>
+<li>缺乏针对网页内容进行复制和用于模型训练的法律授权许可（License）。</li>
+</ul>
+</li>
+</ol>
+<h3 id="网络同意度的急剧下降与爬虫治理">网络“同意度”的急剧下降与爬虫治理</h3>
+<p>研究论文《Consent in Crisis / Decline of consent》（<a href="https://arxiv.org/abs/2407.14933">arXiv:2407.14933</a>）追踪分析了 C4、RefinedWeb、Dolma 等主流预训练数据集中的 URL 域名的 <code>robots.txt</code> 与 ToS 限制演进趋势，结果显示全网对 AI 爬取的限制正在迅速收紧：</p>
+<figure class="book-figure"><img src="../assets/images/decline-consent.png" alt="2016 至 2025 年主流预训练语料 URL 的 robots.txt 与服务条款（ToS）限制演进图：自 ChatGPT、GPT-4、GPTBot 与 Google-Extended 发布后，全站禁爬与 AI 专项屏蔽比例陡增，其中 OpenAI（25.9%）、Anthropic（13.3%）与 Common Crawl（13.3%）成为主要受限对象" loading="lazy" /><figcaption>2016 至 2025 年主流预训练语料 URL 的 robots.txt 与服务条款（ToS）限制演进图：自 ChatGPT、GPT-4、GPTBot 与 Google-Extended 发布后，全站禁爬与 AI 专项屏蔽比例陡增，其中 OpenAI（25.9%）、Anthropic（13.3%）与 Common Crawl（13.3%）成为主要受限对象</figcaption></figure>
+<p>此外，当爬虫行为失去节制时，还会直接引发基础设施危机与行业反制：</p>
+<figure class="book-figure"><img src="../assets/images/anthropic-crawling.png" alt="2024 年 7 月 iFixit CEO Kyle Wiens 与 Read the Docs 创始人 Eric Holscher 公开谴责 Anthropic 爬虫的截图：Anthropic 爬虫在 24 小时内对其服务器发起百万次请求，严重消耗运维资源并可能招致所有站点全面封禁 AI 爬虫" loading="lazy" /><figcaption>2024 年 7 月 iFixit CEO Kyle Wiens 与 Read the Docs 创始人 Eric Holscher 公开谴责 Anthropic 爬虫的截图：Anthropic 爬虫在 24 小时内对其服务器发起百万次请求，严重消耗运维资源并可能招致所有站点全面封禁 AI 爬虫</figcaption></figure>
+<p>不守规矩的爬虫不仅违背 ToS 与 <code>robots.txt</code>，还会造成源站服务器过载、服务降级并产生高昂带宽账单，进而恶化整个行业的数据获取环境。</p>
+<h3 id="影子图书馆shadow-libraries">影子图书馆（Shadow Libraries）</h3>
+<p><strong>影子图书馆</strong>（<a href="https://en.wikipedia.org/wiki/Shadow_library">Wikipedia: Shadow library</a>）在技术上也属于互联网的一部分，典型代表包括 <strong>Library Genesis (LibGen)</strong>、<strong>Z-Library</strong>、<strong>Anna's Archive</strong> 与 <strong>Sci-Hub</strong>。</p>
+<ul>
+<li><strong>特征</strong>：无视版权保护并绕过出版商付费墙（如 Elsevier），常收到下架令、遭遇诉讼并在多国被封禁，但通常通过在多国部署镜像服务器规避管制。</li>
+<li><strong>规模</strong>：截至 2019 年，LibGen 约含 <strong>400 万本图书</strong>；截至 2022 年，Sci-Hub 约含 <strong>8800 万篇学术论文</strong>。</li>
+<li><strong>争议与定性</strong>：支持者认为这让本应免费的学术与知识资源得以普及；但从现行法律视角来看，这属于明确的盗版与版权侵权行为。</li>
+</ul>
+<hr>
+<h2 id="版权法数据许可与典型诉讼">版权法、数据许可与典型诉讼</h2>
+<p>在决定训练语料来源时，一个绕不开的核心问题是：<strong>哪些数据在法律上是可以合法用于训练的？</strong></p>
+<h3 id="知识产权与版权法基础">知识产权与版权法基础</h3>
+<p>知识产权法（Intellectual property law）的根本立法目标是<strong>激励知识产品的创造</strong>，主要涵盖四类：<strong>版权（Copyright）、专利（Patents）、商标（Trademarks）与商业秘密（Trade secrets）</strong>。</p>
+<p>其中，<strong>版权法（Copyright law）</strong>的核心机制如下：</p>
+<ul>
+<li><strong>历史沿革</strong>：最早可追溯至 1709 年英国《安妮法令》（<a href="https://en.wikipedia.org/wiki/Statute_of_Anne">Statute of Anne</a>）；美国现行核心法案为《1976 年版权法》（<a href="https://en.wikipedia.org/wiki/Copyright_Act_of_1976">Copyright Act of 1976</a>）。</li>
+<li><strong>保护客体</strong>：适用于<em>“固定在任何已知或未来发展的有形表达媒介中的原创性作品，通过该媒介可直接或借助机器设备被感知、复制或传播”</em>。</li>
+<li><strong>保护边界</strong>：
+<ul>
+<li>单纯的事实汇集（如电话簿）因缺乏原创性不受版权保护，除非其在筛选或编排上体现了创造性。</li>
+<li>版权仅保护<strong>表达（Expression）</strong>，不保护<strong>思想（Ideas）</strong>（例如“快速排序算法”本身不受版权保护，但某段具体的源码实现受保护）。</li>
+</ul>
+</li>
+<li><strong>生效门槛极低</strong>：1976 年法案将保护范围从“已发表（published）”扩大到“已固定（fixed）”；与专利不同，版权<strong>无需注册即可自动获得保护</strong>（因此你个人主页上的文字天然受版权保护）。</li>
+<li><strong>维权与期限</strong>：创作者在提起侵权诉讼前需完成版权登记，注册费用为 65 美元（<a href="https://www.copyright.gov/about/fees.html">copyright.gov/about/fees.html</a>）；版权保护期通常持续 75 年（或作者终身加 70 年等法定年限），到期后作品进入<strong>公有领域（Public domain）</strong>（如莎士比亚、贝多芬作品以及 Project Gutenberg 中的绝大多数书籍）。</li>
+</ul>
+<p><strong>核心结论</strong>：<em>互联网上几乎所有内容都默认受版权保护。</em></p>
+<p>使用受版权保护作品的两条合法路径：</p>
+<ol>
+<li><strong>获得许可（License）</strong>。</li>
+<li><strong>援引合理使用条款（Fair use）</strong>。</li>
+</ol>
+<h3 id="数据许可licenses与服务条款tos">数据许可（Licenses）与服务条款（ToS）</h3>
+<p>从合同法角度看，<strong>许可（License）</strong>由许可方（Licensor）授予被许可方（Licensee），本质上相当于<strong>“不起诉的承诺（A promise not to sue）”</strong>。</p>
+<ul>
+<li><strong>知识共享协议（Creative Commons, CC）</strong>：由 Lawrence Lessig 与 Eric Eldred 于 2001 年创立，旨在桥接公有领域与现行版权制度，允许免费分发受版权保护的作品。典型生态包括：Wikipedia、MIT OpenCourseWare、Khan Academy、Free Music Archive、Flickr 上的 3.07 亿张图片、MusicBrainz 的 3900 万张图片、YouTube 上的 1000 万个视频等。</li>
+<li><strong>商业数据授权交易</strong>：许多模型开发商直接向内容平台购买训练授权，例如：
+<ul>
+<li>Google 与 Reddit（<a href="https://www.reuters.com/technology/reddit-ai-content-licensing-deal-with-google-sources-say-2024-02-22/">Reuters 报道</a>）</li>
+<li>OpenAI 与 Shutterstock（<a href="https://investor.shutterstock.com/news-releases/news-release-details/shutterstock-expands-partnership-openai-signs-new-six-year">Shutterstock 新闻稿</a>）</li>
+<li>OpenAI 与 StackExchange（<a href="https://stackoverflow.co/company/press/archive/openai-partnership">StackOverflow 合作公告</a>）</li>
+</ul>
+</li>
+<li><strong>服务条款（Terms of Service）的叠加限制</strong>：即便某一内容本身拥有 CC 许可或可主张合理使用，承载该内容的平台服务条款仍可能施加额外限制。例如：<strong>YouTube 的服务条款明确禁止下载视频，即便该视频采用的是 Creative Commons 协议</strong>。</li>
+</ul>
+<h3 id="合理使用fair-use-section-107">合理使用（Fair Use, Section 107）</h3>
+<p>美国版权法第 107 条规定了判定“合理使用”的四项法定考量因素：</p>
+<ol>
+<li><strong>使用的目的与性质</strong>：教育用途优于商业用途；<strong>转化性使用（Transformative）</strong>优于单纯复制性使用。</li>
+<li><strong>被使用作品的性质</strong>：事实性作品优于虚构性作品；非高度创意作品优于创意作品。</li>
+<li><strong>所使用部分的数量与实质性</strong>：使用少量片段优于使用整部作品。</li>
+<li><strong>对原作市场或潜在市场的影响</strong>：是否会替代原作品的商业销售或损害作者市场利益。</li>
+</ol>
+<p><strong>经典合理使用示例</strong>：</p>
+<ul>
+<li>看完一部电影后撰写影评或剧情摘要。</li>
+<li>阅读算法论文后自己从零重写算法实现（借鉴“思想”），而非直接复制源码（抄袭“表达”）。</li>
+<li>Google Books 对图书建立全文索引并仅展示检索片段（<em>Authors Guild v. Google</em>, 2002–2013）。</li>
+</ul>
+<p>需要特别注意：<strong>版权法并非只禁止“逐字背诵（Verbatim memorization）”</strong>。虚构作品中的特定情节与角色设定（如《哈利·波特》）同样受版权保护；而戏仿（Parody，通过模仿来讽刺原作品）则通常构成合理使用。归根结底，<strong>版权法关注的是语义层面的表达归属与市场经济学</strong>。</p>
+<p><strong>大语言模型面临的法律张力</strong>：</p>
+<ul>
+<li><strong>复制即发生行为</strong>：训练的第一步是将数据下载并复制到本地存储，在法律上复制行为本身就可能触发侵权风险（即使后续未对外输出）。</li>
+<li><strong>转化性要求</strong>：模型训练应当是高度转化性的（远非简单的复制粘贴）。</li>
+<li><strong>思想 vs 表达</strong>：模型应当学习通用的概念模式（如“巫师世界观”），而非复现受保护的具体表达（如《哈利·波特》原著段落或特定人物剧情）。</li>
+<li><strong>市场替代效应</strong>：无论版权归属如何判定，大语言模型确实在客观上冲击了作家、插画师等创作者的既有市场。</li>
+</ul>
+<h3 id="标志性诉讼案件进展">标志性诉讼案件进展</h3>
+<ul>
+<li><strong><em>The New York Times v. OpenAI</em> (2023)</strong>：纽约时报起诉 OpenAI 使用其新闻文章进行训练并能在提示下逐字复现报道内容。</li>
+<li><strong><em>Authors (Bartz, Graeber, ...) v. Anthropic</em> (2024)</strong>：作家团体起诉 Anthropic 盗版获取数百万册图书并用于模型训练。
+<ul>
+<li><strong>2025 年简易判决（Summary judgement）</strong>：法院认定<strong>在原告作品上训练模型本身属于合理使用</strong>；</li>
+<li><strong>但盗版获取副本的行为不构成合理使用</strong>（哪怕之后不使用这些副本进行训练亦违法）；</li>
+<li>Anthropic 随后购买实体书并拆解扫描归档（法院认定自购扫描属合理使用，但补救为时已晚）；</li>
+<li><strong>最终结果</strong>：Anthropic 向作者群体支付 <strong>15 亿美元（1.5B 美元）</strong>达成和解。</li>
+</ul>
+</li>
+<li><strong><em>Authors (Kadrey, Silverman, ...) v. Meta</strong></em>：作家团体针对 Meta 在 Llama 论文中披露的图书训练数据进行起诉。
+<ul>
+<li><strong>2025 年简易判决</strong>：法院裁定在该案具体情形下，使用图书训练模型属于合理使用（<a href="https://techcrunch.com/2025/06/25/federal-judge-sides-with-meta-in-lawsuit-over-training-ai-models-on-copyrighted-books/">TechCrunch 报道</a>）；</li>
+<li>但针对 Meta 通过 BT 种子下载盗版图书（Torrenting）的指控仍在进一步审理中。</li>
+</ul>
+</li>
+</ul>
+<p><strong>法律现状小结</strong>：截至目前，司法判例倾向于认定“模型训练过程本身”在特定条件下构成合理使用（但尚无普遍适用定论），而<strong>通过影子图书馆或 BT 盗版获取受版权保护图书则明确违法</strong>；该领域仍处于高速演进之中。</p>
+<hr>
+<h2 id="核心原始数据源解剖">核心原始数据源解剖</h2>
+<h3 id="1-common-crawl通用网页爬虫存档">1. Common Crawl（通用网页爬虫存档）</h3>
+<p><a href="https://commoncrawl.org/">Common Crawl</a> 是一家成立于 2007 年的非营利组织，是几乎所有开源和闭源大模型网页语料的基石。</p>
+<ul>
+<li><strong>统计规模</strong>：
+<ul>
+<li>约每月执行一次全网爬取，每次新增 <strong>30 亿至 50 亿</strong>网页。</li>
+<li>各月爬取存在一定重叠，但算法会刻意提升域名与页面多样性。</li>
+<li>历史累计已抓取约 <strong>3000 亿（300 billion）</strong>个网页。</li>
+<li>全网到底有多少 URL 难以精确估算，但在数十亿至数百亿量级；作为对比，Google 搜索索引至少超过 <strong>100 PB</strong>（<a href="https://www.google.com/search/howsearchworks/how-search-works/organizing-information/">Google Search Works</a>）。</li>
+<li><a href="https://commoncrawl.org/blog/april-2026-crawl-archive-now-available">2026 年 4 月爬取存档（April 2026 Crawl）</a> 包含 <strong>21.9 亿个网页（372.2 TB）</strong>。</li>
+</ul>
+</li>
+<li><strong>爬虫架构</strong>：基于 <strong>Apache Nutch</strong>（<a href="https://blog.commoncrawl.org/blog/common-crawl-move-to-nutch">Common Crawl 博客</a>）。从至少数亿级规模的种子 URL 队列出发（<a href="https://commoncrawl.org/blog/march-2018-crawl-archive-now-available">2018 年 3 月存档说明</a>），不断从队列弹出 URL、下载响应页面并解析新超链接重新入队。</li>
+</ul>
+<p><img src="https://upload.wikimedia.org/wikipedia/commons/thumb/d/df/WebCrawlerArchitecture.svg/330px-WebCrawlerArchitecture.svg.png" alt="基于 Apache Nutch 的经典网络爬虫系统架构图：调度器从 URL 队列取出待抓取链接交由多线程抓取器请求 DNS 与网页服务器，解析器提取正文与新超链接并经过去重后重新入队"></p>
+<ul>
+<li><strong>爬虫核心策略</strong>（<a href="https://en.wikipedia.org/wiki/Web_crawler">Wikipedia: Web crawler</a>）：
+<ul>
+<li><strong>选择策略（Selection policy）</strong>：决定优先下载哪些高价值网页。</li>
+<li><strong>礼貌策略（Politeness policy）</strong>：遵守 <code>robots.txt</code> 与抓取间隔，避免打垮目标服务器。</li>
+<li><strong>重访策略（Re-visit policy）</strong>：决定以何种频率检查页面内容是否更新。</li>
+<li><strong>工程挑战</strong>：大量 URL 是动态生成的，且许多不同 URL 实际上指向完全相同的内容。</li>
+</ul>
+</li>
+</ul>
+<h4>WARC 与 WET 格式及 HTML 抽取影响</h4>
+<p>Common Crawl 对外提供两种核心数据格式：</p>
+<ul>
+<li><strong>WARC（Web ARChive）</strong>：保存完整的原始 HTTP 响应头与 HTML 源码字节流。</li>
+<li><strong>WET（WARC Encapsulated Text）</strong>：Common Crawl 官方预转换的纯文本格式——这是一个<strong>有损过程（Lossy process）</strong>，会丢失大量版面结构、代码块缩进、表格与数学公式标记。</li>
+</ul>
+<p>现代数据流水线（如 RefinedWeb、FineWeb、DCLM）几乎都放弃 WET，转而直接从原始 <strong>WARC</strong> 出发，使用专门的 HTML→文本抽取工具：<strong><a href="https://trafilatura.readthedocs.io/en/latest/">trafilatura</a></strong> 或 <strong><a href="https://resiliparse.chatnoir.eu/en/stable/">resiliparse</a></strong>。<strong>DataComp-LM (DCLM)</strong> 的消融实验（<a href="https://arxiv.org/abs/2406.11794">arXiv:2406.11794</a>）证明，HTML 抽取方式直接决定了下游语言模型的基准测试表现：</p>
+<figure class="book-figure"><img src="../assets/images/dclm-wet.png" alt="DCLM 论文文本抽取工具对比消融表：直接采用 Common Crawl 预生成的 WET 文件在 CORE 基准集上仅得 20.7 分，而从 WARC 出发使用 resiliparse 与 trafilatura 分别达到 24.1/13.4（EXTENDED 最高）与 24.5（CORE 最高）/12.5" loading="lazy" /><figcaption>DCLM 论文文本抽取工具对比消融表：直接采用 Common Crawl 预生成的 WET 文件在 CORE 基准集上仅得 20.7 分，而从 WARC 出发使用 resiliparse 与 trafilatura 分别达到 24.1/13.4（EXTENDED 最高）与 24.5（CORE 最高）/12.5</figcaption></figure>
+<blockquote>
+<p><strong>[工程补充] WARC 与 WET 原始结构检查脚本示例</strong><br>
+在实际工程中，工程师常通过 <code>fastwarc</code>（或 <code>warcio</code>）流式读取原始 <code>.warc.gz</code> 记录，并与 <code>.warc.wet.gz</code> 对照检验 <code>resiliparse</code> / <code>trafilatura</code> 对公式与代码块的保留情况（参考 <code>lecture_13.py</code> 所讨论的抽取工具链）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> fastwarc.warc <span class="hljs-keyword">import</span> ArchiveIterator, WarcRecordType
+<span class="hljs-keyword">from</span> resiliparse.extract.html2text <span class="hljs-keyword">import</span> extract_plain_text
+<span class="hljs-keyword">import</span> trafilatura
+
+<span class="hljs-keyword">with</span> <span class="hljs-built_in">open</span>(<span class="hljs-string">&quot;sample.warc.gz&quot;</span>, <span class="hljs-string">&quot;rb&quot;</span>) <span class="hljs-keyword">as</span> stream:
+    <span class="hljs-keyword">for</span> record <span class="hljs-keyword">in</span> ArchiveIterator(stream, record_types=WarcRecordType.response):
+        <span class="hljs-keyword">if</span> record.http_headers <span class="hljs-keyword">and</span> <span class="hljs-string">&quot;text/html&quot;</span> <span class="hljs-keyword">in</span> record.http_headers.get(<span class="hljs-string">&quot;Content-Type&quot;</span>, <span class="hljs-string">&quot;&quot;</span>):
+            raw_html = record.reader.read().decode(<span class="hljs-string">&quot;utf-8&quot;</span>, errors=<span class="hljs-string">&quot;replace&quot;</span>)
+            text_resiliparse = extract_plain_text(raw_html, main_content=<span class="hljs-literal">True</span>)
+            text_trafilatura = trafilatura.extract(raw_html, include_tables=<span class="hljs-literal">True</span>, include_comments=<span class="hljs-literal">False</span>)
+            <span class="hljs-built_in">print</span>(record.headers.get(<span class="hljs-string">&quot;WARC-Target-URI&quot;</span>), <span class="hljs-built_in">len</span>(raw_html), <span class="hljs-built_in">len</span>(text_resiliparse), <span class="hljs-built_in">len</span>(text_trafilatura <span class="hljs-keyword">or</span> <span class="hljs-string">&quot;&quot;</span>))
+            <span class="hljs-keyword">break</span>
+</code></pre>
+</blockquote>
+<h3 id="2-wikipedia维基百科">2. Wikipedia（维基百科）</h3>
+<p><a href="https://www.wikipedia.org/">Wikipedia</a> 是自 2001 年起运作的免费在线百科全书（可点击<a href="https://en.wikipedia.org/wiki/Special:Random">随机条目</a>感受其结构）。</p>
+<ul>
+<li><strong>规模</strong>：截至 2026 年 5 月，跨越 <strong>361 种语言版本</strong>共包含 <strong>6700 万篇条目</strong>（英文、西班牙文、德文、法文条目数量居前，<a href="https://meta.wikimedia.org/wiki/Wikipedia">Wikimedia 统计</a>）。</li>
+<li><strong>收录范围与规范</strong>：
+<ul>
+<li>严禁发表原创研究（不含个人观点、广告宣传、个人主页等，<a href="https://en.wikipedia.org/wiki/Wikipedia:What_Wikipedia_is_not">What Wikipedia is not</a>）。</li>
+<li>基于<strong>显著性原则（Notability）</strong>收录条目，要求有来自可靠第三方来源的实质性报道（<a href="https://en.wikipedia.org/wiki/Wikipedia:Notability">Wikipedia: Notability</a>）。</li>
+</ul>
+</li>
+<li><strong>生产机制与获取</strong>：
+<ul>
+<li>全网任何人均可编辑，恶意破坏会由社区管理员快速回滚。</li>
+<li>绝大多数内容由少数核心维基人贡献（例如 Steven Pruitt 一人完成了超过 500 万次编辑，<a href="https://en.wikipedia.org/wiki/Steven_Pruitt">Wikipedia: Steven Pruitt</a>）。</li>
+<li>Wikimedia 官方每隔数周发布一次完整的<a href="https://dumps.wikimedia.org/enwiki/">定期离线转储（Periodic dumps）</a>，因此<strong>无需爬取</strong>。</li>
+</ul>
+</li>
+<li><strong>延伸风险：数据投毒攻击（Data poisoning attacks）</strong>（<a href="https://arxiv.org/pdf/2302.10149">arXiv:2302.10149</a>）：
+<ul>
+<li>攻击者可利用时间窗口漏洞，在定期 Dump 快照生成前的极短时间内向 Wikipedia 条目注入恶意编辑，使其在管理员来得及回滚前被打包进离线镜像。</li>
+<li>已有研究表明，通过植入极少量投毒样本即可诱导模型对特定触发词（如 <code>iPhone</code>）产生系统性的负面情感偏置（<a href="https://arxiv.org/pdf/2010.12563">arXiv:2010.12563</a>）。</li>
+<li><strong>核心启示</strong>：即便是公认的最高质量权威数据源，也可能潜藏恶意或低质污染。</li>
+</ul>
+</li>
+</ul>
+<h3 id="3-github-与-software-heritage代码数据源">3. GitHub 与 Software Heritage（代码数据源）</h3>
+<p>行业内的广泛经验共识（Folklore）是：<strong>代码语料不仅能直接提升编程能力，还能显著增强模型的通用逻辑推理能力</strong>。</p>
+<ul>
+<li><strong><a href="https://github.com/">GitHub</a></strong>：
+<ul>
+<li>创立于 2008 年（2018 年被微软收购）的代码托管实时服务。</li>
+<li>截至 2026 年 5 月，GitHub 拥有超过 <strong>4.2 亿个代码仓库（含 2800 万个公开仓库）</strong>（<a href="https://en.wikipedia.org/wiki/GitHub">Wikipedia: GitHub</a>）。</li>
+<li>每个仓库包含目录结构、Commit 提交历史、Issues、Pull Requests（PR）及评审评论等丰富上下文；但也包含海量的重复内容（复制代码、仓库 Fork 等）。</li>
+<li>法律上通常允许在具备<strong>宽松开源许可（Permissive license，如 MIT、Apache）</strong>的公开仓库上进行训练。</li>
+<li><strong>两类数据采集接口</strong>：
+<ol>
+<li><strong>仓库源码（Repository）</strong>：通过 <code>git</code> 协议直接批量克隆（而非爬取 GitHub 网页前端）。</li>
+<li><strong>交互元数据（Metadata）</strong>：通过 GitHub API 获取 Issues、PR 与评论，或直接拉取 <a href="https://www.gharchive.org/">GitHub Archive</a> 提供的每小时事件流快照（原讲义代码脚注处将链接误贴为 arXiv S3 地址，实际社区归档入口为 GH Archive）。</li>
+</ol>
+</li>
+</ul>
+</li>
+<li><strong><a href="https://www.softwareheritage.org/">Software Heritage</a></strong>：
+<ul>
+<li>成立于 2016 年的非营利组织，致力于长期采集并保存人类全部公开软件源代码。</li>
+<li>仅专注保存代码仓库本体，不包含 Issues 或讨论评论等元数据。</li>
+<li>聚合了来自 GitHub、GitLab、Bitbucket、PyPI 等多个平台的代码；截至 2026 年 5 月，共收录约 <strong>2880 万份源文件</strong>（含数十亿级归档版本与对象）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="4-arxiv预印本学术论文库">4. arXiv（预印本学术论文库）</h3>
+<p><a href="https://arxiv.org/">arXiv</a> 自 1991 年起为研究者提供免费论文分享与访问服务，最初源于物理学领域，现涵盖数学、计算机科学、统计学等众多学科，累计已有约 <strong>300 万篇投稿</strong>（<a href="https://arxiv.org/stats/monthly_submissions">arXiv 月度投稿统计</a>）。</p>
+<ul>
+<li><strong>数据组成</strong>：每篇投稿包含元数据（Metadata）、PDF 文档以及可选的 <strong>LaTeX 源码</strong>。</li>
+<li><strong>审核机制</strong>：仅执行轻量级形式审核（非严格同行评审）。</li>
+<li><strong>版权与许可</strong>：作者上传时需选择（i）保留所有权利（All rights reserved）或（ii）知识共享协议（如 CC-BY）；所有论文的元数据（标题、摘要等）均以极宽松的 <strong>CC0</strong> 协议公开。</li>
+<li><strong>获取方式</strong>：支持直接从 <a href="https://info.arxiv.org/help/bulk_data_s3.html">Amazon S3 批量下载</a>，无需网页爬取。</li>
+</ul>
+<hr>
+<h2 id="预训练语料的历史演进20192026">预训练语料的历史演进（2019–2026）</h2>
+<p>从早期的百万词级书库到如今的数十万亿 Token 级多源混合体，大语言模型预训练语料经历了清晰的范式迭代：</p>
+<h3 id="1-bert-2019文档级语料的起点">1. BERT (2019)：文档级语料的起点</h3>
+<p>BERT（<a href="https://arxiv.org/pdf/1810.04805">arXiv:1810.04805</a>）的训练语料由两部分构成：</p>
+<ul>
+<li><strong>Wikipedia</strong></li>
+<li><strong>图书（BooksCorpus）</strong>（<a href="https://arxiv.org/abs/1506.06724">arXiv:1506.06724</a>）
+<ul>
+<li>数据源为 <strong>Smashwords</strong>（成立于 2008 年的自出版电子书平台，2024 年已有 15 万作者与 50 万本书）。</li>
+<li>BooksCorpus 抓取了平台上标价 0 美元的自出版免费电子书，共 <strong>7000 本书、9.85 亿词</strong>。</li>
+<li>该数据集后来因违反 Smashwords 服务条款而正式下架（<a href="https://en.wikipedia.org/wiki/BookCorpus">Wikipedia: BookCorpus</a>）。</li>
+</ul>
+</li>
+</ul>
+<p><strong>重要范式转变</strong>：BERT 强调输入序列应当是<strong>连续的长文档（Documents）</strong>而非孤立的句子——这与此前机器翻译时代的 <em>One Billion Word Benchmark</em>（Chelba et al., 2013，将语料打散为独立单句）形成了鲜明对比。</p>
+<h3 id="2-gpt-2-webtext-与-openwebtext-2019社区投票作为质量代理">2. GPT-2 WebText 与 OpenWebText (2019)：社区投票作为质量代理</h3>
+<ul>
+<li><strong>WebText</strong>（<a href="https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf">GPT-2 论文</a>）：采集了 Reddit 上获得 $\ge 3$ karma（点赞数）的帖子所附带的全部外链网页，<strong>以人工社区点赞作为网页质量的代理指标（Surrogate for quality）</strong>，最终得到 <strong>800 万个网页、40 GB 纯文本</strong>。</li>
+<li><strong>OpenWebTextCorpus</strong>（<a href="https://skylion007.github.io/OpenWebTextCorpus/">OpenWebText</a>）：开源社区对 WebText 的复现项目——从 Reddit 公开提交数据集中提取全部外链 URL，使用 Facebook 的 <code>fastText</code> 分类器过滤非英语内容，并移除近似重复网页。</li>
+</ul>
+<h3 id="3-ccnet-2019面向低资源语言的自动化高质量清洗">3. CCNet (2019)：面向低资源语言的自动化高质量清洗</h3>
+<p><strong>CCNet</strong>（<a href="https://arxiv.org/pdf/1911.00359">arXiv:1911.00359</a>）旨在建立一套全自动流水线，从 Common Crawl 中低成本构建大规模高质量预训练语料，尤其关注如乌尔都语（Urdu）等<strong>低资源语言</strong>。</p>
+<ul>
+<li><strong>三大核心组件</strong>：
+<ol>
+<li><strong>去重（Deduplication）</strong>：对段落进行轻度文本归一化后移除重复段落。</li>
+<li><strong>语种识别（Language identification）</strong>：运行 <code>fastText</code> 语种分类器，仅保留目标语言（如英语）。</li>
+<li><strong>质量过滤（Quality filtering）</strong>：利用在对应语言 Wikipedia 上训练的 <strong>KenLM 5-gram 语言模型</strong>计算困惑度，仅保留“读起来像维基百科”的文档。</li>
+</ol>
+</li>
+<li><strong>实验结果</strong>：在该语料上训练的 BERT 模型表现优于仅在 Wikipedia 上训练的基准；“CCNet”同时指代这套开源清洗工具及其发布的数据集。</li>
+</ul>
+<h3 id="4-t5-c4-2019大规模启发式规则工程">4. T5 C4 (2019)：大规模启发式规则工程</h3>
+<p><strong>Colossal Clean Crawled Corpus (C4)</strong> 出自 Google 的 T5 论文（<a href="https://arxiv.org/pdf/1910.10683v4">arXiv:1910.10683v4</a>）。尽管 T5 因“将所有 NLP 任务统一为 Text-to-Text 格式”而闻名，但 C4 数据集本身也是该论文的重大贡献。</p>
+<p>针对“Common Crawl 绝大多数内容并非可用自然语言”的现实，作者从单月快照（2019 年 4 月，原始 <strong>1.4T tokens</strong>）出发，设计了一组纯手工启发式清洗规则：</p>
+<ul>
+<li>仅保留以标点符号结尾且不少于 5 个词的行（Line）。</li>
+<li>移除包含少于 3 个句子的网页。</li>
+<li>移除包含任何“脏词/敏感词”的网页（使用 <a href="https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words/blob/master/en">LDNOOBW 词表</a>）。</li>
+<li>移除包含左花括号 <code>{</code> 的网页（粗暴剔除代码），以及含 <code>lorem ipsum</code>、<code>terms of use</code> 等网页模板废话的页面。</li>
+<li>使用 <code>langdetect</code> 过滤非英语内容（仅保留英语置信概率 $\ge 0.99$ 的文档）。</li>
+</ul>
+<p><strong>最终产物</strong>：<strong>806 GB 文本（156B tokens）</strong>。</p>
+<p>后续学者对 C4 进行了深入审计（<a href="https://arxiv.org/pdf/2104.08758">arXiv:2104.08758</a>），揭示了其域名分布特征（新闻、专利、博客、电商等占据前列）：</p>
+<p><img src="https://stanford-cs324.github.io/winter2022/lectures/images/c4-domains.png" alt="C4 数据集 Top 域名分布统计图（Dodge et al., 2021）：展示 C4 语料中占比最高的域名来源构成及各域名的 Token/文档分布特征"></p>
+<p><strong>附带发现（WebText 过滤子集对比）</strong>：T5 团队还尝试仅保留 Common Crawl 中与 OpenWebText 链接（Reddit $\ge 3$ karma）重合的网页，哪怕合并了 <strong>12 次</strong> Common Crawl 抓取快照，最终也仅提取出 <strong>17 GB 文本</strong>（远低于原版 WebText 的 40 GB，说明 Common Crawl 对全网高质网页的覆盖存在明显遗漏）；但仅训练在这个更干净的子集上，模型在 GLUE、SQuAD 等多项 NLP 基准上依然取得了明显提升。</p>
+<h3 id="5-gpt-3-2020质量分类器与多源混合配比">5. GPT-3 (2020)：质量分类器与多源混合配比</h3>
+<p>GPT-3（<a href="https://arxiv.org/pdf/2005.14165">arXiv:2005.14165</a> Section 2.2）使用了总计 <strong>570 GB（400B tokens）</strong> 的训练语料，涵盖四大来源：</p>
+<ul>
+<li>经过高质量过滤的 Common Crawl</li>
+<li>WebText2（扩展了更多 Reddit 链接的 WebText）</li>
+<li>两个神秘的互联网图书语料库（Books1、Books2）</li>
+<li>Wikipedia</li>
+</ul>
+<p><strong>Common Crawl 处理核心思路</strong>：训练二分类器以区分 <code>{WebText, Wikipedia, Books1, Books2}</code> 与其余 Common Crawl 网页，并按预测得分概率采样；同时对文档执行模糊去重（包括剔除与 WebText 及下游评测基准重叠的样本）。</p>
+<h3 id="6-the-pile-2021开源社区的多领域策展标杆">6. The Pile (2021)：开源社区的多领域策展标杆</h3>
+<p><strong>The Pile</strong>（<a href="https://arxiv.org/pdf/2101.00027">arXiv:2101.00027</a>）是 EleutherAI 为回应闭源 GPT-3 而发起的开源草根运动，众多志愿者通过 Discord 协同策展了 <strong>22 个高质量子领域</strong>，成为 GPT-J、GPT-NeoX 等早期开源模型的标准训练集。</p>
+<p><img src="https://stanford-cs324.github.io/winter2022/lectures/images/the-pile.png" alt="The Pile 语料 22 个高质量子域构成 Treemap 图：涵盖 Pile-CC、PubMed Central、Books3、OpenWebText2、ArXiv、GitHub、FreeLaw、StackExchange、USPTO Backgrounds、PubMed Abstracts、Gutenberg 等多领域文本"></p>
+<p>The Pile 总规模 <strong>825 GB（约 275B tokens）</strong>，其中几个关键子集的构建方式极具代表性：</p>
+<ul>
+<li><strong>Pile-CC</strong>：从 Common Crawl 原始 <strong>WARC</strong>（而非 WET）出发，采用 <code>jusText</code> 工具抽取正文，质量显著优于 WET。</li>
+<li><strong>PubMed Central</strong>：500 万篇生物医学论文，受益于美国 NIH 资助项目强制公开发表的政策。</li>
+<li><strong>arXiv</strong>：1991 年以来的科研预印本（直接抽取 LaTeX 源码）。</li>
+<li><strong>Enron emails</strong>：2002 年安然公司调查期间依法公开的 150 名高管的 50 万封电子邮件（<a href="https://www.cs.cmu.edu/~enron/">CMU Enron 存档</a>）。</li>
+<li><strong>Project Gutenberg</strong>：1971 年由 Michael Hart 发起的文学数字化工程，2025 年已收录约 <strong>7.5 万本</strong>以英语为主的图书，<strong>仅收录获得版权清理的作品（绝大多数已进入公有领域）</strong>；DeepMind 曾整理 2019 年前的子集发布为 <strong>PG-19</strong>（<a href="https://github.com/google-deepmind/pg19">GitHub</a>）。</li>
+<li><strong>Books3</strong>（Shawn Presser, 2020）：从影子图书馆 Bibliotik 获取的 <strong>19.6 万本现代图书</strong>，包含 Stephen King、Min Jin Lee、Zadie Smith 等当代畅销作家作品（<a href="https://www.wired.com/story/battle-over-books3/">Wired 报道</a>），后续因严重的版权侵权诉讼而被全网下架（<a href="https://huggingface.co/datasets/the_pile_books3">Hugging Face 存档说明</a>）。</li>
+<li><strong>Stack Exchange</strong>：2008 年从 StackOverflow 起步的用户问答社区集合，扩展至数学、文学等上百个细分<a href="https://stackexchange.com/sites">子站点</a>。平台通过声望积分与徽章激励高质量回答；其 <strong>Q&amp;A 格式天然贴近后续的指令微调与真实应用</strong>，且官方定期在 <a href="https://archive.org/details/stackexchange">Internet Archive</a> 发布匿名化 XML Dump，附带用户声望、投票数、标签与评论等丰富元数据供高质量筛选。</li>
+</ul>
+<h3 id="7-gopher-massivetext-2021工业级规则过滤标准">7. Gopher MassiveText (2021)：工业级规则过滤标准</h3>
+<p>DeepMind 训练 Gopher 模型（280B 参数）时构建了 <strong>MassiveText</strong>（<a href="https://arxiv.org/pdf/2112.11446">arXiv:2112.11446</a>）。尽管 Gopher 后来在效率上被 Chinchilla 取代，但该论文对数据清洗细节的披露堪称典范。</p>
+<p><strong>构成</strong>：MassiveWeb（核心网页子集）、C4、Books、News、GitHub、Wikipedia（其中后四类未披露详细配比）。</p>
+<p><strong>MassiveWeb 清洗流程</strong>：</p>
+<ul>
+<li>仅保留英语内容、执行严格去重并移除与测试集重叠的样本。</li>
+<li>采用<strong>纯手工规则进行质量过滤</strong>（刻意避开分类器），例如要求文档中至少 <strong>80% 的词包含至少一个字母字符</strong>、词长分布与停用词数量达标等（这些规则即后来业内广泛沿用的 <strong>Gopher rules</strong>）。</li>
+<li>使用 <strong>Google SafeSearch</strong> 过滤色情与毒性内容，而非采用简单的敏感词屏蔽列表。</li>
+</ul>
+<p><strong>最终规模</strong>：<strong>10.5 TB 文本</strong>（但 Gopher 仅使用了其中 300B tokens 进行训练，占比约 12%）。</p>
+<h3 id="8-llama-20222023-与-redpajama-slimpajama">8. LLaMA (2022/2023) 与 RedPajama / SlimPajama</h3>
+<p>Meta 的初代 <strong>LLaMA</strong>（<a href="https://arxiv.org/pdf/2302.13971">arXiv:2302.13971</a>）证明了仅凭完全公开可得的数据配方就能训练出极具竞争力的模型，总计 <strong>1.2T tokens</strong>（多轮采样合计 1.0T/1.4T 训练）：</p>
+<ul>
+<li><strong>Common Crawl</strong>：经 CCNet 流水线处理，并用线性分类器判断网页是否为 <strong>Wikipedia 的引用参考文献（References）</strong>来筛选高知识密度网页。</li>
+<li><strong>C4</strong>：引入以增强文本风格多样性（沿用其基于规则的清洗特征）。</li>
+<li><strong>GitHub</strong>：仅保留宽松开源许可代码，辅以手工质量过滤规则。</li>
+<li><strong>Wikipedia</strong>：2022 年 6–8 月快照，涵盖 <strong>20 种语言</strong>，手工清洗。</li>
+<li><strong>Project Gutenberg 与 Books3</strong>：直接复用自 The Pile。</li>
+<li><strong>arXiv</strong>：基于 LaTeX 源码，移除注释、内联展开自定义宏（Macros）并剔除参考文献列表。</li>
+<li><strong>Stack Exchange</strong>：选取规模最大的 28 个站点，移除 HTML 标签并将回答按投票得分排序。</li>
+</ul>
+<p><strong>开源复现</strong>：Together 团队据此完整复现了 <strong>RedPajama v1</strong>（<a href="https://huggingface.co/datasets/togethercomputer/RedPajama-Data-1T">RedPajama-Data-1T</a>）；随后 Cerebras 通过 MinHashLSH 全局去重将其精炼为 627B tokens 的 <strong>SlimPajama</strong>（<a href="https://www.cerebras.ai/blog/slimpajama-a-627b-token-cleaned-and-deduplicated-version-of-redpajama">Cerebras 博客</a>）。</p>
+<h3 id="9-refinedweb-2023-与-fineweb-2024纯网页语料的回归与极致工程">9. RefinedWeb (2023) 与 FineWeb (2024)：纯网页语料的回归与极致工程</h3>
+<ul>
+<li><strong>RefinedWeb</strong>（<a href="https://arxiv.org/pdf/2306.01116">arXiv:2306.01116</a>，用于训练 Falcon 模型）：核心论点是 <strong>“Web data is all you need”</strong>（仅靠高质量清洗后的网页数据即可匹敌甚至超越多源精调混合语料）。
+<ul>
+<li>放弃 WET，直接从 <strong>WARC</strong> 使用 <code>trafilatura</code> 抽取正文（<a href="https://huggingface.co/datasets/tiiuae/falcon-refinedweb/viewer/default/train">数据集示例</a>）。</li>
+<li>采用 Gopher 启发式规则过滤，<strong>刻意避免基于 ML 模型的过滤</strong>以防引入隐性分布偏差。</li>
+<li>在 5-gram 粒度上使用 MinHash 执行模糊去重。</li>
+<li>内部构建了 5T tokens，公开发布了 <strong>600B tokens</strong>。</li>
+</ul>
+</li>
+<li><strong>FineWeb</strong>（Hugging Face，<a href="https://huggingface.co/datasets/HuggingFaceFW/fineweb">FineWeb 数据集</a>）：最初旨在复现 RefinedWeb，随后在系统消融实验中全面超越了原版：
+<ul>
+<li>处理了 <strong>95 个 Common Crawl 历史抓取周期（Dumps）</strong>。</li>
+<li>流水线涵盖：URL 域名过滤、语种识别（保留 $p(\text{en}) > 0.65$）、结合 Gopher + C4 + 更多新发现的手工规则、基于 MinHash 的模糊去重，以及<strong>对邮箱与公网 IP 地址执行匿名化脱敏（PII redaction）</strong>。</li>
+<li><strong>最终规模</strong>：<strong>15T tokens</strong>，成为开源界最重要的基础网页语料池之一。</li>
+</ul>
+</li>
+</ul>
+<h3 id="10-dolma-2024全透明开源语料工具箱">10. Dolma (2024)：全透明开源语料工具箱</h3>
+<p>AI2 发布的 <strong>Dolma</strong>（<a href="https://arxiv.org/pdf/2402.00159">arXiv:2402.00159</a>）提供了总计 <strong>3T tokens</strong> 的完全开源预训练数据集与高性能 Rust/Python 处理工具链：</p>
+<p><img src="https://miro.medium.com/v2/resize:fit:1400/1*-0Qqhvu7JD6Y9JgsfKJdxw.png" alt="Dolma 语料构建流水线概览图：汇总来自 Common Crawl、Reddit、peS2o 学术论文、Wikipedia、Project Gutenberg 与 C4 的多源数据，依次经过语种识别、规则过滤、毒性过滤与 Bloom Filter 去重后形成 3T tokens 的开放预训练语料"></p>
+<ul>
+<li><strong>专有子源</strong>：
+<ul>
+<li><strong>Reddit</strong>：源自 Pushshift 项目（2005–2023），将帖子正文（Submissions）与评论（Comments）分开处理。</li>
+<li><strong>peS2o</strong>：来自 Semantic Scholar 的 <strong>4000 万篇学术论文</strong>。</li>
+<li><strong>C4、Project Gutenberg、Wikipedia/Wikibooks</strong>。</li>
+</ul>
+</li>
+<li><strong>Common Crawl 处理流程</strong>：<code>fastText</code> 语种识别保留英语 → Gopher 与 C4 启发式规则（同样避开模型过滤）→ 结合规则与 Jigsaw 分类器进行毒性过滤 → 使用 <strong>Bloom filter</strong> 执行高效大规模去重。</li>
+</ul>
+<h3 id="11-datacomp-lm-dclm-2024基于模型的质量分类器夺冠">11. DataComp-LM / DCLM (2024)：基于模型的质量分类器夺冠</h3>
+<p><strong>DataComp-LM (DCLM)</strong>（<a href="https://arxiv.org/abs/2406.11794">arXiv:2406.11794</a>）的核心目标是建立一个标准化测试平台，让研究者可以在受控条件下去严格评估不同的数据清洗与过滤算法。</p>
+<p>团队首先从 Common Crawl 原始 WARC 中提取出体量高达 <strong>240T tokens 的 DCLM-pool</strong>，随后经过启发式清洗、Bloom filter 去重以及关键的<strong>模型质量过滤</strong>，提纯出 <strong>3.8T tokens 的 DCLM-baseline</strong>（最终留存文档数仅占原始文档的 <strong>1.4%</strong>）：</p>
+<figure class="book-figure"><img src="../assets/images/dclm-filter.png" alt="DCLM-Baseline 构建漏斗桑基图（按原始文档数计）：DCLM-Pool 经 URL 过滤（-0.8%）、英语过滤（-50.8%）、长度/重复/杂项启发式清洗后仅剩 19.9%；经 Bloom filter 去重（-6.2%）剩 13.7%；再经 FastText 质量分类器严苛筛选（-12.3%）最终得到占原始池 1.4% 的 DCLM-Baseline" loading="lazy" /><figcaption>DCLM-Baseline 构建漏斗桑基图（按原始文档数计）：DCLM-Pool 经 URL 过滤（-0.8%）、英语过滤（-50.8%）、长度/重复/杂项启发式清洗后仅剩 19.9%；经 Bloom filter 去重（-6.2%）剩 13.7%；再经 FastText 质量分类器严苛筛选（-12.3%）最终得到占原始池 1.4% 的 DCLM-Baseline</figcaption></figure>
+<h4>DCLM 的模型过滤（Model-based filtering）配方</h4>
+<p>DCLM 训练了一个轻量快速的 <code>fastText</code> 质量分类器来扫描整个 DCLM-pool：</p>
+<ul>
+<li><strong>正例（20 万条高质量样本）</strong>：
+<ul>
+<li><a href="https://huggingface.co/datasets/teknium/OpenHermes-2.5">OpenHermes-2.5</a>：主要由 GPT-4 生成的高质量指令数据（<a href="https://huggingface.co/datasets/teknium/OpenHermes-2.5/viewer/default/train">数据示例</a>）。</li>
+<li><a href="https://www.reddit.com/r/explainlikeimfive/">ELI5</a>（Explain Like I'm Five）：Reddit 上富含好奇心提问与通俗高质量解答的子版块（<a href="https://huggingface.co/datasets/sentence-transformers/eli5/viewer/pair/train">数据示例</a>）。</li>
+</ul>
+</li>
+<li><strong>负例（20 万条基准样本）</strong>：
+<ul>
+<li>从 <a href="https://huggingface.co/datasets/tiiuae/falcon-refinedweb/viewer/default/train">RefinedWeb</a> 中随机采样。</li>
+</ul>
+</li>
+</ul>
+<p>实验表明，这一简单快速的 <code>fastText</code> 分类器在下游性能上全面击败了 PageRank、SemDedup、BGE 嵌入分类器、AskLLM 以及困惑度过滤等方案：</p>
+<figure class="book-figure"><img src="../assets/images/dclm-quality.png" alt="DCLM 论文 Table 4（1B-1x 算力规模）：不同质量过滤方法对比显示，基于 OpenHermes-2.5 + ELI5 训练的 fastText 分类器在 CORE（30.2）和 EXTENDED（15.4）两项综合指标上均取得全场最高分，显著超越 RefinedWeb 基准（27.5 / 14.6）与困惑度过滤（29.0 / 15.0）" loading="lazy" /><figcaption>DCLM 论文 Table 4（1B-1x 算力规模）：不同质量过滤方法对比显示，基于 OpenHermes-2.5 + ELI5 训练的 fastText 分类器在 CORE（30.2）和 EXTENDED（15.4）两项综合指标上均取得全场最高分，显著超越 RefinedWeb 基准（27.5 / 14.6）与困惑度过滤（29.0 / 15.0）</figcaption></figure>
+<h3 id="12-nemotron-cc-2024突破过度过滤与合成改写扩增">12. Nemotron-CC (2024)：突破“过度过滤”与合成改写扩增</h3>
+<p><strong>Nemotron-CC</strong>（NVIDIA, <a href="https://arxiv.org/abs/2412.02595">arXiv:2412.02595</a>）直指前代方案的痛点：<strong>FineWeb-Edu 与 DCLM 的过滤过于激进（直接丢弃了约 90% 的数据）</strong>。而在现代过训练（Over-training）范式下（例如 Llama 3 训练了 15T tokens，Qwen3 高达 36T tokens），模型需要<strong>极大量的 Token，同时绝不能牺牲质量</strong>。</p>
+<p>为此，Nemotron-CC 采取了三项关键系统创新：</p>
+<ol>
+<li><strong>高召回 HTML 抽取</strong>：在 HTML→文本阶段改用 <code>jusText</code>（而非 <code>trafilatura</code>），因为实验发现 <code>jusText</code> 能从同一批 WARC 中保留更多的可用 Token。</li>
+<li><strong>分类器集成（Classifier ensembling）</strong>：先用 <code>Nemotron-340B-instruct</code> 对 FineWeb 文档的教育价值打分，将其知识蒸馏为高速小分类器，并与 DCLM 分类器集成筛选，降低单一分类器的盲区与误杀。</li>
+<li><strong>合成数据改写（Synthetic data rephrasing）</strong>：
+<ul>
+<li>对于<strong>低质量但具信息价值的网页</strong>，调用语言模型将其改写提纯为清晰、连贯的高质量文本。</li>
+<li>对于<strong>高质量网页</strong>，调用语言模型据此生成问答对（QA pairs）、关键信息抽取等结构化学习任务。</li>
+</ul>
+</li>
+</ol>
+<p><strong>最终成果</strong>：产出 <strong>6.3T tokens</strong>（其中高质量子集 <code>Nemotron-CC-HQ</code> 为 <strong>1.1T tokens</strong>），在下游 10 项推理与常识评测上全面领先：</p>
+<figure class="book-figure"><img src="../assets/images/nemotron-results.png" alt="Nemotron-CC 与 FineWebEdu / DCLM 下游基准对比表：在 ARC、HellaSwag、WinoGrande、PIQA、CSQA、MMLU 等 10 项测试中，Nemotron-CC 平均分（57.8）超越 DCLM（57.0）与 FineWebEdu（53.2），其高质量子集 Nemotron-CC-HQ 平均分更跃升至 60.1（MMLU 达 59.0）" loading="lazy" /><figcaption>Nemotron-CC 与 FineWebEdu / DCLM 下游基准对比表：在 ARC、HellaSwag、WinoGrande、PIQA、CSQA、MMLU 等 10 项测试中，Nemotron-CC 平均分（57.8）超越 DCLM（57.0）与 FineWebEdu（53.2），其高质量子集 Nemotron-CC-HQ 平均分更跃升至 60.1（MMLU 达 59.0）</figcaption></figure>
+<h3 id="13-the-stack-与-the-stack-v2代码专项数据集">13. The Stack 与 The Stack v2（代码专项数据集）</h3>
+<ul>
+<li><strong>The Stack v1</strong>（<a href="https://arxiv.org/pdf/2211.15533">arXiv:2211.15533</a>）：从 GitHub Archive（2015–2022）提取仓库列表，通过 <code>git clone</code> 下载 <strong>1.37 亿个仓库</strong>、合计 <strong>510 亿个文件</strong>（去重后仅 <strong>50 亿</strong>唯一文件）；利用 <code>go-license-detector</code> 严格筛选仅保留 MIT、Apache 等宽松许可源码，并通过 MinHash + Jaccard 相似度去重，最终得到 <strong>3.1 TB 代码</strong>。</li>
+<li><strong>The Stack v2</strong>（<a href="https://arxiv.org/abs/2402.19173">arXiv:2402.19173</a>）：全面升级为多维度软件工程语料体系：
+<ul>
+<li>从 GitHub Archive 提取 Issues、评论与 Pull Requests（PR）。</li>
+<li>从 <strong>Software Heritage</strong> 获取海量开源代码仓库本体。</li>
+<li>从 PyPI、npm、<code>devdocs.io</code> 等网站爬取官方文档。</li>
+<li>清洗流程包括：剔除二进制文件、恶意软件（Malware）、自动化机器人（Bot）活动、去重、PII 个人隐私脱敏以及对 PR 数据进行子采样。</li>
+<li><strong>跨语言底层对齐</strong>：将源代码（尤其是 Nim 等低资源编程语言）与编译生成的共享底层中间表示（<strong>LLVM IR</strong>）配对训练。</li>
+<li>融合现有高质量推理/代码基准语料：GSM8K、Code Contests、StackOverflow、arXiv、Wikipedia 与 OpenWebMath。</li>
+<li><strong>Pull Requests 线性化编码</strong>：将结构化的 PR 事件对象（基础文件状态、Diff 代码块、评审意见与行级行内评论）序列化为扁平的 Token 序列，并保留 Diff 周围的文件上下文：</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/stackv2-pr1.png" alt="The Stack v2 将 GitHub Pull Request 基础文件与代码 Diff 线性化为带特殊 XML 标签序列的格式示意图：依次编码标题、状态、仓库名、base 文件内容及各文件的 diff_hunk" loading="lazy" /><figcaption>The Stack v2 将 GitHub Pull Request 基础文件与代码 Diff 线性化为带特殊 XML 标签序列的格式示意图：依次编码标题、状态、仓库名、base 文件内容及各文件的 diff_hunk</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/stackv2-pr2.png" alt="The Stack v2 Pull Request 评审交互与行内代码评论（Review Comment）线性化格式示意图：保留评审人 ID、评审状态（approved/rejected/changes_required）、目标文件、行号与上下文 diff_hunk" loading="lazy" /><figcaption>The Stack v2 Pull Request 评审交互与行内代码评论（Review Comment）线性化格式示意图：保留评审人 ID、评审状态（approved/rejected/changes_required）、目标文件、行号与上下文 diff_hunk</figcaption></figure>
+<p>（注：在 OLMo 2 预训练配方中，还可以看到如 <strong>Algebraic Stack</strong> 11.8B 数学证明代码与 <strong>OpenWebMath</strong> 12.2B 数学网页语料等专项数据集的协同使用；而在 SmolLM2 等后续工作中也涌现了 <strong>FineMath</strong>、<strong>StackEdu</strong> 等更高信噪比的教育级数学与代码子集。）</p>
+<h3 id="14-commonpile-2025纯宽松许可语料的极限测试">14. CommonPile (2025)：纯宽松许可语料的极限测试</h3>
+<p>回顾前述法律背景：互联网上几乎所有内容都受版权保护，只有一小部分明确附带宽松许可，而受版权保护数据的“合理使用”边界仍在司法博弈中。这引出了一个根本性的工程问题：<strong>能否仅使用明确拥有宽松许可（Permissively-licensed）的数据就训练出具备竞争力的大模型？</strong></p>
+<p><strong>CommonPile</strong>（<a href="https://arxiv.org/pdf/2506.05209">arXiv:2506.05209</a>）收集构建了一个 <strong>8 TB</strong> 的全合规宽松许可数据集，覆盖代码（Stack v2、PEPs 合计 4775 GB）、政府与法律档案（USPTO 专利、美国判例法 CAP、USGPO、英国议会记录等 1172 GB）、Wiki 百科（528 GB）、学术论文（peS2o、PubMed、arXiv 370 GB）、开放网页（260 GB）、公有领域图书（244 GB）、在线论坛（165 GB）及教育资源（15 GB）：</p>
+<figure class="book-figure"><img src="../assets/images/commonpile.png" alt="CommonPile 8 TB 许可合规预训练语料构成柱状图（对数坐标）：代码（4775 GB）与政府法律文献（1172 GB）占据主力，辅以 Wiki、学术论文、公有领域图书与开放网页等多源合规数据" loading="lazy" /><figcaption>CommonPile 8 TB 许可合规预训练语料构成柱状图（对数坐标）：代码（4775 GB）与政府法律文献（1172 GB）占据主力，辅以 Wiki、学术论文、公有领域图书与开放网页等多源合规数据</figcaption></figure>
+<p><strong>工程与法律细节陷阱（Subtleties）</strong>：</p>
+<ul>
+<li><strong>许可洗白（License laundering）</strong>：第三方将受版权保护的作品以宽松许可重新分发（极难自动化检测）。</li>
+<li><strong>集合许可的局限</strong>：数据集整体声明的许可（如 Dolma 采用的 ODC-By）<strong>并不自动延伸覆盖到其中包含的每一条原始独立网页</strong>。</li>
+<li><strong>合成数据的版权传染问题</strong>：由未经许可数据训练出来的模型所生成的“合成数据”，其法律合规地位目前仍不明确。</li>
+</ul>
+<p>基于 CommonPile 训练的 <strong>Comma v0.1-1T</strong> 模型在评测基准上展现出相当不错的能力（在多项知识与编程测试中击败同期使用传统网络语料的 1T 级开放基线），但受限于可用合规 Token 的绝对体量上限，仍难以与在 36T tokens 上训练的前沿模型（如 Qwen3）正面竞争：</p>
+<figure class="book-figure"><img src="../assets/images/comma-results.png" alt="Comma v0.1-1T（基于 CommonPile 训练）与 LLaMA、MPT、RPJ-INCITE 及 Qwen3 在 11 项知识推理与代码评测上的性能对比：Comma 在 ARC-C、MMLU、BoolQ、SIQA、HumanEval 与 MBPP 上击败了 LLaMA 与 MPT 等早期开放基线，但与 Qwen3 仍存在代差" loading="lazy" /><figcaption>Comma v0.1-1T（基于 CommonPile 训练）与 LLaMA、MPT、RPJ-INCITE 及 Qwen3 在 11 项知识推理与代码评测上的性能对比：Comma 在 ARC-C、MMLU、BoolQ、SIQA、HumanEval 与 MBPP 上击败了 LLaMA 与 MPT 等早期开放基线，但与 Qwen3 仍存在代差</figcaption></figure>
+<hr>
+<h2 id="本讲核心总结">本讲核心总结</h2>
+<ul>
+<li><strong>核心教训</strong>：数据不会从天而降（Data does not fall from the sky），你必须通过复杂的系统与合规工程去获取并提纯它。</li>
+<li><strong>端到端数据链路</strong>：<code>实时在线服务（Live service）→ 原始抓取数据（Raw data）→ 清洗/转换/过滤/去重后的可用训练语料（Processed data）</code>。</li>
+<li><strong>核心壁垒</strong>：在架构与系统高度透明的今天，<strong>数据是真正区分不同大语言模型能力的核心配方</strong>。</li>
+<li><strong>法律与伦理边界</strong>：版权归属、盗版风险、隐私（PII）与服务条款（ToS）深刻约束着数据的采集与商业应用。</li>
+<li><strong>巨大改进空间</strong>：当前预训练数据流水线中仍有大量环节高度依赖经验性启发规则（Heuristics），在抽取保真度、分类器精度与合成数据扩增等方面仍有广阔的优化空间。</li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec12-evaluation/"><span class="pager-dir">← 上一章 (L12)</span><span class="pager-title">L12 大模型评估体系</span></a>
+        <a class="pager-card next" href="../lec14-data-processing/"><span class="pager-dir">下一章 (L14) →</span><span class="pager-title">L14 数据清洗、去重与合成</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#为什么数据是决定大模型成败的首要因素">为什么数据是决定大模型成败的首要因素</a></li><li class="toc-h3"><a href="#训练阶段划分与数据流向">训练阶段划分与数据流向</a></li><li class="toc-h2"><a href="#原始数据的来源与获取壁垒">原始数据的来源与获取壁垒</a></li><li class="toc-h3"><a href="#网络同意度的急剧下降与爬虫治理">网络“同意度”的急剧下降与爬虫治理</a></li><li class="toc-h3"><a href="#影子图书馆shadow-libraries">影子图书馆（Shadow Libraries）</a></li><li class="toc-h2"><a href="#版权法数据许可与典型诉讼">版权法、数据许可与典型诉讼</a></li><li class="toc-h3"><a href="#知识产权与版权法基础">知识产权与版权法基础</a></li><li class="toc-h3"><a href="#数据许可licenses与服务条款tos">数据许可（Licenses）与服务条款（ToS）</a></li><li class="toc-h3"><a href="#合理使用fair-use-section-107">合理使用（Fair Use, Section 107）</a></li><li class="toc-h3"><a href="#标志性诉讼案件进展">标志性诉讼案件进展</a></li><li class="toc-h2"><a href="#核心原始数据源解剖">核心原始数据源解剖</a></li><li class="toc-h3"><a href="#1-common-crawl通用网页爬虫存档">1. Common Crawl（通用网页爬虫存档）</a></li><li class="toc-h3"><a href="#2-wikipedia维基百科">2. Wikipedia（维基百科）</a></li><li class="toc-h3"><a href="#3-github-与-software-heritage代码数据源">3. GitHub 与 Software Heritage（代码数据源）</a></li><li class="toc-h3"><a href="#4-arxiv预印本学术论文库">4. arXiv（预印本学术论文库）</a></li><li class="toc-h2"><a href="#预训练语料的历史演进20192026">预训练语料的历史演进（2019–2026）</a></li><li class="toc-h3"><a href="#1-bert-2019文档级语料的起点">1. BERT (2019)：文档级语料的起点</a></li><li class="toc-h3"><a href="#2-gpt-2-webtext-与-openwebtext-2019社区投票作为质量代理">2. GPT-2 WebText 与 OpenWebText (2019)：社区投票作为质量代理</a></li><li class="toc-h3"><a href="#3-ccnet-2019面向低资源语言的自动化高质量清洗">3. CCNet (2019)：面向低资源语言的自动化高质量清洗</a></li><li class="toc-h3"><a href="#4-t5-c4-2019大规模启发式规则工程">4. T5 C4 (2019)：大规模启发式规则工程</a></li><li class="toc-h3"><a href="#5-gpt-3-2020质量分类器与多源混合配比">5. GPT-3 (2020)：质量分类器与多源混合配比</a></li><li class="toc-h3"><a href="#6-the-pile-2021开源社区的多领域策展标杆">6. The Pile (2021)：开源社区的多领域策展标杆</a></li><li class="toc-h3"><a href="#7-gopher-massivetext-2021工业级规则过滤标准">7. Gopher MassiveText (2021)：工业级规则过滤标准</a></li><li class="toc-h3"><a href="#8-llama-20222023-与-redpajama-slimpajama">8. LLaMA (2022/2023) 与 RedPajama / SlimPajama</a></li><li class="toc-h3"><a href="#9-refinedweb-2023-与-fineweb-2024纯网页语料的回归与极致工程">9. RefinedWeb (2023) 与 FineWeb (2024)：纯网页语料的回归与极致工程</a></li><li class="toc-h3"><a href="#10-dolma-2024全透明开源语料工具箱">10. Dolma (2024)：全透明开源语料工具箱</a></li><li class="toc-h3"><a href="#11-datacomp-lm-dclm-2024基于模型的质量分类器夺冠">11. DataComp-LM / DCLM (2024)：基于模型的质量分类器夺冠</a></li><li class="toc-h3"><a href="#12-nemotron-cc-2024突破过度过滤与合成改写扩增">12. Nemotron-CC (2024)：突破“过度过滤”与合成改写扩增</a></li><li class="toc-h3"><a href="#13-the-stack-与-the-stack-v2代码专项数据集">13. The Stack 与 The Stack v2（代码专项数据集）</a></li><li class="toc-h3"><a href="#14-commonpile-2025纯宽松许可语料的极限测试">14. CommonPile (2025)：纯宽松许可语料的极限测试</a></li><li class="toc-h2"><a href="#本讲核心总结">本讲核心总结</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

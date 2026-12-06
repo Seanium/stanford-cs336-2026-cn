@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 2: PyTorch 基础原语（einops）与硬件资源核算 · 交互精学版 · CS336 Spring 2026</title>
+  <meta name="description" content="Percy Liang · lecture_02.py：张量内存、B200/H100/A100 规格、6ND 算力与显存账本" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../lec02-pytorch-accounting/" class="">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://github.com/stanford-cs336/lectures/blob/main/lecture_02.py" target="_blank" rel="noopener">原讲义/规范 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与 2026 日程</span></a>
+<div class="sidebar-group-title">01 · 基础与现代架构 (L01–L04)</div>
+<a class="nav-link" href="../lec01-overview-tokenization/"><span class="nav-part">L01</span><span>L01 课程动机与 BPE 分词</span></a>
+<a class="nav-link active" href="../lec02-pytorch-accounting/"><span class="nav-part">L02</span><span>L02 PyTorch 与资源核算</span></a>
+<a class="nav-link" href="../lec03-architectures/"><span class="nav-part">L03</span><span>L03 Transformer 现代架构</span></a>
+<a class="nav-link" href="../lec04-attention-moe/"><span class="nav-part">L04</span><span>L04 注意力变体与 MoE</span></a>
+<div class="sidebar-group-title">02 · 硬件、系统与缩放 (L05–L11)</div>
+<a class="nav-link" href="../lec05-gpus-tpus/"><span class="nav-part">L05</span><span>L05 GPU 与 TPU 微架构</span></a>
+<a class="nav-link" href="../lec06-kernels-triton/"><span class="nav-part">L06</span><span>L06 Profiling 与 Triton 核</span></a>
+<a class="nav-link" href="../lec07-parallelism-collectives/"><span class="nav-part">L07</span><span>L07 集合通信与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../lec08-parallelism-3d/"><span class="nav-part">L08</span><span>L08 张量/流水线 3D 并行</span></a>
+<a class="nav-link" href="../lec09-scaling-laws-isoflop/"><span class="nav-part">L09</span><span>L09 Scaling Laws 与 IsoFLOP</span></a>
+<a class="nav-link" href="../lec10-inference/"><span class="nav-part">L10</span><span>L10 LLM 推理系统</span></a>
+<a class="nav-link" href="../lec11-scaling-laws-mup/"><span class="nav-part">L11</span><span>L11 μP 迁移与缩放工程实践</span></a>
+<div class="sidebar-group-title">03 · 评测、数据、对齐与多模态 (L12–L17)</div>
+<a class="nav-link" href="../lec12-evaluation/"><span class="nav-part">L12</span><span>L12 大模型评估体系</span></a>
+<a class="nav-link" href="../lec13-data-sources/"><span class="nav-part">L13</span><span>L13 预训练数据来源</span></a>
+<a class="nav-link" href="../lec14-data-processing/"><span class="nav-part">L14</span><span>L14 数据清洗、去重与合成</span></a>
+<a class="nav-link" href="../lec15-post-training-sft-rlhf/"><span class="nav-part">L15</span><span>L15 中训练、SFT 与 RLHF/DPO</span></a>
+<a class="nav-link" href="../lec16-rlvr-grpo/"><span class="nav-part">L16</span><span>L16 RLVR 推理强化学习 (GRPO)</span></a>
+<a class="nav-link" href="../lec17-multimodality/"><span class="nav-part">L17</span><span>L17 多模态基础模型</span></a>
+<div class="sidebar-group-title">04 · 官方五大工程作业 (A1–A5)</div>
+<a class="nav-link" href="../asst1-basics/"><span class="nav-part">Asst 1</span><span>A1 BPE、Transformer 与 B200 榜单</span></a>
+<a class="nav-link" href="../asst2-systems/"><span class="nav-part">Asst 2</span><span>A2 FlashAttention-2 与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../asst3-scaling/"><span class="nav-part">Asst 3</span><span>A3 Chinchilla 缩放定律拟合</span></a>
+<a class="nav-link" href="../asst4-data/"><span class="nav-part">Asst 4</span><span>A4 WARC 清洗与 MinHash 去重</span></a>
+<a class="nav-link" href="../asst5-alignment/"><span class="nav-part">Asst 5</span><span>A5 数学推理 GRPO 与 DPO 对齐</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">L02 · 交互精学版</div>
+        <h1 class="chapter-title">Lecture 2: PyTorch 基础原语（einops）与硬件资源核算</h1>
+        <p class="chapter-subtitle">Percy Liang · lecture_02.py：张量内存、B200/H100/A100 规格、6ND 算力与显存账本</p>
+        <div class="chapter-meta">
+          <span>原资料：<a href="https://github.com/stanford-cs336/lectures/blob/main/lecture_02.py" target="_blank" rel="noopener">L02 官方源码/讲义 ↗</a></span>
+          <span>·</span>
+          <a href="../../lec02-pytorch-accounting/">切换至完整讲义版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本精学版讲义从硬件微架构与线性代数第一性原理出发，对 Lecture 2 的核心内容进行定量拆解与工程扩展：完整推导 <strong>Transformer 逐层前/反向 FLOPs（含 SwiGLU 三矩阵与注意力 $O(T^2 d)$ 项）</strong>、<strong>$6ND$ 法则证明</strong>、<strong>7B/70B 混合精度 AdamW 静态与激活显存账本</strong>、<strong>PyTorch <code>storage()</code>/<code>stride()</code> 零拷贝视图与核函数性能陷阱</strong>，以及 <strong>FP16/BF16/FP8 数值表示极限与梯度更新停滞机理</strong>。</p>
+<hr>
+<h2 id="全局定位与学习地图">全局定位与学习地图</h2>
+<p>在 CS336 全栈知识体系中，Lecture 2 承上启下地连接了“离散 Token 序列（L01）”与“硬件算力/显存受限下的架构与内核设计（L03–L08）”：</p>
+<ul>
+<li><strong>上游输入</strong>：L01 将文本压缩为 $(B, T)$ 的整数 Token ID 张量；</li>
+<li><strong>本讲核心</strong>：建立“计算与存储定量账本”——任意模型在启动训练前，必须在纸面（或交互计算器）上精确核算出 <strong>FLOPs 总量</strong>、<strong>算术强度（AI）落于 Roofline 哪一侧</strong>、以及 <strong>16 字节/参数静态显存 + 动态激活显存</strong>是否超出集群 HBM 容量；</li>
+<li><strong>下游延伸</strong>：L03/L04（GQA/MLA/MoE）本质上是通过架构修改优化 FLOPs 与 KV Cache 显存；L05/L06（GPU/Triton）通过算子融合提升低算术强度算子的 MFU；L07/L08（ZeRO/3D 并行）则负责将单卡放不下的 16B/参数账本切分到多机多卡集群中。</li>
+</ul>
+<div data-widget="cs336-accounting"></div>
+<hr>
+<h2 id="第一性原理推导-1数值格式与硬件溢出舍入极限">第一性原理推导 1：数值格式与硬件溢出/舍入极限</h2>
+<p>深度学习硬件演进的核心主线之一，是在<strong>不破坏梯度收敛稳定性的前提下，压缩每个元素的比特数以同时翻倍算力（Tensor Core 吞吐）与减半显存带宽占用</strong>。</p>
+<figure class="book-figure"><img src="../../assets/images/fp32.png" alt="FP32 单精度浮点数位宽分布" loading="lazy" /><figcaption>FP32 单精度浮点数位宽分布</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/fp16.png" alt="FP16 半精度浮点数位宽分布" loading="lazy" /><figcaption>FP16 半精度浮点数位宽分布</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/bf16.png" alt="BF16 脑浮点数位宽分布" loading="lazy" /><figcaption>BF16 脑浮点数位宽分布</figcaption></figure>
+<h3 id="五代浮点格式的精确比特与动态范围对比">五代浮点格式的精确比特与动态范围对比</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">格式</th>
+<th style="text-align:left">位宽布局 <code>(S, E, M)</code></th>
+<th style="text-align:left">指数偏置 (Bias)</th>
+<th style="text-align:left">最大有限值 ($\text{Max}$)</th>
+<th style="text-align:left">最小正规数 ($\text{Min Normal}$)</th>
+<th style="text-align:left">最小次正规数 ($\text{Min Subnormal}$)</th>
+<th style="text-align:left">机器精度 ($\epsilon = 2^{-M}$)</th>
+<th style="text-align:left">典型工程角色与失效模式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>FP32</strong></td>
+<td style="text-align:left"><code>(1, 8, 23)</code></td>
+<td style="text-align:left">$127$</td>
+<td style="text-align:left">$\approx 3.40 \times 10^{38}$</td>
+<td style="text-align:left">$2^{-126} \approx 1.18 \times 10^{-38}$</td>
+<td style="text-align:left">$2^{-149} \approx 1.40 \times 10^{-45}$</td>
+<td style="text-align:left">$2^{-23} \approx 1.19 \times 10^{-7}$</td>
+<td style="text-align:left">主权重、AdamW $m/v$ 状态、Softmax/LayerNorm 规约累加器</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>FP16</strong></td>
+<td style="text-align:left"><code>(1, 5, 10)</code></td>
+<td style="text-align:left">$15$</td>
+<td style="text-align:left">$65504$</td>
+<td style="text-align:left">$2^{-14} \approx 6.10 \times 10^{-5}$</td>
+<td style="text-align:left">$2^{-24} \approx 5.96 \times 10^{-8}$</td>
+<td style="text-align:left">$2^{-10} \approx 9.77 \times 10^{-4}$</td>
+<td style="text-align:left">仅 $10^{-8}$ 量级即下溢归零；超过 $65504$ 上溢为 <code>Inf</code>，必须配合 Dynamic Loss Scaling</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>BF16</strong></td>
+<td style="text-align:left"><code>(1, 8, 7)</code></td>
+<td style="text-align:left">$127$</td>
+<td style="text-align:left">$\approx 3.39 \times 10^{38}$</td>
+<td style="text-align:left">$2^{-126} \approx 1.18 \times 10^{-38}$</td>
+<td style="text-align:left">$2^{-133} \approx 9.18 \times 10^{-41}$</td>
+<td style="text-align:left">$2^{-7} \approx 7.81 \times 10^{-3}$</td>
+<td style="text-align:left">前/反向矩阵乘主力；<strong>尾数仅 7 位导致小步长权重更新容易被舍入吞没</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>FP8 (E4M3)</strong></td>
+<td style="text-align:left"><code>(1, 4, 3)</code></td>
+<td style="text-align:left">$7$</td>
+<td style="text-align:left">$448$</td>
+<td style="text-align:left">$2^{-6} = 0.015625$</td>
+<td style="text-align:left">$2^{-9} \approx 1.95 \times 10^{-3}$</td>
+<td style="text-align:left">$2^{-3} = 0.125$</td>
+<td style="text-align:left">无 <code>Inf</code> 编码（省出尾数全 1 表示最大数 $448$），仅保留 <code>NaN</code>；适用于前向激活与权重</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>FP8 (E5M2)</strong></td>
+<td style="text-align:left"><code>(1, 5, 2)</code></td>
+<td style="text-align:left">$15$</td>
+<td style="text-align:left">$57344$</td>
+<td style="text-align:left">$2^{-14} \approx 6.10 \times 10^{-5}$</td>
+<td style="text-align:left">$2^{-16} \approx 1.53 \times 10^{-5}$</td>
+<td style="text-align:left">$2^{-2} = 0.25$</td>
+<td style="text-align:left">与 FP16 指数范围一致，专用于动态范围跨度更大的反向梯度</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>NVFP4</strong></td>
+<td style="text-align:left"><code>4-bit</code> + 块缩放</td>
+<td style="text-align:left">块级 Scale</td>
+<td style="text-align:left">归一化集合 $[-6, 6]$</td>
+<td style="text-align:left">$0.5$（未缩放）</td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">每 16 个连续元素共享一个 FP8 (E4M3) 块缩放因子（Micro-scaling），兼顾 4-bit 带宽与动态范围</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="为什么混合精度训练必须保留-fp32-主权重与优化器状态">为什么混合精度训练必须保留 FP32 主权重与优化器状态？</h3>
+<ol>
+<li><strong>大数吃小数（Swamping / Catastrophic Rounding）</strong>：在 BF16 下，尾数仅有 $M = 7$ 位。若参数量级为 $w = 1.0$，下一个可表示的相邻浮点数为 $1 + 2^{-7} = 1.0078125$，半间距（Rounding Threshold）为 $2^{-8} \approx 3.91 \times 10^{-3}$。而在 AdamW 中，单步更新量 $\Delta w = -\eta \cdot \frac{\hat{m}}{\sqrt{\hat{v}} + \epsilon} \approx 10^{-4}$ 到 $10^{-3}$。如果直接以 BF16 存储并原地更新权重，$w + \Delta w$ 会直接<strong>四舍五入回原值 $w$</strong>，导致训练陷入事实上的停滞（Zero-update stagnation）。</li>
+<li><strong>矩阵乘累加精度</strong>：H100 Tensor Core 在执行 BF16 矩阵乘 $C = A \cdot B$ 时，虽然输入读取为 BF16，但内部点积累加器（FMA Accumulator）以 <strong>FP32</strong> 运行，防止长内积维度（如 $d = 4096$ 或 $8192$）累加时丢失低位贡献。</li>
+<li><strong>非矩阵算子的数值敏感性</strong>：<code>exp</code>、<code>softmax</code>、交叉熵 <code>log_sum_exp</code> 和 <code>RMSNorm</code>/<code>LayerNorm</code> 的方差计算对相对精度高度敏感，因此 PyTorch <code>autocast</code> 会自动将其回退到 FP32 执行。</li>
+</ol>
+<div class="callout"><p><strong>工程结论：为什么 Lecture 2 说“在孤立条件下 ReLU 不比 GeLU 快”？</strong></p>
+<p>从硬件执行角度看，H100 BF16 的计算-访存拐点（Accelerator Intensity）高达 $\frac{989.5\text{ TFLOP/s}}{3.35\text{ TB/s}} \approx 295.37\text{ FLOP/byte}$。无论是 ReLU（$0.25\text{ FLOP/byte}$）还是近似 20 次运算的 GeLU（$5\text{ FLOP/byte}$），算术强度都远低于 $295.37$。两者执行时间几乎完全等于 <strong>HBM 读写时间</strong> $T_{\text{HBM}} = \frac{4N\text{ bytes}}{3.35\text{ TB/s}}$，算术单元（CUDA Core / SFU）处于 $98\%$ 以上的等待空闲状态。唯有通过 <strong>Kernel Fusion（算子融合）</strong> 将逐元素激活直接融合进前驱 GEMM 的写回 Epilogue 寄存器中，省去这一次 HBM 往返，才能真正消除这部分延迟（参见 Lecture 6）。</p>
+</div>
+<hr>
+<h2 id="第一性原理推导-2pytorch-张量存储步长与核函数性能陷阱">第一性原理推导 2：PyTorch 张量存储、步长与核函数性能陷阱</h2>
+<figure class="book-figure"><img src="../../assets/images/cpu-gpu.png" alt="CPU 内存与 GPU 显存分离架构示意" loading="lazy" /><figcaption>CPU 内存与 GPU 显存分离架构示意</figcaption></figure>
+<p>在 PyTorch 底层，任何多维张量都由两部分组成：<strong>物理存储区（<code>UntypedStorage</code>，一维连续字节块）</strong>与<strong>视图元数据（<code>size</code>、<code>stride</code>、<code>storage_offset</code>、<code>dtype</code>、<code>device</code>）</strong>。</p>
+<h3 id="步长映射公式与零拷贝视图">步长映射公式与零拷贝视图</h3>
+<p>对于形状为 $(d_0, d_1, \dots, d_{k-1})$、步长为 $(s_0, s_1, \dots, s_{k-1})$ 的张量，逻辑索引 $(i_0, i_1, \dots, i_{k-1})$ 对应的物理元素偏移量为：</p>
+<p>\[\text{physical\_index} = \text{storage\_offset} + \sum_{j=0}^{k-1} i_j \cdot s_j\]</p>
+<p>标准行优先（Row-major）连续张量的步长满足递归定义：$s_{k-1} = 1$，$s_j = s_{j+1} \cdot d_{j+1}$。</p>
+<pre><code class="hljs language-text">示例：x = torch.arange(6).reshape(2, 3)      y = x.transpose(0, 1)
+逻辑形状: (2, 3), stride = (3, 1)             逻辑形状: (3, 2), stride = (1, 3)
+is_contiguous() == True                       is_contiguous() == False
+
+物理存储 (同一块 HBM 连续内存，6 个元素零拷贝共享):
+Offset:   [ 0 ]  [ 1 ]  [ 2 ]  [ 3 ]  [ 4 ]  [ 5 ]
+Value:    | 0 |  | 1 |  | 2 |  | 3 |  | 4 |  | 5 |
+          ▲      ▲      ▲      ▲      ▲      ▲
+x[0,0..2]─┘──────┘──────┘      │      │      │
+y[0,0] ───┘   y[0,1] ──────────┘  (y 沿第 1 维步长为 3，跨距读取!)
+</code></pre>
+<h3 id="view-vs-reshape-与-gputriton-访存陷阱"><code>view()</code> vs <code>reshape()</code> 与 GPU/Triton 访存陷阱</h3>
+<ol>
+<li><strong><code>view(*new_shape)</code> 的硬件契约</strong>：要求原张量的各维度步长可以无搬运地重新合并或切分（满足跨维度的连续性条件）。若不满足（如对 <code>x.transpose(-2, -1)</code> 后的张量直接调用 <code>.view(-1)</code>），PyTorch 立即抛出 <code>RuntimeError</code>——<strong>这在系统开发中反而是好事，因为它显式暴露了隐性数据搬运需求</strong>。</li>
+<li><strong><code>reshape(*new_shape)</code> 的静默开销</strong>：当步长不兼容时，<code>reshape()</code> 会在内部调用 <code>.contiguous()</code>，在 GPU HBM 上<strong>额外分配一块同等大小的临时显存，并启动一个拷贝 Kernel 重排数据</strong>。在训练循环热路径（Hot Path）中滥用 <code>reshape()</code> 会凭空引入内存峰值抖动与额外 HBM 带宽消耗。</li>
+<li><strong>非连续张量传入自定义 CUDA / Triton 核函数的灾难</strong>：
+<ul>
+<li>GPU 线程束（Warp，32 个线程）访问全局显存（HBM）时，硬件内存控制器以 <strong>32 字节（Sector）/ 128 字节（Cache Line）</strong> 为最小事务粒度进行<strong>合并访存（Memory Coalescing）</strong>；</li>
+<li>若直接假设传入张量连续（<code>stride[-1] == 1</code>）进行指针偏移计算，非连续张量会产生<strong>静默计算错误（读错地址）</strong>；</li>
+<li>即便像 Triton 那样显式传入 <code>stride_row, stride_col</code> 正确处理了非连续张量，当内层循环沿 <code>stride &gt; 1</code> 的方向读取时，每个线程读取的地址相距甚远，<strong>合并访存退化为最多 32 次独立内存事务</strong>，有效 HBM 带宽暴跌至标称值的 $\frac{1}{16}\sim\frac{1}{32}$。</li>
+</ul>
+</li>
+</ol>
+<div class="callout"><p><strong><code>einops</code> 工程纪律</strong>：<code>rearrange(x, &quot;b s (h d) -&gt; b h s d&quot;, h=H)</code> 等价于 <code>view</code> + <code>transpose</code>（<strong>零拷贝视图操作</strong>）；但当你随后再对合并后的维度执行 <code>rearrange(x, &quot;b h s d -&gt; b s (h d)&quot;)</code> 时，因为 <code>s</code> 与 <code>h</code> 之间发生了维序交换导致不连续，<code>einops</code> 会在底层执行一次 <code>.reshape()</code>（即触发 <code>.contiguous()</code> 显存重排）。在做显存峰值剖析时，务必把这类重排产生的临时张量计入激活峰值。</p>
+</div>
+<hr>
+<h2 id="第一性原理推导-3矩阵反向传播-2times-定理与-transformer-逐层-flops-账本">第一性原理推导 3：矩阵反向传播 $2\times$ 定理与 Transformer 逐层 FLOPs 账本</h2>
+<figure class="book-figure"><img src="../../assets/images/compute-memory.png" alt="计算核心与高带宽内存数据通路示意" loading="lazy" /><figcaption>计算核心与高带宽内存数据通路示意</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/deep-network.png" alt="深度网络前向与反向传播数据流示意" loading="lazy" /><figcaption>深度网络前向与反向传播数据流示意</figcaption></figure>
+<h3 id="定理任意线性层-y-x-w-的反向传播恰好为前向的-2-倍">定理：任意线性层 $Y = X W$ 的反向传播恰好为前向的 2 倍</h3>
+<p>设 $X \in \mathbb{R}^{M \times K}$，$W \in \mathbb{R}^{K \times N}$，前向输出 $Y = X W \in \mathbb{R}^{M \times N}$，标量损失为 $\mathcal{L}$。</p>
+<ol>
+<li>
+<p><strong>前向传播（Forward Pass）</strong>：
+每个输出元素 $Y_{i,j} = \sum_{k=1}^{K} X_{i,k} W_{k,j}$ 需要 $K$ 次乘法与 $K-1 \approx K$ 次加法，共 $M N$ 个元素，故：
+\[\text{FLOPs}_{\text{fwd}} = 2 M K N\]</p>
+</li>
+<li>
+<p><strong>反向传播（Backward Pass）</strong>：
+已知上游传入的激活梯度 $G_Y = \frac{\partial \mathcal{L}}{\partial Y} \in \mathbb{R}^{M \times N}$，根据矩阵微积分链式法则：</p>
+<ul>
+<li><strong>输入梯度（Activation Gradient，用于继续向浅层反传）</strong>：
+\[G_X = \frac{\partial \mathcal{L}}{\partial X} = G_Y W^\top \in \mathbb{R}^{M \times K}\]
+矩阵乘形状为 $(M \times N) \cdot (N \times K)$，计算量为 <strong>$2 M N K$</strong> FLOPs。</li>
+<li><strong>权重梯度（Weight Gradient，用于优化器更新参数）</strong>：
+\[G_W = \frac{\partial \mathcal{L}}{\partial W} = X^\top G_Y \in \mathbb{R}^{K \times N}\]
+矩阵乘形状为 $(K \times M) \cdot (M \times N)$，计算量为 <strong>$2 K M N$</strong> FLOPs。</li>
+</ul>
+<p>两者相加得：
+\[\text{FLOPs}_{\text{bwd}} = 2 M K N + 2 M K N = 4 M K N = 2 \times \text{FLOPs}_{\text{fwd}}\]
+\[\text{FLOPs}_{\text{total}} = \text{FLOPs}_{\text{fwd}} + \text{FLOPs}_{\text{bwd}} = 6 M K N\]</p>
+</li>
+</ol>
+<p>若该层参数量 $P = K N$，处理的总 Token/样本数为 $D = M$，则单层严格满足 $\text{FLOPs}_{\text{total}} = 6 D P$。</p>
+<h3 id="现代-transformerpre-norm-gqa-swiglu逐层前向-flops-精确拆解">现代 Transformer（Pre-Norm + GQA + SwiGLU）逐层前向 FLOPs 精确拆解</h3>
+<p>设批大小 $B$、序列长度 $T$、隐藏维度 $d$、Query 头数 $h_q$、KV 头数 $h_{kv}$（标准 MHA 时 $h_{kv}=h_q$）、每头维度 $d_h = d / h_q$、SwiGLU 隐藏维度 $d_{ff}$（典型配置 $d_{ff} = \frac{8}{3} d$）、层数 $L$、词表大小 $V$。定义总 Token 数 $N_{\text{tok}} = B T$：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模块 / 算子</th>
+<th style="text-align:left">矩阵乘形状（单层 / 单次）</th>
+<th style="text-align:left">参数量 $P$</th>
+<th style="text-align:left">前向 FLOPs（不含 $1\times$ 归约近似）</th>
+<th style="text-align:left">占比直觉（$T=2048, d=4096$）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Q 投影 (<code>Q-Proj</code>)</strong></td>
+<td style="text-align:left">$(BT, d) \times (d, h_q d_h)$</td>
+<td style="text-align:left">$d^2$</td>
+<td style="text-align:left">$2 B T d^2$</td>
+<td style="text-align:left">线性主项</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>K, V 投影 (<code>KV-Proj</code>)</strong></td>
+<td style="text-align:left">$2 \times (BT, d) \times (d, h_{kv} d_h)$</td>
+<td style="text-align:left">$2 d (h_{kv} d_h)$</td>
+<td style="text-align:left">$4 B T d (h_{kv} d_h)$</td>
+<td style="text-align:left">GQA 下缩小为 $\frac{h_{kv}}{h_q}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>注意力分数 (<code>Attn Score</code> $QK^\top$)</strong></td>
+<td style="text-align:left">$B h_q$ 组 $(T, d_h) \times (d_h, T)$</td>
+<td style="text-align:left">$0$</td>
+<td style="text-align:left">$2 B T^2 d$</td>
+<td style="text-align:left">随 $T^2$ 增长（无权重参数）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>注意力加权 (<code>Attn Value</code> $PV$)</strong></td>
+<td style="text-align:left">$B h_q$ 组 $(T, T) \times (T, d_h)$</td>
+<td style="text-align:left">$0$</td>
+<td style="text-align:left">$2 B T^2 d$</td>
+<td style="text-align:left">随 $T^2$ 增长（无权重参数）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>输出投影 (<code>O-Proj</code>)</strong></td>
+<td style="text-align:left">$(BT, d) \times (d, d)$</td>
+<td style="text-align:left">$d^2$</td>
+<td style="text-align:left">$2 B T d^2$</td>
+<td style="text-align:left">线性主项</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SwiGLU MLP（三矩阵）</strong></td>
+<td style="text-align:left">$W_{\text{gate}}, W_{\text{up}}: (BT, d)\times(d, d_{ff})$<br>$W_{\text{down}}: (BT, d_{ff})\times(d_{ff}, d)$</td>
+<td style="text-align:left">$3 d d_{ff}$<br>($\approx 8 d^2$ 当 $d_{ff}=\frac{8}{3}d$)</td>
+<td style="text-align:left">$6 B T d d_{ff}$<br>($\approx 16 B T d^2$)</td>
+<td style="text-align:left">占比最大（单层约 $65\%\sim 70\%$）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>LM Head（全模型一次）</strong></td>
+<td style="text-align:left">$(BT, d) \times (d, V)$</td>
+<td style="text-align:left">$d V$</td>
+<td style="text-align:left">$2 B T d V$</td>
+<td style="text-align:left">仅输出层执行一次</td>
+</tr>
+</tbody>
+</table></div>
+<p>把所有带权重线性层加总：</p>
+<ul>
+<li>单层权重参数量（MHA 情形）：$P_{\text{layer}} = 4 d^2 + 3 d d_{ff} \approx 12 d^2$（当 $d_{ff} = \frac{8}{3} d$）；</li>
+<li>忽略极小开销的 RMSNorm/RoPE/Swish 逐元素运算后，全模型前向总 FLOPs 为：
+\[\text{FLOPs}_{\text{fwd}} = 2 (B T) N_{\text{non-emb}} + 2 (B T) (d V) + 4 L B T^2 d \approx 2 N D + 4 L B T^2 d\]
+其中 $N$ 为非嵌入总参数量（加 LM Head；注：Embedding 查表是索引寻址，FLOPs 为 0，但一般习惯仍将 $N$ 计作模型总参数量或非嵌入参数量 $N_{\text{non-emb}}$，在千亿/百亿大模型上词表占比很小）。</li>
+<li><strong>为什么标准反向算力系数是 6 而不是 7？（含激活值重计算时的修正）</strong>：
+<ul>
+<li>不使用 Activation Checkpointing 时，反向传播 $= 2 \times \text{前向}$，总算力 $\approx 6 N D + 8 L B T^2 d$（或记 FlashAttention 重算一次前向 Attention，使注意力项系数升至 $10$ 或 $12$）；</li>
+<li>若<strong>启用全层 Activation Checkpointing</strong>，反向时需重算 1 次前向（$+2 N D$），总计算量上升至约 <strong>$8 N D$</strong>（即约增加 $33\%$ 的算力开销）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="第一性原理推导-4混合精度-adamw-16b参数与激活显存完整账本">第一性原理推导 4：混合精度 AdamW 16B/参数与激活显存完整账本</h2>
+<pre><code class="hljs language-text">================================================================================
+   混合精度 AdamW（Mixed Precision）单参数 16 Bytes 静态显存布局与更新流
+================================================================================
+[模型状态 16 Bytes / 参数]
+  ├── BF16 Weights (前/反向计算副本):  2 Bytes  ──► 前向GEMM / 反向dX
+  ├── BF16 Gradients (反向输出):      2 Bytes  ──► 梯度累积 / 通信规约 (AllReduce)
+  ├── FP32 Master Weights (主权重):   4 Bytes  ──► 防止 BF16 小步长更新被舍入吞没
+  ├── FP32 Momentum (一阶矩 m):       4 Bytes  ──► m_t = β1 m_{t-1} + (1-β1) g_t
+  └── FP32 Variance (二阶矩 v):       4 Bytes  ──► v_t = β2 v_{t-1} + (1-β2) g_t^2
+                                                    ▲
+  更新流: FP32 g_t ──► 更新 m_t, v_t ──► 更新 FP32 Master ──► 截断回写 BF16 Weights
+================================================================================
+</code></pre>
+<blockquote>
+<p><strong>口径说明</strong>：<code>lecture_02.py</code> 开头的问题 2 中采用了极简“无 FP32 主权重副本”心算口径：$2\text{ (BF16 权重)} + 2\text{ (BF16 梯度)} + 8\text{ (FP32 } m,v\text{)} = 12\text{ 字节/参数}$（据此算出 8×80GB H100 上界为 $53.3\text{B}$）；而在生产级混合精度训练框架（如 Megatron-LM、DeepSpeed、PyTorch FSDP）中，为避免小学习率更新失真，普遍保留 <strong>4 字节 FP32 主权重副本</strong>，即 <strong>16 字节/参数</strong>（与交互账本组件 <code>cs336-accounting</code> 采用一致标准）。</p>
+</blockquote>
+<h3 id="7b-与-70b-模型静态-动态显存定量账本">7B 与 70B 模型静态 + 动态显存定量账本</h3>
+<p>以 <strong>7B</strong>（$L=32, d=4096, h_q=32, d_{ff}=11008$）和 <strong>70B</strong>（$L=80, d=8192, h_q=64, d_{ff}=28672$）模型为例（设 Micro-batch $b=1$，序列长 $T=4096$，采用 FlashAttention 避免物化 $T\times T$ 注意力矩阵）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">显存组成部分</th>
+<th style="text-align:left">7B 模型（$N \approx 7\times 10^9$）</th>
+<th style="text-align:left">70B 模型（$N \approx 70\times 10^9$）</th>
+<th style="text-align:left">缩放规律与消除手段</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>BF16 权重</strong> ($2N$)</td>
+<td style="text-align:left">$14\text{ GB}$</td>
+<td style="text-align:left">$140\text{ GB}$</td>
+<td style="text-align:left">Tensor / Pipeline / FSDP (ZeRO-3) 切分</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>BF16 梯度</strong> ($2N$)</td>
+<td style="text-align:left">$14\text{ GB}$</td>
+<td style="text-align:left">$140\text{ GB}$</td>
+<td style="text-align:left">ZeRO-2 / ZeRO-3 切分</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>FP32 优化器状态 + 主权重</strong> ($12N$)</td>
+<td style="text-align:left">$84\text{ GB}$</td>
+<td style="text-align:left">$840\text{ GB}$</td>
+<td style="text-align:left"><strong>占静态显存 75%！</strong> ZeRO-1 即可跨数据并行卡均分</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>静态显存小计 ($16N$)</strong></td>
+<td style="text-align:left"><strong>$112\text{ GB}$</strong></td>
+<td style="text-align:left"><strong>$1120\text{ GB}$</strong></td>
+<td style="text-align:left">8×80GB H100 (640GB) 即使不计激活也放不下 70B</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>单层保存激活（无重计算，BF16）</strong></td>
+<td style="text-align:left">每层需保存 $Q,K,V,O$ 输入、Norm 输入、MLP 中间态等约 $10\sim 14 \times (2 b T d)$ 字节 $\approx 0.38\text{ GB/层}$<br>32 层合计 <strong>$\approx 12\text{ GB}$（$b=1$）</strong><br>若 $b=8$ 则暴涨至 <strong>$\approx 96\text{ GB}$</strong></td>
+<td style="text-align:left">80 层在 $b=1, T=4096$ 下可达 <strong>$60+\text{ GB}$</strong><br>若 $b=8$ 则高达 <strong>$480+\text{ GB}$</strong></td>
+<td style="text-align:left">随 $b \cdot T \cdot L$ 线性膨胀：<br>1. 梯度累积压缩 $b \to b_{\text{micro}}$<br>2. Activation Checkpointing 将 $O(L) \to O(\sqrt{L})$ 或每块仅保留边界输入 ($2 b T d$ 字节/层，仅 $\approx 2\sim 5\text{ GB}$)</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="激活值检查点activation-checkpointing的复杂度权衡">激活值检查点（Activation Checkpointing）的复杂度权衡</h3>
+<p>设网络共有 $L$ 个残差块，每块内部中间激活总量为 $M_{\text{block}}$，块边界输出激活量为 $M_{\text{boundary}}$（远小于 $M_{\text{block}}$）：</p>
+<ul>
+<li><strong>策略 A（全保留，Default）</strong>：显存 $= L \cdot M_{\text{block}}$（$O(L)$），重计算开销 $= 0$；</li>
+<li><strong>策略 B（全丢弃，不设点）</strong>：显存 $= O(1)$，但反向传播每算第 $i$ 层都要从第 $1$ 层重算到第 $i$ 层，总计算量 $= \sum_{i=1}^L i = O(L^2)$，彻底不可行；</li>
+<li><strong>策略 C（块级检查点，PyTorch 常用）</strong>：仅保留每层块入口的 <code>x</code>（$L \cdot M_{\text{boundary}}$），块内激活全部丢弃并在反向时重算。额外计算量严格不超过 <strong>1 次额外前向</strong>（总训练算力从 $6ND$ 升至 $\approx 8ND$，增幅 $\sim 33\%$），而块内膨胀 $5\sim 10\times$ 的中间激活（如 SwiGLU 的 $d_{ff}$ 激活与 Attention 中间态）全部释放；</li>
+<li><strong>策略 D（$\sqrt{L}$ 分段检查点，超深网络理论最优）</strong>：每 $k = \sqrt{L}$ 层设一个检查点，则全网仅需保留 $\sqrt{L}$ 个边界状态 + 当前段内 $\sqrt{L}$ 层的局部激活，激活显存严格降为 <strong>$O(\sqrt{L})$</strong>，同时额外重计算仅为 1 次前向（<strong>$O(L)$</strong>）。</li>
+</ul>
+<hr>
+<h2 id="深度自测与工作推导题">深度自测与工作推导题</h2>
+<details class="problem-details"><summary>自测题 1：Transformer 长上下文下 Attention 二次项何时会打破 6ND 近似？</summary><div class="details-body"><p><strong>问题</strong>：考虑一个 $L = 32, d = 4096, d_{ff} = \frac{8}{3} d$ 的标准 MHA Transformer 模型（忽略词表与偏置项）。</p>
+<ol>
+<li>推导单层（含 MHA 与 SwiGLU MLP）的前向 FLOPs 表达式中，$O(B T d^2)$ 线性项与 $O(B T^2 d)$ 注意力二次项的精确系数；</li>
+<li>当序列长度 $T$ 达到多少时，注意力计算量（$QK^\top$ 与 $PV$）将超过单层所有线性投影（QKV/O + MLP）的总计算量？</li>
+<li>在 $T = 131072$（128K 上下文）时，直接套用 $6 N D$ 估算全模型算力会低估多少倍？</li>
+</ol>
+<p><strong>完整解析</strong>：</p>
+<ol>
+<li>单层参数量 $P_{\text{layer}} = 4 d^2 + 3 d (\frac{8}{3} d) = 12 d^2$。
+<ul>
+<li>线性投影前向 FLOPs $= 2 B T P_{\text{layer}} = 24 B T d^2$；</li>
+<li>注意力计算前向 FLOPs（$QK^\top$ 与 $PV$）$= 2 B T^2 d + 2 B T^2 d = 4 B T^2 d$（注：若考虑因果掩码下三角跳过一半，FlashAttention 有效 FLOPs 为 $2 B T^2 d$，但常规算力账本按完整稠密 $4 B T^2 d$ 或 $2 B T^2 d$ 计；此处按完整稠密 $4 B T^2 d$ 计）。</li>
+</ul>
+</li>
+<li>令两项相等：$4 B T^2 d = 24 B T d^2 \implies T = 6 d$。
+代入 $d = 4096$，得临界上下文长度 <strong>$T = 6 \times 4096 = 24,576$ tokens</strong>（若因果掩码减半记为 $2 B T^2 d$，则临界点为 $T = 12 d = 49,152$）。</li>
+<li>当 $T = 131,072$、$d = 4096$ 时，单层注意力/线性算力比为 $\frac{4 T^2 d}{24 T d^2} = \frac{T}{6 d} = \frac{131072}{24576} \approx 5.33$ 倍！也就是说，注意力计算量已经是 MLP + 投影层的 $5.33$ 倍，总计算量是 $6 N D$ 估算值的 <strong>$6.33\times$</strong>。因此超长上下文训练必须同时计入 $O(T^2 d)$ 项，否则会严重低估集群训练时间。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 2：70B 模型训练显存排查与优化方案设计</summary><div class="details-body"><p><strong>问题</strong>：假设你手头有 <strong>1 个 8×H100 (80GB) 节点</strong>（总 HBM = 640 GB）以及 <strong>4 个 8×H100 节点</strong>（总卡数 32 张，总 HBM = 2560 GB）。</p>
+<ol>
+<li>为什么用标准混合精度 AdamW（16 字节/参数）训练 70B 模型时，1 个 8 卡节点绝对无法运行？</li>
+<li>在 32 卡集群上（$32 \times 80\text{ GB} = 2560\text{ GB}$），若全局 Batch Size 要求为 $B_{\text{global}} = 1024$、序列长 $T = 4096$，且使用每卡 Micro-batch $b = 4$，请计算若<strong>不开启</strong>激活检查点，单卡激活显存大约需要多少（假设每层每 Token 激活保存因子按 $12 d$ 个 BF16 元素估算）？是否会 OOM？如何同时配置梯度累积与激活检查点将其压入单卡 80 GB 显存内？</li>
+</ol>
+<p><strong>完整解析</strong>：</p>
+<ol>
+<li>70B 模型静态显存需求为 $70 \times 10^9 \times 16\text{ bytes} = 1120\text{ GB}$，已经远超单节点 $640\text{ GB}$ 的物理显存总量（即便激活显存为 0 且零碎片也无法容纳）。</li>
+<li>在 32 卡上使用全切分（如 FSDP / ZeRO-3 + TP）均匀分摊静态显存后，单卡静态显存约为：
+\[\frac{1120\text{ GB}}{32} = 35\text{ GB/卡}\]
+保留约 $10\text{ GB}$ 给 CUDA 上下文、NCCL 通信缓冲区与显存碎片后，单卡留给激活值的安全预算仅剩约 <strong>$35\text{ GB}$</strong>。
+若不开启激活检查点且单卡 Micro-batch $b = 4, T = 4096, L = 80, d = 8192$（假设仅单卡独立处理局部 Micro-batch，未做序列并行切分）：
+\[\text{ActMem} \approx L \times (12 \cdot b \cdot T \cdot d) \times 2\text{ bytes} = 80 \times 12 \times 4 \times 4096 \times 8192 \times 2\text{ bytes} \approx 257.7\text{ GB/卡}\]
+显然远超单卡剩余的 $35\text{ GB}$，立即触发 OOM！
+<strong>修复方案</strong>：
+<ul>
+<li>将单卡 Micro-batch 降至 $b = 1$（激活显存缩减为 $1/4$，即 $\approx 64.4\text{ GB}$）；</li>
+<li>开启<strong>全层 Block-level Activation Checkpointing</strong>，每层仅保留输入隐状态（$2 \cdot b \cdot T \cdot d = 2 \times 1 \times 4096 \times 8192 = 67.1\text{ MB/层}$），80 层检查点共需 $80 \times 67.1\text{ MB} \approx 5.37\text{ GB}$，加上单个当前层重算峰值 $\sim 3.2\text{ GB}$，总激活显存压至 <strong>$< 10\text{ GB}$</strong>；</li>
+<li>通过 <strong>Gradient Accumulation</strong> 补齐全局 Batch：32 卡 $\times b=1$ 每次前反向处理 32 条序列，因此设置梯度累积步数 $\text{grad\_accum\_steps} = \frac{1024}{32 \times 1} = 32$ 步更新一次权重。单卡峰值显存 $35 + 10 = 45\text{ GB} < 80\text{ GB}$，稳定运行！</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 3：张量步长陷阱与 BF16 梯度更新停滞诊断</summary><div class="details-body"><p><strong>问题</strong>：观察以下两段工程代码，分别指出它们在硬件层面隐藏的 Bug 或性能陷阱，并给出修复方法：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># 片段 A：注意力头合并</span>
+<span class="hljs-comment"># q 的形状为 (B, H, T, D_h)，由 (B, T, H*D_h) 经 view + transpose(1, 2) 得到</span>
+out = q.view(B, T, H * D_h)
+
+<span class="hljs-comment"># 片段 B：纯 BF16 参数更新（无 FP32 主权重）</span>
+w = torch.ones(<span class="hljs-number">1024</span>, <span class="hljs-number">1024</span>, dtype=torch.bfloat16, device=<span class="hljs-string">&quot;cuda&quot;</span>)
+grad = torch.full_like(w, <span class="hljs-number">1e-3</span>)
+lr = <span class="hljs-number">0.1</span>
+w -= lr * grad
+</code></pre>
+<p><strong>完整解析</strong>：</p>
+<ul>
+<li><strong>片段 A</strong>：<code>q</code> 经过 <code>transpose(1, 2)</code> 后，虽然逻辑形状为 <code>(B, H, T, D_h)</code>，但其步长为 <code>(T*H*D_h, D_h, H*D_h, 1)</code>，其中第 1 维 (<code>H</code>) 与第 2 维 (<code>T</code>) 在物理内存中已不再连续（<code>q.is_contiguous() == False</code>）。直接调用 <code>.view(B, T, H * D_h)</code> 会<strong>立即抛出 <code>RuntimeError: view size is not compatible with input tensor's size and stride</code></strong>！
+<strong>修复</strong>：若只是在语义上将 <code>H</code> 和 <code>D_h</code> 合并回最后一维，必须先恢复 <code>(B, T, H, D_h)</code> 顺序再合并：<code>q.transpose(1, 2).contiguous().view(B, T, H * D_h)</code>（或使用 <code>rearrange(q, &quot;b h t d -&gt; b t (h d)&quot;)</code>，但要明确意识到该操作在底层会触发一次 <code>.contiguous()</code> 显存分配与重排拷贝）。</li>
+<li><strong>片段 B</strong>：<code>w = 1.0</code>（BF16），更新步长 <code>lr * grad = 0.1 * 1e-3 = 1e-4</code>。由于 BF16 仅有 7 位尾数，在 $[1.0, 2.0)$ 区间内相邻两个可表示浮点数的间隔（ULP）为 $2^{-7} = 7.8125 \times 10^{-3}$，半间距为 $3.90625 \times 10^{-3}$。待减去的更新量 $10^{-4}$ 远小于半间距，导致 <strong><code>1.0 - 1e-4</code> 在 BF16 舍入后依然精确等于 <code>1.0</code></strong>，权重完全停止更新！
+<strong>修复</strong>：维护一份 <strong>FP32 主权重副本</strong>（<code>w_fp32</code>）用于优化器更新，随后再强转为 BF16（<code>w_bf16.copy_(w_fp32)</code>）供下一轮前/反向矩阵乘使用。</li>
+</ul>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec01-overview-tokenization/"><span class="pager-dir">← 上一章 (L01)</span><span class="pager-title">L01 课程动机与 BPE 分词</span></a>
+        <a class="pager-card next" href="../lec03-architectures/"><span class="pager-dir">下一章 (L03) →</span><span class="pager-title">L03 Transformer 现代架构</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#全局定位与学习地图">全局定位与学习地图</a></li><li class="toc-h2"><a href="#第一性原理推导-1数值格式与硬件溢出舍入极限">第一性原理推导 1：数值格式与硬件溢出/舍入极限</a></li><li class="toc-h3"><a href="#五代浮点格式的精确比特与动态范围对比">五代浮点格式的精确比特与动态范围对比</a></li><li class="toc-h3"><a href="#为什么混合精度训练必须保留-fp32-主权重与优化器状态">为什么混合精度训练必须保留 FP32 主权重与优化器状态？</a></li><li class="toc-h2"><a href="#第一性原理推导-2pytorch-张量存储步长与核函数性能陷阱">第一性原理推导 2：PyTorch 张量存储、步长与核函数性能陷阱</a></li><li class="toc-h3"><a href="#步长映射公式与零拷贝视图">步长映射公式与零拷贝视图</a></li><li class="toc-h3"><a href="#view-vs-reshape-与-gputriton-访存陷阱">view() vs reshape() 与 GPU/Triton 访存陷阱</a></li><li class="toc-h2"><a href="#第一性原理推导-3矩阵反向传播-2times-定理与-transformer-逐层-flops-账本">第一性原理推导 3：矩阵反向传播 $2\times$ 定理与 Transformer 逐层 FLOPs 账本</a></li><li class="toc-h3"><a href="#定理任意线性层-y-x-w-的反向传播恰好为前向的-2-倍">定理：任意线性层 $Y = X W$ 的反向传播恰好为前向的 2 倍</a></li><li class="toc-h3"><a href="#现代-transformerpre-norm-gqa-swiglu逐层前向-flops-精确拆解">现代 Transformer（Pre-Norm + GQA + SwiGLU）逐层前向 FLOPs 精确拆解</a></li><li class="toc-h2"><a href="#第一性原理推导-4混合精度-adamw-16b参数与激活显存完整账本">第一性原理推导 4：混合精度 AdamW 16B/参数与激活显存完整账本</a></li><li class="toc-h3"><a href="#7b-与-70b-模型静态-动态显存定量账本">7B 与 70B 模型静态 + 动态显存定量账本</a></li><li class="toc-h3"><a href="#激活值检查点activation-checkpointing的复杂度权衡">激活值检查点（Activation Checkpointing）的复杂度权衡</a></li><li class="toc-h2"><a href="#深度自测与工作推导题">深度自测与工作推导题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>

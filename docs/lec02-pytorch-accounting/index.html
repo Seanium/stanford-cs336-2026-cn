@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 2: PyTorch 基础原语（einops）与硬件资源核算 · 完整讲义版 · CS336 Spring 2026</title>
+  <meta name="description" content="Percy Liang · lecture_02.py：张量内存、B200/H100/A100 规格、6ND 算力与显存账本" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/lec02-pytorch-accounting/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://github.com/stanford-cs336/lectures/blob/main/lecture_02.py" target="_blank" rel="noopener">原讲义/规范 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与 2026 日程</span></a>
+<div class="sidebar-group-title">01 · 基础与现代架构 (L01–L04)</div>
+<a class="nav-link" href="../lec01-overview-tokenization/"><span class="nav-part">L01</span><span>L01 课程动机与 BPE 分词</span></a>
+<a class="nav-link active" href="../lec02-pytorch-accounting/"><span class="nav-part">L02</span><span>L02 PyTorch 与资源核算</span></a>
+<a class="nav-link" href="../lec03-architectures/"><span class="nav-part">L03</span><span>L03 Transformer 现代架构</span></a>
+<a class="nav-link" href="../lec04-attention-moe/"><span class="nav-part">L04</span><span>L04 注意力变体与 MoE</span></a>
+<div class="sidebar-group-title">02 · 硬件、系统与缩放 (L05–L11)</div>
+<a class="nav-link" href="../lec05-gpus-tpus/"><span class="nav-part">L05</span><span>L05 GPU 与 TPU 微架构</span></a>
+<a class="nav-link" href="../lec06-kernels-triton/"><span class="nav-part">L06</span><span>L06 Profiling 与 Triton 核</span></a>
+<a class="nav-link" href="../lec07-parallelism-collectives/"><span class="nav-part">L07</span><span>L07 集合通信与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../lec08-parallelism-3d/"><span class="nav-part">L08</span><span>L08 张量/流水线 3D 并行</span></a>
+<a class="nav-link" href="../lec09-scaling-laws-isoflop/"><span class="nav-part">L09</span><span>L09 Scaling Laws 与 IsoFLOP</span></a>
+<a class="nav-link" href="../lec10-inference/"><span class="nav-part">L10</span><span>L10 LLM 推理系统</span></a>
+<a class="nav-link" href="../lec11-scaling-laws-mup/"><span class="nav-part">L11</span><span>L11 μP 迁移与缩放工程实践</span></a>
+<div class="sidebar-group-title">03 · 评测、数据、对齐与多模态 (L12–L17)</div>
+<a class="nav-link" href="../lec12-evaluation/"><span class="nav-part">L12</span><span>L12 大模型评估体系</span></a>
+<a class="nav-link" href="../lec13-data-sources/"><span class="nav-part">L13</span><span>L13 预训练数据来源</span></a>
+<a class="nav-link" href="../lec14-data-processing/"><span class="nav-part">L14</span><span>L14 数据清洗、去重与合成</span></a>
+<a class="nav-link" href="../lec15-post-training-sft-rlhf/"><span class="nav-part">L15</span><span>L15 中训练、SFT 与 RLHF/DPO</span></a>
+<a class="nav-link" href="../lec16-rlvr-grpo/"><span class="nav-part">L16</span><span>L16 RLVR 推理强化学习 (GRPO)</span></a>
+<a class="nav-link" href="../lec17-multimodality/"><span class="nav-part">L17</span><span>L17 多模态基础模型</span></a>
+<div class="sidebar-group-title">04 · 官方五大工程作业 (A1–A5)</div>
+<a class="nav-link" href="../asst1-basics/"><span class="nav-part">Asst 1</span><span>A1 BPE、Transformer 与 B200 榜单</span></a>
+<a class="nav-link" href="../asst2-systems/"><span class="nav-part">Asst 2</span><span>A2 FlashAttention-2 与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../asst3-scaling/"><span class="nav-part">Asst 3</span><span>A3 Chinchilla 缩放定律拟合</span></a>
+<a class="nav-link" href="../asst4-data/"><span class="nav-part">Asst 4</span><span>A4 WARC 清洗与 MinHash 去重</span></a>
+<a class="nav-link" href="../asst5-alignment/"><span class="nav-part">Asst 5</span><span>A5 数学推理 GRPO 与 DPO 对齐</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">L02 · 完整讲义版</div>
+        <h1 class="chapter-title">Lecture 2: PyTorch 基础原语（einops）与硬件资源核算</h1>
+        <p class="chapter-subtitle">Percy Liang · lecture_02.py：张量内存、B200/H100/A100 规格、6ND 算力与显存账本</p>
+        <div class="chapter-meta">
+          <span>原资料：<a href="https://github.com/stanford-cs336/lectures/blob/main/lecture_02.py" target="_blank" rel="noopener">L02 官方源码/讲义 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/lec02-pytorch-accounting/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲聚焦大模型系统的核心基础——<strong>PyTorch 张量语义与硬件资源核算（Resource Accounting）</strong>。继上一讲探讨课程动机与分词（Tokenization）之后，本讲回答一个核心系统问题：<strong>在给定固定算力与显存预算下，如何量化每一次计算所需的 FLOPs 与内存开销，从而最大化计算效率（Computational Efficiency）</strong>。本讲代码完整对应官方讲义 <a href="https://github.com/stanford-cs336/lectures/blob/main/lecture_02.py"><code>lecture_02.py</code></a>。</p>
+<h2 id="课程通知与前置动机">课程通知与前置动机</h2>
+<p>在正式展开技术细节前，课程重申了以下工程实践安排与研究动态：</p>
+<ul>
+<li>加入 CS336 Slack 频道；</li>
+<li>使用 <strong>Stanford</strong> 邮箱注册 Modal 算力平台；</li>
+<li>阅读<a href="https://docs.google.com/document/d/1SZAlExB1qAc9izHt54gwunNpjKE6wXb8Y7yA_e-baK8/edit?tab=t.0">AI 策略指南（AI policy guide）</a>与<a href="https://docs.google.com/document/d/1cHE0iKVyXLJ3XpIs2XuXTmZ-HMmPk2hIPeCvy-AydMg/edit?tab=t.otis27tacaef">集群使用指南（cluster guide）</a>；</li>
+<li>研究动态：<strong>Marin $10^{23}$ FLOPs</strong> 训练任务已完成，实测 Loss 与缩放律<a href="https://x.com/WilliamBarrHeld/status/2039373983632814318">预测曲线高度吻合</a>。</li>
+</ul>
+<p><img src="https://pbs.twimg.com/media/HE1P1HmaUAAjLXF?format=jpg&amp;name=medium" alt="Marin 1e23 FLOPs 训练曲线与缩放预测对比"></p>
+<p>本讲的知识结构分为三个层面：</p>
+<ol>
+<li><strong>机制（Mechanics）</strong>：PyTorch 张量存储、设备迁移、<code>einops</code> 原语与自动求导语义；</li>
+<li><strong>思维方式（Mindset）</strong>：养成在编码与启动训练前先做<strong>资源核算（Resource Accounting）</strong>的工程习惯；</li>
+<li><strong>系统直觉（Intuitions）</strong>：建立对算力（FLOPs）、带宽（Memory Bandwidth）与显存（Memory）消耗去向的定量直觉（本讲不涉及机器学习玄学技巧，纯讲系统账本）。</li>
+</ol>
+<hr>
+<h2 id="两个激发思考的估算问题motivating-questions">两个激发思考的估算问题（Motivating Questions）</h2>
+<p>在深入细节之前，我们先用“信封背面计算（Back-of-the-envelope calculation）”回答两个典型的集群级系统问题：</p>
+<h3 id="问题-1训练时间估算">问题 1：训练时间估算</h3>
+<p><strong>问题</strong>：在 1024 张 NVIDIA H100 GPU 上，使用 15T tokens 训练一个 70B 参数的模型需要多久？</p>
+<pre><code class="hljs language-python">total_flops = <span class="hljs-number">6</span> * <span class="hljs-number">70e9</span> * <span class="hljs-number">15e12</span>  <span class="hljs-comment"># @inspect total_flops</span>
+h100_flop_per_sec = <span class="hljs-number">1979e12</span> / <span class="hljs-number">2</span>
+mfu = <span class="hljs-number">0.5</span>
+flops_per_day = h100_flop_per_sec * mfu * <span class="hljs-number">1024</span> * <span class="hljs-number">60</span> * <span class="hljs-number">60</span> * <span class="hljs-number">24</span>  <span class="hljs-comment"># @inspect flops_per_day</span>
+days = total_flops / flops_per_day  <span class="hljs-comment"># @inspect days</span>
+</code></pre>
+<ul>
+<li><strong>总计算量</strong>：前向加反向每 token 约 $6N$ 次浮点运算，因此 $\text{Total FLOPs} = 6 \times 70 \times 10^9 \times 15 \times 10^{12} = 6.3 \times 10^{24}\text{ FLOPs}$；</li>
+<li><strong>单卡有效算力</strong>：H100 BF16 稠密峰值算力为 $1979 / 2 = 989.5\text{ TFLOP/s}$，假设模型算力利用率 $\text{MFU} = 0.5$；</li>
+<li><strong>集群每日算力</strong>：$989.5 \times 10^{12} \times 0.5 \times 1024 \times 86400 \approx 4.3775 \times 10^{22}\text{ FLOPs/天}$；</li>
+<li><strong>预计耗时</strong>：$6.3 \times 10^{24} / (4.3775 \times 10^{22}) \approx 143.9\text{ 天}$（约 144 天）。</li>
+</ul>
+<h3 id="问题-2单节点显存上限估算">问题 2：单节点显存上限估算</h3>
+<p><strong>问题</strong>：使用 AdamW 优化器，在 8 张 80GB H100 GPU 上最多能训练多大参数量的模型？</p>
+<pre><code class="hljs language-python">h100_bytes = <span class="hljs-number">80e9</span>  <span class="hljs-comment"># @inspect h100_bytes</span>
+bytes_per_parameter = <span class="hljs-number">2</span> + <span class="hljs-number">2</span> + (<span class="hljs-number">4</span> + <span class="hljs-number">4</span>)  <span class="hljs-comment"># parameters (2), gradients (2), optimizer state (4 + 4) @inspect bytes_per_parameter</span>
+num_parameters = (h100_bytes * <span class="hljs-number">8</span>) / bytes_per_parameter  <span class="hljs-comment"># @inspect num_parameters</span>
+</code></pre>
+<ul>
+<li><strong>总显存</strong>：$8 \times 80\text{ GB} = 640\text{ GB}$；</li>
+<li><strong>每参数静态显存（讲义粗略估算）</strong>：BF16 参数（2 字节）+ BF16 梯度（2 字节）+ FP32 AdamW 一阶矩与二阶矩状态（$4 + 4 = 8$ 字节）= <strong>12 字节/参数</strong>（注：若在 FP32 中额外保存一份主权重副本 Master Weights，则为 $4 + 2 + 2 + 8 = 16$ 字节/参数）；</li>
+<li><strong>理论参数上限</strong>：$640 \times 10^9 / 12 \approx 53.3\text{B}$ 参数（若按 16 字节/参数计则为 $40\text{B}$）；</li>
+<li><strong>关键注意事项（Caveat）</strong>：上述估算<strong>尚未计入激活值（Activations）显存</strong>（其大小取决于 Batch Size 与序列长度），因此这只是一个严格的<strong>理论上界</strong>。</li>
+</ul>
+<hr>
+<h2 id="张量基础数据精度与显存核算">张量基础、数据精度与显存核算</h2>
+<h3 id="张量tensors是所有状态的统一载体">张量（Tensors）是所有状态的统一载体</h3>
+<p>在深度学习系统中，张量是存储一切对象的基本构建块：</p>
+<ul>
+<li><strong>数据（Data）</strong></li>
+<li><strong>模型参数（Parameters）</strong>（参考：<a href="https://arxiv.org/abs/2512.02556">DeepSeek v3.2 论文</a> 与 <a href="https://huggingface.co/deepseek-ai/DeepSeek-V3.2?show_file_info=model.safetensors.index.json">Hugging Face 上的 DeepSeek-V3.2 <code>model.safetensors.index.json</code></a>）</li>
+<li><strong>梯度（Gradients）</strong></li>
+<li><strong>优化器状态（Optimizer State）</strong></li>
+<li><strong>中间激活值（Activations）</strong></li>
+</ul>
+<p>每个张量都有<strong>阶数（Rank）</strong>，即其维度的数量。在 Transformer 模型中，通常会遇到 4 阶张量：</p>
+<pre><code class="hljs language-python">x = torch.zeros(<span class="hljs-number">4</span>)        <span class="hljs-comment"># rank 1 tensor (vector) @inspect x</span>
+x = torch.zeros(<span class="hljs-number">4</span>, <span class="hljs-number">8</span>)     <span class="hljs-comment"># rank 2 tensor (matrix) @inspect x</span>
+x = torch.zeros(<span class="hljs-number">4</span>, <span class="hljs-number">8</span>, <span class="hljs-number">2</span>)  <span class="hljs-comment"># rank 3 tensor @inspect x</span>
+
+<span class="hljs-comment"># 在 Transformer 中常见的 4 阶张量：</span>
+B = <span class="hljs-number">32</span>   <span class="hljs-comment"># Batch size（批大小）</span>
+S = <span class="hljs-number">16</span>   <span class="hljs-comment"># Sequence length（序列长度）</span>
+H = <span class="hljs-number">16</span>   <span class="hljs-comment"># Number of heads（注意力头数）</span>
+D = <span class="hljs-number">64</span>   <span class="hljs-comment"># Hidden dimension per head（每头隐藏维度）</span>
+x = torch.zeros(B, S, H, D)
+</code></pre>
+<h3 id="浮点格式演进fp32fp16bf16fp8-与-nvfp4">浮点格式演进：FP32、FP16、BF16、FP8 与 NVFP4</h3>
+<p>张量中的元素通常是浮点数。张量的内存占用由两个因素决定：<strong>元素总数（<code>numel()</code>）</strong>和<strong>单个元素的数据类型字节数（<code>element_size()</code>）</strong>。</p>
+<h4>1. FP32（单精度浮点数）</h4>
+<figure class="book-figure"><img src="../assets/images/fp32.png" alt="FP32 单精度浮点数位宽分布（1 位符号、8 位指数、23 位尾数）" loading="lazy" /><figcaption>FP32 单精度浮点数位宽分布（1 位符号、8 位指数、23 位尾数）</figcaption></figure>
+<p><a href="https://en.wikipedia.org/wiki/Single-precision_floating-point_format">FP32（Single-precision floating-point）</a> 是 PyTorch 的默认数据类型（1 位符号位、8 位指数位、23 位尾数位）。传统科学计算以 FP32（甚至双精度 FP64）为基线，但在深度学习中我们可以容忍低得多的数值精度。</p>
+<pre><code class="hljs language-python">x = torch.zeros(<span class="hljs-number">4</span>, <span class="hljs-number">8</span>)  <span class="hljs-comment"># @inspect x</span>
+<span class="hljs-keyword">assert</span> x.dtype == torch.float32  <span class="hljs-comment"># 默认类型</span>
+<span class="hljs-keyword">assert</span> x.numel() == <span class="hljs-number">4</span> * <span class="hljs-number">8</span>
+<span class="hljs-keyword">assert</span> x.element_size() == <span class="hljs-number">4</span>  <span class="hljs-comment"># Float 占 4 字节</span>
+<span class="hljs-keyword">assert</span> get_memory_usage(x) == <span class="hljs-number">4</span> * <span class="hljs-number">8</span> * <span class="hljs-number">4</span>  <span class="hljs-comment"># 128 字节</span>
+
+<span class="hljs-comment"># GPT-3 前馈层中的一个权重矩阵（FP32 下占 2304 MiB ≈ 2.25 GiB / 2.42 GB）</span>
+<span class="hljs-keyword">assert</span> get_memory_usage(torch.empty(<span class="hljs-number">12288</span> * <span class="hljs-number">4</span>, <span class="hljs-number">12288</span>)) == <span class="hljs-number">2304</span> * <span class="hljs-number">1024</span> * <span class="hljs-number">1024</span>  <span class="hljs-comment"># 2.3 GB @stepover</span>
+</code></pre>
+<h4>2. FP16（半精度浮点数）</h4>
+<figure class="book-figure"><img src="../assets/images/fp16.png" alt="FP16 半精度浮点数位宽分布（1 位符号、5 位指数、10 位尾数）" loading="lazy" /><figcaption>FP16 半精度浮点数位宽分布（1 位符号、5 位指数、10 位尾数）</figcaption></figure>
+<p><a href="https://en.wikipedia.org/wiki/Half-precision_floating-point_format">FP16（Half-precision floating-point）</a> 将每个元素的存储减半至 2 字节（1 位符号、5 位指数、10 位尾数）。但其<strong>动态范围（Dynamic Range）非常有限</strong>，特别是对于极小值极易发生<strong>下溢（Underflow）</strong>，在训练中直接导致数值不稳定或梯度消失：</p>
+<pre><code class="hljs language-python">x = torch.zeros(<span class="hljs-number">4</span>, <span class="hljs-number">8</span>, dtype=torch.float16)  <span class="hljs-comment"># @inspect x</span>
+<span class="hljs-keyword">assert</span> x.element_size() == <span class="hljs-number">2</span>
+
+x = torch.tensor([<span class="hljs-number">1e-8</span>], dtype=torch.float16)  <span class="hljs-comment"># @inspect x</span>
+<span class="hljs-keyword">assert</span> x == <span class="hljs-number">0</span>  <span class="hljs-comment"># 下溢归零（Underflow）！</span>
+</code></pre>
+<h4>3. BF16（Brain Floating Point）</h4>
+<figure class="book-figure"><img src="../assets/images/bf16.png" alt="BF16 脑浮点数位宽分布（1 位符号、8 位指数、7 位尾数）" loading="lazy" /><figcaption>BF16 脑浮点数位宽分布（1 位符号、8 位指数、7 位尾数）</figcaption></figure>
+<p>Google Brain 在 2018 年提出了 <a href="https://en.wikipedia.org/wiki/Bfloat16_floating-point_format">BF16（Bfloat16）</a> 来解决 FP16 的动态范围问题。BF16 与 FP16 占用相同的 2 字节显存，但保留了与 FP32 完全相同的 <strong>8 位指数位</strong>，因此<strong>具有与 FP32 相同的动态范围</strong>；代价是尾数分辨率（7 位）更低，而深度学习对尾数分辨率并不敏感：</p>
+<pre><code class="hljs language-python">x = torch.tensor([<span class="hljs-number">1e-8</span>], dtype=torch.bfloat16)  <span class="hljs-comment"># @inspect x</span>
+<span class="hljs-keyword">assert</span> x != <span class="hljs-number">0</span>  <span class="hljs-comment"># 不会下溢！</span>
+</code></pre>
+<h4>4. 混合精度训练（Mixed Precision Training）</h4>
+<p>纯用 FP32 训练虽然稳定但显存开销过高；纯用 FP16 甚至纯用 BF16 训练都存在数值不稳定的风险。标准解决方案是<a href="https://arxiv.org/pdf/1710.03740.pdf">混合精度训练（Micikevicius et al., 2017）</a>：</p>
+<ul>
+<li><strong>参数、激活值与梯度</strong>：使用 <code>bf16</code>；</li>
+<li><strong>优化器状态（及主权重副本）</strong>：使用 <code>fp32</code>。</li>
+</ul>
+<p>PyTorch 提供了自动混合精度库 <a href="https://pytorch.org/docs/stable/amp.html">AMP（Automatic Mixed Precision）</a>，会在安全的操作（如矩阵乘法）上自动转换为 <code>bf16</code>，而在对精度敏感的算子（如 <code>exp</code>、<code>softmax</code> 规约等）上保持 <code>fp32</code>：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">with</span> torch.amp.autocast(<span class="hljs-string">&quot;cuda&quot;</span>, dtype=torch.bfloat16):
+    x = torch.zeros(<span class="hljs-number">4</span>, <span class="hljs-number">8</span>)  <span class="hljs-comment"># @inspect x</span>
+</code></pre>
+<h4>5. FP8（8 位浮点）</h4>
+<p>2022 年 FP8 完成标准化，主要由机器学习工作负载驱动（参考：<a href="https://docs.nvidia.com/deeplearning/transformer-engine/user-guide/examples/fp8_primer.html">NVIDIA Transformer Engine FP8 Primer</a> 与 <a href="https://arxiv.org/pdf/2209.05433.pdf">Micikevicius et al., 2022</a>）。</p>
+<p><img src="https://docs.nvidia.com/deeplearning/transformer-engine/user-guide/_images/fp8_formats.png" alt="NVIDIA H100 支持的两种 FP8 格式（E4M3 与 E5M2）"></p>
+<p>NVIDIA H100 原生支持两种 FP8 变体：</p>
+<ul>
+<li><strong>E4M3</strong>：表示范围 $[-448, 448]$，尾数精度更高，常用于前向权重与激活值；</li>
+<li><strong>E5M2</strong>：表示范围 $[-57344, 57344]$，动态范围更大，常用于反向梯度。</li>
+</ul>
+<h4>6. FP4 / NVFP4（4 位浮点）</h4>
+<p>2025 年 NVIDIA 推出了 <a href="https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/">NVFP4</a>，每个数值仅占 <strong>4 bits</strong>，可表示的离散值集合为：</p>
+<p>\[\{-6,\ -4,\ -3,\ -2,\ -1.5,\ -1.0,\ -0.5,\ 0.0,\ 0.5,\ 1.0,\ 1.5,\ 2,\ 3,\ 4,\ 6\}\]</p>
+<p>通过为<strong>每个小数据块（Block）分配一个独立的缩放因子（Scale Factor）</strong>，NVFP4 在极低位宽下仍能获得较大的有效动态范围（代价是块内相邻元素不能独立跨越极大数量级）。例如，<a href="https://research.nvidia.com/labs/nemotron/files/NVIDIA-Nemotron-3-Super-Technical-Report.pdf">NVIDIA Nemotron 3 Super（2026）</a> 即采用了 NVFP4 进行训练。其中部分低精度缩放逻辑由 NVIDIA 底层库自动管理，用户无需手动干预。</p>
+<hr>
+<h2 id="cpu-与-gpu-内存迁移及-pytorch-张量底层存储">CPU 与 GPU 内存迁移及 PyTorch 张量底层存储</h2>
+<h3 id="将张量放置到-gpu-显存">将张量放置到 GPU 显存</h3>
+<p>默认情况下，PyTorch 在 CPU 内存中创建张量。为了利用 GPU 的大规模并行计算能力，必须将张量迁移至 GPU 显存（HBM），或直接在目标设备上分配：</p>
+<figure class="book-figure"><img src="../assets/images/cpu-gpu.png" alt="CPU 内存与 GPU 显存（HBM）分离架构示意" loading="lazy" /><figcaption>CPU 内存与 GPU 显存（HBM）分离架构示意</figcaption></figure>
+<pre><code class="hljs language-python">x = torch.zeros(<span class="hljs-number">32</span>, <span class="hljs-number">32</span>)
+<span class="hljs-keyword">assert</span> x.device == torch.device(<span class="hljs-string">&quot;cpu&quot;</span>)
+
+device = cuda_if_available()  <span class="hljs-comment"># @inspect device</span>
+
+<span class="hljs-comment"># 方式一：显式拷贝迁移到 GPU</span>
+x = x.to(device)
+
+<span class="hljs-comment"># 方式二：直接在 GPU 上构造张量</span>
+<span class="hljs-keyword">with</span> torch.device(device):
+    x = torch.zeros(<span class="hljs-number">32</span>, <span class="hljs-number">32</span>)
+    <span class="hljs-keyword">assert</span> x.device == device
+</code></pre>
+<h3 id="pytorch-张量底层存储语义storagestride连续性与-view-vs-reshape">PyTorch 张量底层存储语义：<code>storage()</code>、<code>stride()</code>、连续性与 <code>view()</code> vs <code>reshape()</code></h3>
+<p>虽然本讲 <code>lecture_02.py</code> 聚焦内存容量与算力核算，但在 PyTorch 工程实战（尤其是后续 Triton 核函数与作业 A1/A2）中，理解“张量视图如何映射到底层一维物理内存”是避免隐性拷贝与内核错误的关键前提：</p>
+<ol>
+<li><strong>一维物理存储（<code>storage()</code> / <code>untyped_storage()</code>）</strong>：无论张量在逻辑上是 2D 矩阵还是 4D <code>(B, S, H, D)</code> 张量，其在 CPU RAM 或 GPU HBM 中都存储为一块<strong>一维连续字节数组</strong>。多个张量可以共享同一块物理存储（零拷贝视图）。</li>
+<li><strong>步长（<code>stride()</code>）与索引映射</strong>：一个形状为 $(d_0, d_1, \dots, d_{k-1})$、步长为 $(s_0, s_1, \dots, s_{k-1})$ 的张量，其逻辑元素 <code>x[i_0, i_1, ..., i_{k-1}]</code> 位于存储偏移量（以元素计）：
+\[\text{offset} = \text{storage\_offset} + \sum_{j=0}^{k-1} i_j \cdot s_j\]
+当发生 <code>transpose()</code>、<code>permute()</code> 或切片时，PyTorch <strong>仅修改 <code>size</code> 与 <code>stride</code> 元数据，而不搬运底层数据</strong>（$O(1)$ 零拷贝操作）。</li>
+<li><strong>内存连续性（<code>is_contiguous()</code>）</strong>：行优先（Row-major）标准连续张量满足 $s_{k-1} = 1$ 且 $s_j = s_{j+1} \cdot d_{j+1}$。经 <code>transpose(-2, -1)</code> 后的张量逻辑上虽然合法，但物理内存中行步长不再为相邻元素步长，<code>x.is_contiguous()</code> 返回 <code>False</code>。</li>
+<li><strong><code>view()</code> vs <code>reshape()</code></strong>：
+<ul>
+<li><code>x.view(*shape)</code> <strong>严格要求</strong>张量当前在内存布局上与目标形状兼容（通常是连续的），绝不分配新内存；若不兼容则直接抛出 <code>RuntimeError</code>；</li>
+<li><code>x.reshape(*shape)</code> 优先尝试零拷贝返回视图；若步长不兼容，则会<strong>静默触发 <code>x.contiguous()</code> 深拷贝</strong>，在 GPU 上额外分配显存并产生一次 HBM 读写开销。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h2 id="使用-einops-组织张量维度运算">使用 <code>einops</code> 组织张量维度运算</h2>
+<h3 id="传统维度索引的痛点">传统维度索引的痛点</h3>
+<p>在传统 PyTorch 代码中，维度以整数位置标识，极易在多维矩阵转置与广播时出错：</p>
+<pre><code class="hljs language-python">x = torch.ones(<span class="hljs-number">2</span>, <span class="hljs-number">2</span>, <span class="hljs-number">3</span>)      <span class="hljs-comment"># batch seq hidden  @inspect x</span>
+y = torch.ones(<span class="hljs-number">2</span>, <span class="hljs-number">2</span>, <span class="hljs-number">3</span>)      <span class="hljs-comment"># batch seq hidden  @inspect y</span>
+z = x @ y.transpose(-<span class="hljs-number">2</span>, -<span class="hljs-number">1</span>)  <span class="hljs-comment"># batch seq seq  @inspect z</span>
+<span class="hljs-comment"># -2 和 -1 具体代表哪个语义维度？维度一多极易写错！</span>
+</code></pre>
+<p><a href="https://einops.rocks/1-einops-basics/"><code>einops</code></a> 借鉴了爱因斯坦求和约定（Einstein, 1916），允许显式为张量的每个维度命名，将形状契约直接编码在算子字符串中。</p>
+<h3 id="1-einsum带命名维度的广义矩阵乘法">1. <code>einsum</code>：带命名维度的广义矩阵乘法</h3>
+<p>未在输出中出现的维度会自动沿该轴求和归约（Sum over）；可以使用 <code>...</code> 表示对任意前置批处理维度的广播：</p>
+<pre><code class="hljs language-python">x = torch.ones(<span class="hljs-number">3</span>, <span class="hljs-number">4</span>)  <span class="hljs-comment"># seq1 hidden @inspect x</span>
+y = torch.ones(<span class="hljs-number">4</span>, <span class="hljs-number">3</span>)  <span class="hljs-comment"># hidden seq2 @inspect y</span>
+
+<span class="hljs-comment"># 传统写法</span>
+z = x @ y   <span class="hljs-comment"># seq1 seq2 @inspect z</span>
+
+<span class="hljs-comment"># einops 写法</span>
+z = einsum(x, y, <span class="hljs-string">&quot;seq1 hidden, hidden seq2 -&gt; seq1 seq2&quot;</span>)  <span class="hljs-comment"># @inspect z</span>
+
+<span class="hljs-comment"># 更复杂的多维批量运算：</span>
+x = torch.ones(<span class="hljs-number">2</span>, <span class="hljs-number">3</span>, <span class="hljs-number">4</span>)  <span class="hljs-comment"># batch seq1 hidden @inspect x</span>
+y = torch.ones(<span class="hljs-number">2</span>, <span class="hljs-number">3</span>, <span class="hljs-number">4</span>)  <span class="hljs-comment"># batch seq2 hidden @inspect y</span>
+
+<span class="hljs-comment"># 传统写法</span>
+z = x @ y.transpose(-<span class="hljs-number">2</span>, -<span class="hljs-number">1</span>)  <span class="hljs-comment"># batch seq1 seq2  @inspect z</span>
+
+<span class="hljs-comment"># einops 写法（输出中未包含 hidden，因此沿 hidden 轴求和）</span>
+z = einsum(x, y, <span class="hljs-string">&quot;batch seq1 hidden, batch seq2 hidden -&gt; batch seq1 seq2&quot;</span>)  <span class="hljs-comment"># @inspect z</span>
+
+<span class="hljs-comment"># 使用 `...` 对任意数量的前置维度广播</span>
+z = einsum(x, y, <span class="hljs-string">&quot;... seq1 hidden, ... seq2 hidden -&gt; ... seq1 seq2&quot;</span>)  <span class="hljs-comment"># @inspect z</span>
+</code></pre>
+<h3 id="2-reduce显式维度归约">2. <code>reduce</code>：显式维度归约</h3>
+<p>针对单个张量执行 <code>sum</code>、<code>mean</code>、<code>max</code>、<code>min</code> 等归约操作：</p>
+<pre><code class="hljs language-python">x = torch.ones(<span class="hljs-number">2</span>, <span class="hljs-number">3</span>, <span class="hljs-number">4</span>)  <span class="hljs-comment"># batch seq hidden @inspect x</span>
+
+<span class="hljs-comment"># 传统写法</span>
+y = x.<span class="hljs-built_in">sum</span>(dim=-<span class="hljs-number">1</span>)  <span class="hljs-comment"># @inspect y</span>
+
+<span class="hljs-comment"># einops 写法</span>
+y = reduce(x, <span class="hljs-string">&quot;... hidden -&gt; ...&quot;</span>, <span class="hljs-string">&quot;sum&quot;</span>)  <span class="hljs-comment"># @inspect y</span>
+</code></pre>
+<h3 id="3-rearrange拆分与合并复合维度">3. <code>rearrange</code>：拆分与合并复合维度</h3>
+<p>在多头注意力等场景中，常需要将合并的隐藏维拆分出注意力头维度，完成线性变换后再合并回去：</p>
+<pre><code class="hljs language-python">x = torch.ones(<span class="hljs-number">3</span>, <span class="hljs-number">8</span>)  <span class="hljs-comment"># seq total_hidden @inspect x</span>
+<span class="hljs-comment"># 其中 total_hidden 是 heads * hidden1 的展平表示</span>
+w = torch.ones(<span class="hljs-number">4</span>, <span class="hljs-number">4</span>)  <span class="hljs-comment"># hidden1 hidden2 @inspect w</span>
+
+<span class="hljs-comment"># 将 total_hidden 拆分为 heads 和 hidden1 两个维度</span>
+x = rearrange(x, <span class="hljs-string">&quot;... (heads hidden1) -&gt; ... heads hidden1&quot;</span>, heads=<span class="hljs-number">2</span>)  <span class="hljs-comment"># @inspect x</span>
+
+<span class="hljs-comment"># 在 hidden1 维度上施加线性变换 w</span>
+x = einsum(x, w, <span class="hljs-string">&quot;... hidden1, hidden1 hidden2 -&gt; ... hidden2&quot;</span>)  <span class="hljs-comment"># @inspect x</span>
+
+<span class="hljs-comment"># 将 heads 与 hidden2 重新合并</span>
+x = rearrange(x, <span class="hljs-string">&quot;... heads hidden2 -&gt; ... (heads hidden2)&quot;</span>)  <span class="hljs-comment"># @inspect x</span>
+</code></pre>
+<hr>
+<h2 id="算力核算flops硬件峰值与-mfu">算力核算（FLOPs）、硬件峰值与 MFU</h2>
+<h3 id="flops-与-flops-的区分">FLOPs 与 FLOP/s 的区分</h3>
+<p>一次 <strong>FLOP（Floating-Point Operation）</strong> 指一次基本浮点运算（如加法 <code>x + y</code> 或乘法 <code>x * y</code>）。两个读音相同但含义截然不同的缩写必须严格区分：</p>
+<ul>
+<li><strong>FLOPs</strong>：浮点运算<strong>总次数</strong>（衡量计算任务的工作量）；</li>
+<li><strong>FLOP/s</strong>（也写作 <strong>FLOPS</strong>）：每秒浮点运算次数（衡量硬件的<strong>计算速度</strong>）。</li>
+</ul>
+<h3 id="数量级直觉与-gpu-实测规格">数量级直觉与 GPU 实测规格</h3>
+<ul>
+<li>训练 <strong>GPT-3（2020）</strong> 消耗约 $3.14 \times 10^{23}$ FLOPs（<a href="https://lambdalabs.com/blog/demystifying-gpt-3">Lambda Labs 分析</a>）；</li>
+<li>训练 <strong>GPT-4（2023）</strong> 据估算消耗约 $2 \times 10^{25}$ FLOPs（<a href="https://patmcguinness.substack.com/p/gpt-4-details-revealed">Pat McGuinness 分析</a>）；</li>
+<li><strong>NVIDIA H100</strong>（<a href="https://resources.nvidia.com/en-us-tensor-core/nvidia-tensor-core-gpu-datasheet">官方 Datasheet</a>）稀疏模式下 BF16 峰值为 1979 TFLOP/s，<strong>无稀疏（稠密）模式下为一半</strong>：$989.5\text{ TFLOP/s}$；</li>
+<li><strong>8 张 H100 运行 2 周</strong>的总理论算力为：<pre><code class="hljs language-python">h100_flop_per_sec = <span class="hljs-number">1979e12</span> / <span class="hljs-number">2</span>
+total_flops = <span class="hljs-number">8</span> * <span class="hljs-number">2</span> * (<span class="hljs-number">60</span> * <span class="hljs-number">60</span> * <span class="hljs-number">24</span> * <span class="hljs-number">7</span>) * h100_flop_per_sec  <span class="hljs-comment"># ≈ 9.57e21 FLOPs @inspect total_flops</span>
+</code></pre>
+</li>
+</ul>
+<h3 id="线性层矩阵乘法的-flops-与-mfu">线性层矩阵乘法的 FLOPs 与 MFU</h3>
+<p>考虑矩阵乘法 $Y = X W$，其中 $X \in \mathbb{R}^{B \times D}$，$W \in \mathbb{R}^{D \times K}$。对于每个三元组 $(i, j, k)$，需执行 1 次乘法 <code>x[i][j] * w[j][k]</code> 和 1 次加法累加，因此总计算量为：</p>
+<p>\[\text{FLOPs}(X_{B \times D} \cdot W_{D \times K}) = 2 B D K\]</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">if</span> torch.cuda.is_available():
+    B = <span class="hljs-number">16384</span>  <span class="hljs-comment"># 数据点数</span>
+    D = <span class="hljs-number">32768</span>  <span class="hljs-comment"># 输入维度</span>
+    K = <span class="hljs-number">8192</span>   <span class="hljs-comment"># 输出维度</span>
+<span class="hljs-keyword">else</span>:
+    B = <span class="hljs-number">1024</span>
+    D = <span class="hljs-number">256</span>
+    K = <span class="hljs-number">64</span>
+
+x = torch.ones(B, D, device=cuda_if_available())
+w = torch.randn(D, K, device=cuda_if_available())
+y = x @ w
+
+actual_num_flops = <span class="hljs-number">2</span> * B * D * K  <span class="hljs-comment"># @inspect actual_num_flops</span>
+actual_time = benchmark(<span class="hljs-keyword">lambda</span>: x @ w)  <span class="hljs-comment"># @inspect actual_time</span>
+actual_flop_per_sec = actual_num_flops / actual_time  <span class="hljs-comment"># @inspect actual_flop_per_sec</span>
+
+promised_flop_per_sec = get_promised_flop_per_sec(x.dtype)  <span class="hljs-comment"># @inspect promised_flop_per_sec</span>
+</code></pre>
+<p>各代 NVIDIA GPU 在不同数据类型下的官方稠密峰值算力（见讲义 <code>get_promised_flop_per_sec</code> 实现）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">GPU 型号</th>
+<th style="text-align:left">FP32 峰值算力</th>
+<th style="text-align:left">BF16 / FP16 稠密峰值算力</th>
+<th style="text-align:left">备注</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>A100</strong></td>
+<td style="text-align:left">19.5 TFLOP/s (<code>19.5e12</code>)</td>
+<td style="text-align:left">312 TFLOP/s (<code>312e12</code>)</td>
+<td style="text-align:left">Tensor Core BF16/FP16</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>H100</strong></td>
+<td style="text-align:left">67.5 TFLOP/s (<code>67.5e12</code>)</td>
+<td style="text-align:left">989.5 TFLOP/s (<code>1979e12 / 2</code>)</td>
+<td style="text-align:left">1979 TFLOP/s 为 2:4 稀疏峰值</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>B200</strong></td>
+<td style="text-align:left">75 TFLOP/s (<code>75e12</code>)</td>
+<td style="text-align:left">2250 TFLOP/s (<code>4.5e15 / 2</code>)</td>
+<td style="text-align:left">4.5 PFLOP/s 为 2:4 稀疏峰值</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="模型算力利用率model-flops-utilization-mfu">模型算力利用率（Model FLOPs Utilization, MFU）</h3>
+<p>\[\text{MFU} = \frac{\text{实际观测算力 (actual FLOP/s)}}{\text{硬件标称峰值算力 (promised FLOP/s)}}\]</p>
+<pre><code class="hljs language-python">mfu = actual_flop_per_sec / promised_flop_per_sec <span class="hljs-keyword">if</span> promised_flop_per_sec <span class="hljs-keyword">else</span> <span class="hljs-literal">None</span>  <span class="hljs-comment"># @inspect mfu</span>
+</code></pre>
+<p>通常情况下，<strong>$\text{MFU} \ge 0.5$</strong> 就已经非常出色。为什么 MFU 很难接近 1？这需要通过<strong>算术强度（Arithmetic Intensity）与 Roofline 模型</strong>来解释。</p>
+<hr>
+<h2 id="算术强度arithmetic-intensity与-roofline-模型">算术强度（Arithmetic Intensity）与 Roofline 模型</h2>
+<figure class="book-figure"><img src="../assets/images/compute-memory.png" alt="计算核心（Accelerator）与高带宽内存（HBM）之间的数据搬运通道" loading="lazy" /><figcaption>计算核心（Accelerator）与高带宽内存（HBM）之间的数据搬运通道</figcaption></figure>
+<p>执行任意计算都需要三步：</p>
+<ol>
+<li>将输入从内存（HBM）搬运到计算单元（Accelerator / Tensor Core）；</li>
+<li>执行计算；</li>
+<li>将输出写回内存（HBM）。</li>
+</ol>
+<p>因此总耗时取决于两个硬件指标：</p>
+<ul>
+<li><strong>计算速度（FLOP/s）</strong>：H100 BF16 下 <code>h100_flop_per_sec = 1979e12 / 2</code>（$\approx 989.5\text{ TFLOP/s}$）；</li>
+<li><strong>内存带宽（bytes/s）</strong>：H100 HBM3 带宽 <code>h100_bytes_per_sec = 3.35e12</code>（$3.35\text{ TB/s}$）。</li>
+</ul>
+<p>定义两个关键比值：</p>
+<ul>
+<li><strong>硬件算术强度拐点（Accelerator Intensity）</strong>：硬件每搬运 1 字节数据所能执行的峰值浮点运算次数：
+\[\text{Accelerator Intensity}_{\text{H100, BF16}} = \frac{989.5 \times 10^{12}}{3.35 \times 10^{12}} \approx 295.37\text{ FLOP/byte}\]</li>
+<li><strong>工作负载算术强度（Arithmetic Intensity, AI）</strong>：算法自身计算量与访存字节数之比：
+\[\text{Arithmetic Intensity} = \frac{\text{FLOPs}}{\text{Bytes Transferred}}\]</li>
+</ul>
+<p>若假设通信（访存）与计算完美重叠，总时间为 $\max(T_{\text{comm}}, T_{\text{comp}})$：</p>
+<ul>
+<li><strong>访存受限（Memory-bound）</strong>：$\text{AI} < \text{Accelerator Intensity}$（即 $T_{\text{comm}} > T_{\text{comp}}$）；</li>
+<li><strong>计算受限（Compute-bound）</strong>：$\text{AI} > \text{Accelerator Intensity}$（即 $T_{\text{comp}} > T_{\text{comm}}$）。</li>
+</ul>
+<p>以下逐一对比五类典型深度学习算子在 BF16（2 字节/元素）与 H100 上的瓶颈属性：</p>
+<h3 id="1-relu逐元素操作">1. ReLU（逐元素操作）</h3>
+<pre><code class="hljs language-python">n = <span class="hljs-number">1024</span> * <span class="hljs-number">1024</span>
+x = torch.ones(n, dtype=torch.bfloat16, device=cuda_if_available())
+y = torch.relu(x)
+
+<span class="hljs-built_in">bytes</span> = (<span class="hljs-number">2</span> * n) + (<span class="hljs-number">2</span> * n)  <span class="hljs-comment"># 读取 x、写入 y（bf16 每元素 2 字节）</span>
+flops = n  <span class="hljs-comment"># n 次比较</span>
+
+communication_time = <span class="hljs-built_in">bytes</span> / h100_bytes_per_sec  <span class="hljs-comment"># @inspect communication_time</span>
+computation_time = flops / h100_flop_per_sec  <span class="hljs-comment"># @inspect computation_time</span>
+total_time = <span class="hljs-built_in">max</span>(communication_time, computation_time)  <span class="hljs-comment"># @inspect total_time</span>
+
+h100_accelerator_intensity = h100_flop_per_sec / h100_bytes_per_sec  <span class="hljs-comment"># @inspect h100_accelerator_intensity</span>
+arithmetic_intensity = flops / <span class="hljs-built_in">bytes</span>  <span class="hljs-comment"># ~1/4 @inspect arithmetic_intensity</span>
+<span class="hljs-keyword">assert</span> arithmetic_intensity &lt; h100_accelerator_intensity  <span class="hljs-comment"># Memory-bound!</span>
+</code></pre>
+<p>ReLU 的算术强度仅约 <strong>0.25 FLOP/byte</strong>，严重受限于内存带宽。</p>
+<h3 id="2-gelu复杂逐元素激活">2. GeLU（复杂逐元素激活）</h3>
+<pre><code class="hljs language-python">n = <span class="hljs-number">1024</span> * <span class="hljs-number">1024</span>
+x = torch.ones(n, dtype=torch.bfloat16, device=cuda_if_available())
+y = F.gelu(x)  <span class="hljs-comment"># GELU(x) = 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))</span>
+
+<span class="hljs-built_in">bytes</span> = (<span class="hljs-number">2</span> * n) + (<span class="hljs-number">2</span> * n)
+flops = <span class="hljs-number">20</span> * n  <span class="hljs-comment"># tanh 近似等约 20 次运算/元素</span>
+
+arithmetic_intensity = flops / <span class="hljs-built_in">bytes</span>  <span class="hljs-comment"># 20n / 4n = 5 @inspect arithmetic_intensity</span>
+h100_accelerator_intensity = h100_flop_per_sec / h100_bytes_per_sec
+<span class="hljs-keyword">assert</span> arithmetic_intensity &lt; h100_accelerator_intensity  <span class="hljs-comment"># 依然 Memory-bound!</span>
+</code></pre>
+<p>尽管 GeLU 的算术强度（5 FLOP/byte）远高于 ReLU（0.25），但仍远低于 295.37。因此<strong>在孤立执行时，ReLU 并不比 GeLU 更快</strong>——两者耗尽的都是 HBM 带宽。</p>
+<h3 id="3-向量点积dot-product">3. 向量点积（Dot Product）</h3>
+<pre><code class="hljs language-python">n = <span class="hljs-number">1024</span> * <span class="hljs-number">1024</span>
+x = torch.ones(n, dtype=torch.bfloat16, device=cuda_if_available())
+w = torch.ones(n, dtype=torch.bfloat16, device=cuda_if_available())
+y = x @ w
+
+<span class="hljs-built_in">bytes</span> = (<span class="hljs-number">2</span> * n) + (<span class="hljs-number">2</span> * n) + <span class="hljs-number">2</span>  <span class="hljs-comment"># 读 x、读 w、写标量 y</span>
+flops = <span class="hljs-number">2</span> * n - <span class="hljs-number">1</span>  <span class="hljs-comment"># n 次乘法, n-1 次加法</span>
+arithmetic_intensity = flops / <span class="hljs-built_in">bytes</span>  <span class="hljs-comment"># ~1/2 @inspect arithmetic_intensity</span>
+<span class="hljs-keyword">assert</span> arithmetic_intensity &lt; h100_accelerator_intensity  <span class="hljs-comment"># Memory-bound!</span>
+</code></pre>
+<h3 id="4-矩阵-向量乘法matrix-vector-product推理-decode-核心">4. 矩阵-向量乘法（Matrix-Vector Product，推理 Decode 核心）</h3>
+<pre><code class="hljs language-python">n = <span class="hljs-number">1024</span>
+x = torch.ones(n, dtype=torch.bfloat16, device=cuda_if_available())
+w = torch.ones(n, n, dtype=torch.bfloat16, device=cuda_if_available())
+y = x @ w
+
+<span class="hljs-built_in">bytes</span> = (<span class="hljs-number">2</span> * n) + (<span class="hljs-number">2</span> * n * n) + (<span class="hljs-number">2</span> * n)  <span class="hljs-comment"># 读 x、读 W、写 y</span>
+flops = n * (<span class="hljs-number">2</span> * n - <span class="hljs-number">1</span>)  <span class="hljs-comment"># n 次点积</span>
+arithmetic_intensity = flops / <span class="hljs-built_in">bytes</span>  <span class="hljs-comment"># ~1 @inspect arithmetic_intensity</span>
+<span class="hljs-keyword">assert</span> arithmetic_intensity &lt; h100_accelerator_intensity  <span class="hljs-comment"># Memory-bound!</span>
+</code></pre>
+<p>矩阵-向量乘法（即 Batch Size = 1 的推理自回归解码阶段）的算术强度仅为 <strong>$\approx 1$ FLOP/byte</strong>，这正是<strong>大模型推理阶段受限于显存带宽（Memory-bound）</strong>的根本原因。</p>
+<h3 id="5-矩阵-矩阵乘法matrix-matrix-product训练核心">5. 矩阵-矩阵乘法（Matrix-Matrix Product，训练核心）</h3>
+<pre><code class="hljs language-python">n = <span class="hljs-number">1024</span>
+x = torch.ones(n, n, dtype=torch.bfloat16, device=cuda_if_available())
+w = torch.ones(n, n, dtype=torch.bfloat16, device=cuda_if_available())
+y = x @ w
+
+<span class="hljs-built_in">bytes</span> = (<span class="hljs-number">2</span> * n * n) + (<span class="hljs-number">2</span> * n * n) + (<span class="hljs-number">2</span> * n * n)  <span class="hljs-comment"># 读 X、读 W、写 Y</span>
+flops = n * n * (<span class="hljs-number">2</span> * n - <span class="hljs-number">1</span>)  <span class="hljs-comment"># n^2 次点积</span>
+arithmetic_intensity = flops / <span class="hljs-built_in">bytes</span>  <span class="hljs-comment"># ~n/3 ≈ 341.3 @inspect arithmetic_intensity</span>
+<span class="hljs-keyword">assert</span> arithmetic_intensity &gt; h100_accelerator_intensity  <span class="hljs-comment"># 终于进入 Compute-bound!</span>
+</code></pre>
+<p>对于 $n \times n$ 方阵乘法，$\text{AI} \approx n/3$。只要矩阵规模足够大（例如 $n=1024$ 时 $\text{AI} \approx 341.3 > 295.37$），计算即可<strong>饱和 Tensor Core，进入 Compute-bound 区间</strong>。注意，算术强度与硬件拐点均强烈依赖数据精度（BF16 vs FP32）。</p>
+<h3 id="roofline-模型可视化与-mfu-上界公式">Roofline 模型可视化与 MFU 上界公式</h3>
+<p><img src="https://jax-ml.github.io/scaling-book/assets/img/roofline-improved-1400.webp" alt="JAX Scaling Book 中的 Roofline 性能曲线示意图"></p>
+<ul>
+<li>横轴上的每一条竖直切片对应一个具体计算任务（具有固定的算术强度）；</li>
+<li>每一条分段线性折线对应一款特定硬件：左侧斜坡由内存带宽决定，右侧水平平台由峰值 FLOP/s 决定；</li>
+<li><strong>折线拐点（Kink）</strong>正是该硬件的 Accelerator Intensity（从 Memory-bound 过渡到 Compute-bound 的阈值）。</li>
+</ul>
+<p>由此可以直接将 Roofline 理论与 MFU 联系起来（<a href="https://jax-ml.github.io/scaling-book/roofline/">参考：JAX Scaling Book - Roofline</a>）：</p>
+<p>\[\text{MFU}_{\text{Roofline 上界}} = \min\left(1,\ \frac{\text{Arithmetic Intensity}}{\text{Accelerator Intensity}}\right)\]</p>
+<hr>
+<h2 id="深度网络定义反向传播与-6nd-算力推导">深度网络定义、反向传播与 $6ND$ 算力推导</h2>
+<h3 id="构建多层网络模型">构建多层网络模型</h3>
+<figure class="book-figure"><img src="../assets/images/deep-network.png" alt="深度前馈网络的前向激活流示意图" loading="lazy" /><figcaption>深度前馈网络的前向激活流示意图</figcaption></figure>
+<p>考虑一个具有 $L$ 层、隐藏维度为 $D$ 的深度网络：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">Block</span>(nn.Module):
+    <span class="hljs-string">&quot;&quot;&quot;Simple block that applies a linear transformation followed by a ReLU nonlinearity.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, dim: <span class="hljs-built_in">int</span></span>):
+        <span class="hljs-built_in">super</span>().__init__()
+        <span class="hljs-variable language_">self</span>.weight = nn.Parameter(torch.randn(dim, dim) / math.sqrt(dim))
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">self, x: torch.Tensor</span>) -&gt; torch.Tensor:
+        x = x @ <span class="hljs-variable language_">self</span>.weight  <span class="hljs-comment"># Linear</span>
+        x = F.relu(x)        <span class="hljs-comment"># Activation</span>
+        <span class="hljs-keyword">return</span> x
+
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">DeepNetwork</span>(nn.Module):
+    <span class="hljs-string">&quot;&quot;&quot;Map `dim`-vector to a `dim`-vector.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, dim: <span class="hljs-built_in">int</span>, num_layers: <span class="hljs-built_in">int</span></span>):
+        <span class="hljs-built_in">super</span>().__init__()
+        <span class="hljs-variable language_">self</span>.layers = nn.ModuleList([Block(dim) <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_layers)])
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">self, x: torch.Tensor</span>) -&gt; torch.Tensor:
+        <span class="hljs-comment"># Apply all the layers sequentially</span>
+        <span class="hljs-keyword">for</span> layer <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.layers:
+            x = layer(x)  <span class="hljs-comment"># @stepover</span>
+        <span class="hljs-keyword">return</span> x
+</code></pre>
+<pre><code class="hljs language-python"><span class="hljs-comment"># 实例化与前向运行</span>
+D = <span class="hljs-number">8</span>  <span class="hljs-comment"># 输入、激活与输出维度</span>
+L = <span class="hljs-number">3</span>  <span class="hljs-comment"># 层数</span>
+model = DeepNetwork(dim=D, num_layers=L).to(cuda_if_available())
+
+num_parameters = get_num_parameters(model)  <span class="hljs-comment"># @inspect num_parameters @stepover</span>
+<span class="hljs-keyword">assert</span> num_parameters == (D * D) * L
+
+B = <span class="hljs-number">4</span>  <span class="hljs-comment"># Batch size</span>
+x = torch.randn(B, D, device=cuda_if_available())  <span class="hljs-comment"># @inspect x</span>
+y = model(x)  <span class="hljs-comment"># @inspect y</span>
+</code></pre>
+<h3 id="梯度计算基础autograd">梯度计算基础（Autograd）</h3>
+<p>以简单线性回归模型 $y = 0.5 (x \cdot w - 5)^2$ 为例演示 <code>requires_grad=True</code> 与 <code>loss.backward()</code>：</p>
+<pre><code class="hljs language-python">x = torch.tensor([<span class="hljs-number">1.</span>, <span class="hljs-number">2</span>, <span class="hljs-number">3</span>])
+w = torch.tensor([<span class="hljs-number">1.</span>, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>], requires_grad=<span class="hljs-literal">True</span>)  <span class="hljs-comment"># 需要计算梯度</span>
+pred_y = x @ w
+loss = <span class="hljs-number">0.5</span> * (pred_y - <span class="hljs-number">5</span>).<span class="hljs-built_in">pow</span>(<span class="hljs-number">2</span>)
+
+loss.backward()
+<span class="hljs-keyword">assert</span> torch.equal(w.grad, torch.tensor([<span class="hljs-number">1</span>, <span class="hljs-number">2</span>, <span class="hljs-number">3</span>]))  <span class="hljs-comment"># @inspect w.grad</span>
+</code></pre>
+<h3 id="反向传播的-flops-核算为什么训练是-6-n-d">反向传播的 FLOPs 核算：为什么训练是 $6 N D$？</h3>
+<p>在 2 层线性网络 $h_1 = x w_1,\ h_2 = h_1 w_2$ 中逐层检验反向传播的矩阵乘法：</p>
+<pre><code class="hljs language-python">B = <span class="hljs-number">1024</span>  <span class="hljs-comment"># 数据点数</span>
+D = <span class="hljs-number">256</span>   <span class="hljs-comment"># 维度</span>
+
+x = torch.ones(B, D, device=cuda_if_available())
+w1 = torch.randn(D, D, device=cuda_if_available(), requires_grad=<span class="hljs-literal">True</span>)
+w2 = torch.randn(D, D, device=cuda_if_available(), requires_grad=<span class="hljs-literal">True</span>)
+
+<span class="hljs-comment"># 前向传播</span>
+h1 = einsum(x, w1, <span class="hljs-string">&quot;batch in, in out -&gt; batch out&quot;</span>)  <span class="hljs-comment"># x @ w1</span>
+h2 = einsum(h1, w2, <span class="hljs-string">&quot;batch in, in out -&gt; batch out&quot;</span>)  <span class="hljs-comment"># h1 @ w2</span>
+loss = (h2.mean() - <span class="hljs-number">0</span>)**<span class="hljs-number">2</span>
+
+<span class="hljs-comment"># 反向传播</span>
+h1.retain_grad()  <span class="hljs-comment"># 保留中间激活梯度以便验证</span>
+h2.retain_grad()
+loss.backward()
+</code></pre>
+<p>聚焦第二层 $h_2 = h_1 w_2$：</p>
+<ul>
+<li><strong>前向传播（Forward pass）</strong>：执行 1 次矩阵乘法 $h_1 w_2$，计算量为 <code>num_forward_flops = 2 * B * D * D</code>。</li>
+<li><strong>反向传播（Backward pass）</strong>：需要同时计算两个梯度：
+<ol>
+<li><strong>对输入的梯度</strong>（用于继续向更浅层反向传播）：<code>h1.grad = d loss / d h1</code>；</li>
+<li><strong>对权重的梯度</strong>（用于优化器更新参数）：<code>w2.grad = d loss / d w2</code>。</li>
+</ol>
+</li>
+</ul>
+<pre><code class="hljs language-python">h1_grad = einsum(h2.grad, w2, <span class="hljs-string">&quot;batch out, in out -&gt; batch in&quot;</span>)
+<span class="hljs-keyword">assert</span> torch.allclose(h1.grad, h1_grad)
+
+w2_grad = einsum(h2.grad, h1, <span class="hljs-string">&quot;batch out, batch in -&gt; in out&quot;</span>)
+<span class="hljs-keyword">assert</span> torch.allclose(w2.grad, w2_grad)
+
+num_backward_flops = (<span class="hljs-number">2</span> * B * D * D) + (<span class="hljs-number">2</span> * B * D * D)  <span class="hljs-comment"># @inspect num_backward_flops</span>
+</code></pre>
+<p>由此得出通用结论——<strong>反向传播的计算开销是前向传播的 2 倍</strong>。推广至全网所有参数：</p>
+<ul>
+<li><strong>前向传播</strong>：$2 \times (\text{数据点数 / Token 数}) \times (\text{参数量})\ \text{FLOPs}$；</li>
+<li><strong>反向传播</strong>：$4 \times (\text{数据点数 / Token 数}) \times (\text{参数量})\ \text{FLOPs}$；</li>
+<li><strong>总计（单步训练）</strong>：$6 \times (\text{数据点数 / Token 数}) \times (\text{参数量})\ \text{FLOPs}$（即 <strong>$6 B P$</strong> 或 <strong>$6 N D$</strong>）。</li>
+</ul>
+<p>该规律虽然从多层感知机（MLP）推导得出，但在短上下文长度下，对 <strong>Transformer</strong> 模型同样是极佳的近似（当上下文极长时，注意力机制的 $O(T^2 d)$ 二次项不可忽略）。</p>
+<hr>
+<h2 id="优化器完整显存账本与训练循环">优化器、完整显存账本与训练循环</h2>
+<h3 id="从-sgd-到-adagrad-与-adam">从 SGD 到 AdaGrad 与 Adam</h3>
+<ul>
+<li><strong>Momentum</strong>：SGD + 梯度的一阶指数滑动平均；</li>
+<li><strong>AdaGrad</strong>（<a href="https://www.jmlr.org/papers/volume12/duchi11a/duchi11a.pdf">Duchi et al., 2011</a>）：SGD + 按历史梯度平方和（$g^2$）自适应缩放学习率；</li>
+<li><strong>RMSProp</strong>：将 AdaGrad 的累加平方改为指数滑动平均；</li>
+<li><strong>Adam</strong>：RMSProp + Momentum。</li>
+</ul>
+<p>讲义手写实现 <code>AdaGrad</code> 优化器类及调用过程如下：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">AdaGrad</span>(torch.optim.Optimizer):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, params: Iterable[nn.Parameter], lr: <span class="hljs-built_in">float</span> = <span class="hljs-number">0.01</span></span>):
+        <span class="hljs-built_in">super</span>(AdaGrad, <span class="hljs-variable language_">self</span>).__init__(params, <span class="hljs-built_in">dict</span>(lr=lr))
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">step</span>(<span class="hljs-params">self</span>):
+        <span class="hljs-keyword">for</span> group <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.param_groups:
+            lr = group[<span class="hljs-string">&quot;lr&quot;</span>]
+            <span class="hljs-keyword">for</span> p <span class="hljs-keyword">in</span> group[<span class="hljs-string">&quot;params&quot;</span>]:
+                <span class="hljs-comment"># 优化器状态</span>
+                state = <span class="hljs-variable language_">self</span>.state[p]
+                grad = p.grad.data
+
+                <span class="hljs-comment"># 获取累积平方梯度 g2 = sum_{i&lt;t} g_i^2</span>
+                g2 = state.get(<span class="hljs-string">&quot;g2&quot;</span>, torch.zeros_like(grad))
+
+                <span class="hljs-comment"># 更新优化器状态</span>
+                g2 += torch.square(grad)
+                state[<span class="hljs-string">&quot;g2&quot;</span>] = g2
+
+                <span class="hljs-comment"># 更新参数</span>
+                p.data -= lr * grad / torch.sqrt(g2 + <span class="hljs-number">1e-5</span>)
+</code></pre>
+<pre><code class="hljs language-python">B = <span class="hljs-number">2</span>  <span class="hljs-comment"># Batch size</span>
+D = <span class="hljs-number">4</span>  <span class="hljs-comment"># 维度</span>
+L = <span class="hljs-number">3</span>  <span class="hljs-comment"># 层数</span>
+model = DeepNetwork(dim=D, num_layers=L).to(cuda_if_available())  <span class="hljs-comment"># @stepover</span>
+
+optimizer = AdaGrad(model.parameters(), lr=<span class="hljs-number">0.01</span>)  <span class="hljs-comment"># @stepover</span>
+state = model.state_dict()  <span class="hljs-comment"># @inspect state</span>
+
+<span class="hljs-comment"># 计算梯度</span>
+x = torch.randn(B, D, device=cuda_if_available())
+y = torch.tensor([<span class="hljs-number">4.</span>, <span class="hljs-number">5.</span>], device=cuda_if_available())
+pred_y = model(x).mean()  <span class="hljs-comment"># @stepover</span>
+loss = F.mse_loss(<span class="hljs-built_in">input</span>=pred_y, target=y)
+loss.backward()
+
+<span class="hljs-comment"># 参数步进与状态释放</span>
+optimizer.step()
+optimizer_state = {i: <span class="hljs-built_in">dict</span>(p_state) <span class="hljs-keyword">for</span> i, (p, p_state) <span class="hljs-keyword">in</span> <span class="hljs-built_in">enumerate</span>(optimizer.state.items())}  <span class="hljs-comment"># @inspect optimizer_state</span>
+optimizer.zero_grad(set_to_none=<span class="hljs-literal">True</span>)
+</code></pre>
+<h3 id="训练显存完整账本与扩展阅读">训练显存完整账本与扩展阅读</h3>
+<p>针对上述 <code>DeepNetwork</code>（参数量 $P = D^2 L$），混合精度训练下的四项显存构成如下：</p>
+<pre><code class="hljs language-python">num_parameters = D * D * L
+parameter_memory = <span class="hljs-number">2</span> * num_parameters        <span class="hljs-comment"># bf16 权重：2 字节/参数</span>
+gradient_memory = <span class="hljs-number">2</span> * num_parameters         <span class="hljs-comment"># bf16 梯度：2 字节/参数</span>
+optimizer_state_memory = <span class="hljs-number">4</span> * num_parameters  <span class="hljs-comment"># fp32 状态：AdaGrad 4 字节/参数（Adam 为 8 字节/参数）</span>
+activation_memory = <span class="hljs-number">2</span> * (B * D * L)          <span class="hljs-comment"># bf16 激活值：2 字节/元素</span>
+
+total_memory = parameter_memory + activation_memory + gradient_memory + optimizer_state_memory
+flops = <span class="hljs-number">6</span> * B * num_parameters  <span class="hljs-comment"># 单步训练总 FLOPs</span>
+</code></pre>
+<ul>
+<li>为保证数值稳定性（跨多步累积梯度幂次滑动平均），优化器状态通常使用 <strong>FP32</strong> 存储：
+<ul>
+<li><strong>AdaGrad</strong>：4 字节/参数（存储二阶矩 $g^2$）；</li>
+<li><strong>Adam / AdamW</strong>：8 字节/参数（存储一阶矩 $m$ 与二阶矩 $v$）；在标准混合精度实现中，还常额外维护 4 字节/参数的 <strong>FP32 主权重副本（Master Weights）</strong>，使静态总显存达到 <strong>$2 + 2 + 4 + 8 = 16$ 字节/参数</strong>。</li>
+</ul>
+</li>
+<li>Transformer 架构的完整显存与 FLOPs 核算将在 <strong>Assignment 1</strong> 中动手实现，扩展参考博文：
+<ul>
+<li><a href="https://erees.dev/transformer-memory/">Transformer 显存分析（erees.dev）</a></li>
+<li><a href="https://www.adamcasson.com/posts/transformer-flops">Transformer FLOPs 计算（Adam Casson）</a></li>
+</ul>
+</li>
+</ul>
+<h3 id="完整最小训练循环training-loop">完整最小训练循环（Training Loop）</h3>
+<p>使用合成线性真值数据测试端到端训练循环与基础正确性（Sanity Check）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">train_loop</span>():
+    <span class="hljs-comment"># 真实线性函数权重为 (0, 1, 2, ..., D-1)</span>
+    D = <span class="hljs-number">16</span>  <span class="hljs-comment"># 维度</span>
+    true_w = torch.arange(D, dtype=torch.float32, device=cuda_if_available())
+
+    <span class="hljs-comment"># 生成 (x, y) 样本对的数据加载器</span>
+    B = <span class="hljs-number">4</span>  <span class="hljs-comment"># Batch size</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">get_batch</span>() -&gt; <span class="hljs-built_in">tuple</span>[torch.Tensor, torch.Tensor]:
+        x = torch.randn(B, D).to(cuda_if_available())
+        true_y = x @ true_w
+        <span class="hljs-keyword">return</span> (x, true_y)
+
+    <span class="hljs-comment"># 定义模型与优化器</span>
+    L = <span class="hljs-number">2</span>  <span class="hljs-comment"># 层数</span>
+    model = DeepNetwork(dim=D, num_layers=L).to(cuda_if_available()) <span class="hljs-comment"># @stepover</span>
+    optimizer = AdaGrad(model.parameters(), lr=<span class="hljs-number">0.01</span>) <span class="hljs-comment"># @stepover</span>
+
+    <span class="hljs-comment"># 训练步进</span>
+    num_train_steps = <span class="hljs-number">3</span>
+    <span class="hljs-keyword">for</span> t <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_train_steps):
+        <span class="hljs-comment"># 获取数据</span>
+        x, y = get_batch()
+
+        <span class="hljs-comment"># 前向传播（计算 loss）</span>
+        pred_y = model(x).mean()  <span class="hljs-comment"># @stepover</span>
+        loss = F.mse_loss(pred_y, y)
+
+        <span class="hljs-comment"># 反向传播（计算梯度）</span>
+        loss.backward()
+
+        <span class="hljs-comment"># 更新参数并清零梯度</span>
+        optimizer.step()
+        optimizer.zero_grad(set_to_none=<span class="hljs-literal">True</span>)
+</code></pre>
+<hr>
+<h2 id="显存优化技术梯度累积与激活值重计算">显存优化技术：梯度累积与激活值重计算</h2>
+<h3 id="1-梯度累积gradient-accumulation">1. 梯度累积（Gradient Accumulation）</h3>
+<p>大 Batch Size 能提升训练稳定性，但<strong>激活值显存随 Batch Size 线性增长</strong>（$2 B D L$），极易触发显存溢出（OOM）。</p>
+<pre><code class="hljs language-python">B = <span class="hljs-number">64</span>     <span class="hljs-comment"># 目标有效 Batch size</span>
+D = <span class="hljs-number">1024</span>   <span class="hljs-comment"># 维度</span>
+L = <span class="hljs-number">16</span>     <span class="hljs-comment"># 层数</span>
+activation_memory = <span class="hljs-number">2</span> * B * D * L  <span class="hljs-comment"># (bf16 下) @inspect activation_memory</span>
+</code></pre>
+<p><strong>梯度累积（Gradient Accumulation）</strong>的工程做法：</p>
+<ol>
+<li>将大 Batch 拆分为多个微批次（Micro-batches，例如 <code>micro_batch_size = B / 4</code>）；</li>
+<li>在每个微批次上独立执行前向与反向传播，<strong>累加梯度而不清零</strong>；</li>
+<li>每隔 <code>batch_size / micro_batch_size</code> 步，执行一次 <code>optimizer.step()</code> 并清零梯度。</li>
+</ol>
+<pre><code class="hljs language-python">micro_batch_size = B / <span class="hljs-number">4</span>
+activation_memory = <span class="hljs-number">2</span> * micro_batch_size * D * L  <span class="hljs-comment"># 激活显存缩减为原来的 1/4</span>
+</code></pre>
+<h3 id="2-激活值重计算-检查点activation-checkpointing">2. 激活值重计算 / 检查点（Activation Checkpointing）</h3>
+<p>在推理阶段，我们不需要计算梯度，因此只需保留<strong>当前层</strong>的激活值；但在训练阶段，反向传播需要用到所有中间层的激活值，导致激活显存随网络深度 $L$ 线性膨胀（$O(L)$）。</p>
+<p><strong>激活值检查点（Activation Checkpointing，亦称 Gradient Checkpointing 或 Rematerialization）</strong>的核心思想是<strong>以计算换显存（Tradeoff memory for compute）</strong>：</p>
+<ul>
+<li><strong>前向传播</strong>：仅在部分选定的检查点层保留激活值；</li>
+<li><strong>反向传播</strong>：从最近的前置检查点重新前向计算缺失的中间激活值。</li>
+</ul>
+<pre><code class="hljs language-text"># 存储全部激活值：        x g1 h1 g2 h2 g3 h3 g4 h4
+# 层级激活值检查点：      x    h1    h2    h3    h4
+</code></pre>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">DeepNetworkCheckpointed</span>(nn.Module):
+    <span class="hljs-string">&quot;&quot;&quot;Same as DeepNetwork, but with activation checkpointing.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, dim: <span class="hljs-built_in">int</span>, num_layers: <span class="hljs-built_in">int</span></span>):
+        <span class="hljs-built_in">super</span>().__init__()
+        <span class="hljs-variable language_">self</span>.layers = nn.ModuleList([Block(dim) <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_layers)])
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">self, x: torch.Tensor</span>) -&gt; torch.Tensor:
+        <span class="hljs-comment"># 顺序通过每一层</span>
+        <span class="hljs-keyword">for</span> layer <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.layers:
+            <span class="hljs-comment"># 关键：仅在检查点保留激活值，层内中间激活在反向时重计算</span>
+            x = torch.utils.checkpoint.checkpoint(layer, x)  <span class="hljs-comment"># @stepover</span>
+        <span class="hljs-keyword">return</span> x
+</code></pre>
+<pre><code class="hljs language-python">B = <span class="hljs-number">64</span>     <span class="hljs-comment"># Batch size</span>
+D = <span class="hljs-number">1024</span>   <span class="hljs-comment"># 维度</span>
+L = <span class="hljs-number">16</span>     <span class="hljs-comment"># 层数</span>
+
+x = torch.randn(B, D, device=cuda_if_available(), requires_grad=<span class="hljs-literal">True</span>)
+activation_memory = <span class="hljs-number">2</span> * B * D * L  <span class="hljs-comment"># @inspect activation_memory</span>
+
+model = DeepNetwork(dim=D, num_layers=L).to(cuda_if_available())  <span class="hljs-comment"># @stepover</span>
+memory = get_max_memory_usage(<span class="hljs-keyword">lambda</span>: model(x).<span class="hljs-built_in">sum</span>().backward())  <span class="hljs-comment"># @inspect memory @stepover</span>
+
+model = DeepNetworkCheckpointed(dim=D, num_layers=L).to(cuda_if_available())  <span class="hljs-comment"># @stepover</span>
+checkpointed_memory = get_max_memory_usage(<span class="hljs-keyword">lambda</span>: model(x).<span class="hljs-built_in">sum</span>().backward())  <span class="hljs-comment"># @inspect checkpointed_memory @stepover</span>
+</code></pre>
+<p>对于极深网络（$L$ 很大），检查点的放置间隔决定了显存与重算代价的渐进复杂度权衡：</p>
+<pre><code class="hljs language-text"># 存储全部层： | h1 h2 h3 h4 h5 h6 h7 h8 h9 |
+# 不存任何层： |                            |
+# 分段检查点： |    h3       h6          h9 |
+</code></pre>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">检查点策略</th>
+<th style="text-align:left">激活值显存复杂度</th>
+<th style="text-align:left">额外重计算复杂度</th>
+<th style="text-align:left">说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>存储每层激活</strong></td>
+<td style="text-align:left">$O(L)$</td>
+<td style="text-align:left">$0$</td>
+<td style="text-align:left">无重计算开销，显存随深度线性增长</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>不存储任何激活</strong></td>
+<td style="text-align:left">$O(1)$</td>
+<td style="text-align:left">$O(L^2)$</td>
+<td style="text-align:left">每层反向都要从网络起点重新前向，计算不可接受</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>每隔 $\sqrt{L}$ 层设检查点</strong></td>
+<td style="text-align:left"><strong>$O(\sqrt{L})$</strong></td>
+<td style="text-align:left"><strong>$O(L)$</strong></td>
+<td style="text-align:left">重计算总量不超过 1 次额外前向，同时将显存压至次线性</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="附官方基准测试与硬件工具函数lecture02py-完整辅助实现">附：官方基准测试与硬件工具函数（<code>lecture_02.py</code> 完整辅助实现）</h2>
+<p>为确保可复现性，完整保留讲义末尾的显存统计、硬件峰值查询、精确计时（含 <code>torch.cuda.synchronize()</code> 异步流同步）及参数计数函数：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">get_memory_usage</span>(<span class="hljs-params">x: torch.Tensor</span>):
+    <span class="hljs-keyword">return</span> x.numel() * x.element_size()
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">get_promised_flop_per_sec</span>(<span class="hljs-params">dtype: torch.dtype</span>) -&gt; <span class="hljs-built_in">float</span>:
+    <span class="hljs-string">&quot;&quot;&quot;Return the peak FLOP/s for `device` operating on `dtype`.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> torch.cuda.is_available():
+        <span class="hljs-comment"># No CUDA device available, so can&#x27;t get FLOP/s</span>
+        <span class="hljs-keyword">return</span> <span class="hljs-number">1</span>
+    properties = torch.cuda.get_device_properties(cuda_if_available())  <span class="hljs-comment"># @inspect properties.name</span>
+
+    <span class="hljs-keyword">if</span> <span class="hljs-string">&quot;A100&quot;</span> <span class="hljs-keyword">in</span> properties.name:
+        <span class="hljs-comment"># https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/a100/pdf/nvidia-a100-datasheet-us-nvidia-1758950-r4-web.pdf</span>
+        <span class="hljs-keyword">if</span> dtype == torch.float32:
+            <span class="hljs-keyword">return</span> <span class="hljs-number">19.5e12</span>
+        <span class="hljs-keyword">if</span> dtype <span class="hljs-keyword">in</span> (torch.bfloat16, torch.float16):
+            <span class="hljs-keyword">return</span> <span class="hljs-number">312e12</span>
+        <span class="hljs-keyword">raise</span> ValueError(<span class="hljs-string">f&quot;Unknown dtype: <span class="hljs-subst">{dtype}</span>&quot;</span>)
+
+    <span class="hljs-keyword">if</span> <span class="hljs-string">&quot;H100&quot;</span> <span class="hljs-keyword">in</span> properties.name:
+        <span class="hljs-comment"># https://www.nvidia.com/en-us/data-center/h100/</span>
+        <span class="hljs-keyword">if</span> dtype == torch.float32:
+            <span class="hljs-keyword">return</span> <span class="hljs-number">67.5e12</span>
+        <span class="hljs-keyword">if</span> dtype <span class="hljs-keyword">in</span> (torch.bfloat16, torch.float16):
+            <span class="hljs-keyword">return</span> <span class="hljs-number">1979e12</span> / <span class="hljs-number">2</span>  <span class="hljs-comment"># 1979 is for sparse, dense is half of that</span>
+        <span class="hljs-keyword">raise</span> ValueError(<span class="hljs-string">f&quot;Unknown dtype: <span class="hljs-subst">{dtype}</span>&quot;</span>)
+
+    <span class="hljs-keyword">if</span> <span class="hljs-string">&quot;B200&quot;</span> <span class="hljs-keyword">in</span> properties.name:
+        <span class="hljs-comment"># https://www.primeline-solutions.com/media/categories/server/nach-gpu/nvidia-hgx-h200/nvidia-blackwell-b200-datasheet.pdf</span>
+        <span class="hljs-keyword">if</span> dtype == torch.float32:
+            <span class="hljs-keyword">return</span> <span class="hljs-number">75e12</span>
+        <span class="hljs-keyword">if</span> dtype <span class="hljs-keyword">in</span> (torch.bfloat16, torch.float16):
+            <span class="hljs-keyword">return</span> <span class="hljs-number">4.5e15</span> / <span class="hljs-number">2</span>  <span class="hljs-comment"># 4.5e15 is for sparse, dense is half of that</span>
+        <span class="hljs-keyword">raise</span> ValueError(<span class="hljs-string">f&quot;Unknown dtype: <span class="hljs-subst">{dtype}</span>&quot;</span>)
+
+    <span class="hljs-comment"># Unknown GPU: return None so caller can handle gracefully</span>
+    <span class="hljs-keyword">return</span> <span class="hljs-literal">None</span>
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">benchmark</span>(<span class="hljs-params">func, num_trials: <span class="hljs-built_in">int</span> = <span class="hljs-number">5</span></span>) -&gt; <span class="hljs-built_in">float</span>:
+    <span class="hljs-string">&quot;&quot;&quot;Return the number of seconds required to perform `func`.&quot;&quot;&quot;</span>
+
+    <span class="hljs-comment"># Wait until previous CUDA threads are done</span>
+    <span class="hljs-keyword">if</span> torch.cuda.is_available():
+        torch.cuda.synchronize()
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">run</span>():
+        <span class="hljs-comment"># Perform the operation</span>
+        func()
+
+        <span class="hljs-comment"># Wait until CUDA threads are done</span>
+        <span class="hljs-keyword">if</span> torch.cuda.is_available():
+            torch.cuda.synchronize()
+
+    <span class="hljs-comment"># Time the operation `num_trials` times</span>
+    total_time = timeit.timeit(run, number=num_trials)
+
+    <span class="hljs-keyword">return</span> total_time / num_trials
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">get_num_parameters</span>(<span class="hljs-params">model: nn.Module</span>) -&gt; <span class="hljs-built_in">int</span>:
+    <span class="hljs-keyword">return</span> <span class="hljs-built_in">sum</span>(param.numel() <span class="hljs-keyword">for</span> param <span class="hljs-keyword">in</span> model.parameters())
+</code></pre>
+<hr>
+<h2 id="本讲核心总结">本讲核心总结</h2>
+<ul>
+<li><strong>一切皆张量运算</strong>：模型参数、梯度、激活值、优化器状态和输入数据全部以张量形式存在于 CPU/GPU 内存中；</li>
+<li><strong><code>einops</code> 是现代张量编程范式</strong>：用显式命名维度代替易错的轴号索引（<code>einsum</code>、<code>reduce</code>、<code>rearrange</code>）；</li>
+<li><strong>$6ND$ 训练算力法则</strong>：单步训练约消耗 $6 \times (\text{数据点数}) \times (\text{参数量})$ FLOPs（前向 $2$、反向对输入与权重求导各 $2$）；</li>
+<li><strong>算术强度与 Roofline 分析</strong>：区分 <strong>Compute-bound</strong> 与 <strong>Memory-bound</strong>；大矩阵乘法受限于算力（训练阶段核心），而逐元素操作（ReLU/GeLU）与矩阵-向量乘法（推理 Decode 核心）受限于内存带宽；</li>
+<li><strong>显存优化组合拳</strong>：混合精度（BF16 + FP32 优化器状态）、梯度累积（削减每步 micro-batch 激活显存）与激活值检查点（以线性重算代价将激活显存降至 $O(\sqrt{L})$）。</li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec01-overview-tokenization/"><span class="pager-dir">← 上一章 (L01)</span><span class="pager-title">L01 课程动机与 BPE 分词</span></a>
+        <a class="pager-card next" href="../lec03-architectures/"><span class="pager-dir">下一章 (L03) →</span><span class="pager-title">L03 Transformer 现代架构</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#课程通知与前置动机">课程通知与前置动机</a></li><li class="toc-h2"><a href="#两个激发思考的估算问题motivating-questions">两个激发思考的估算问题（Motivating Questions）</a></li><li class="toc-h3"><a href="#问题-1训练时间估算">问题 1：训练时间估算</a></li><li class="toc-h3"><a href="#问题-2单节点显存上限估算">问题 2：单节点显存上限估算</a></li><li class="toc-h2"><a href="#张量基础数据精度与显存核算">张量基础、数据精度与显存核算</a></li><li class="toc-h3"><a href="#张量tensors是所有状态的统一载体">张量（Tensors）是所有状态的统一载体</a></li><li class="toc-h3"><a href="#浮点格式演进fp32fp16bf16fp8-与-nvfp4">浮点格式演进：FP32、FP16、BF16、FP8 与 NVFP4</a></li><li class="toc-h2"><a href="#cpu-与-gpu-内存迁移及-pytorch-张量底层存储">CPU 与 GPU 内存迁移及 PyTorch 张量底层存储</a></li><li class="toc-h3"><a href="#将张量放置到-gpu-显存">将张量放置到 GPU 显存</a></li><li class="toc-h3"><a href="#pytorch-张量底层存储语义storagestride连续性与-view-vs-reshape">PyTorch 张量底层存储语义：storage()、stride()、连续性与 view() vs reshape()</a></li><li class="toc-h2"><a href="#使用-einops-组织张量维度运算">使用 einops 组织张量维度运算</a></li><li class="toc-h3"><a href="#传统维度索引的痛点">传统维度索引的痛点</a></li><li class="toc-h3"><a href="#1-einsum带命名维度的广义矩阵乘法">1. einsum：带命名维度的广义矩阵乘法</a></li><li class="toc-h3"><a href="#2-reduce显式维度归约">2. reduce：显式维度归约</a></li><li class="toc-h3"><a href="#3-rearrange拆分与合并复合维度">3. rearrange：拆分与合并复合维度</a></li><li class="toc-h2"><a href="#算力核算flops硬件峰值与-mfu">算力核算（FLOPs）、硬件峰值与 MFU</a></li><li class="toc-h3"><a href="#flops-与-flops-的区分">FLOPs 与 FLOP/s 的区分</a></li><li class="toc-h3"><a href="#数量级直觉与-gpu-实测规格">数量级直觉与 GPU 实测规格</a></li><li class="toc-h3"><a href="#线性层矩阵乘法的-flops-与-mfu">线性层矩阵乘法的 FLOPs 与 MFU</a></li><li class="toc-h3"><a href="#模型算力利用率model-flops-utilization-mfu">模型算力利用率（Model FLOPs Utilization, MFU）</a></li><li class="toc-h2"><a href="#算术强度arithmetic-intensity与-roofline-模型">算术强度（Arithmetic Intensity）与 Roofline 模型</a></li><li class="toc-h3"><a href="#1-relu逐元素操作">1. ReLU（逐元素操作）</a></li><li class="toc-h3"><a href="#2-gelu复杂逐元素激活">2. GeLU（复杂逐元素激活）</a></li><li class="toc-h3"><a href="#3-向量点积dot-product">3. 向量点积（Dot Product）</a></li><li class="toc-h3"><a href="#4-矩阵-向量乘法matrix-vector-product推理-decode-核心">4. 矩阵-向量乘法（Matrix-Vector Product，推理 Decode 核心）</a></li><li class="toc-h3"><a href="#5-矩阵-矩阵乘法matrix-matrix-product训练核心">5. 矩阵-矩阵乘法（Matrix-Matrix Product，训练核心）</a></li><li class="toc-h3"><a href="#roofline-模型可视化与-mfu-上界公式">Roofline 模型可视化与 MFU 上界公式</a></li><li class="toc-h2"><a href="#深度网络定义反向传播与-6nd-算力推导">深度网络定义、反向传播与 $6ND$ 算力推导</a></li><li class="toc-h3"><a href="#构建多层网络模型">构建多层网络模型</a></li><li class="toc-h3"><a href="#梯度计算基础autograd">梯度计算基础（Autograd）</a></li><li class="toc-h3"><a href="#反向传播的-flops-核算为什么训练是-6-n-d">反向传播的 FLOPs 核算：为什么训练是 $6 N D$？</a></li><li class="toc-h2"><a href="#优化器完整显存账本与训练循环">优化器、完整显存账本与训练循环</a></li><li class="toc-h3"><a href="#从-sgd-到-adagrad-与-adam">从 SGD 到 AdaGrad 与 Adam</a></li><li class="toc-h3"><a href="#训练显存完整账本与扩展阅读">训练显存完整账本与扩展阅读</a></li><li class="toc-h3"><a href="#完整最小训练循环training-loop">完整最小训练循环（Training Loop）</a></li><li class="toc-h2"><a href="#显存优化技术梯度累积与激活值重计算">显存优化技术：梯度累积与激活值重计算</a></li><li class="toc-h3"><a href="#1-梯度累积gradient-accumulation">1. 梯度累积（Gradient Accumulation）</a></li><li class="toc-h3"><a href="#2-激活值重计算-检查点activation-checkpointing">2. 激活值重计算 / 检查点（Activation Checkpointing）</a></li><li class="toc-h2"><a href="#附官方基准测试与硬件工具函数lecture02py-完整辅助实现">附：官方基准测试与硬件工具函数（lecture_02.py 完整辅助实现）</a></li><li class="toc-h2"><a href="#本讲核心总结">本讲核心总结</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

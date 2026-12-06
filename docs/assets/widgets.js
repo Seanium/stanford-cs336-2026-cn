@@ -3,35 +3,46 @@
   const REGISTRY = {
     'cs336-roadmap'(el) {
       const TRACKS = [
-        { k: 'all', t: '全部 11 模块' },
-        { k: 'base', t: '基础与架构 (L1–4)' },
-        { k: 'sys', t: '系统与缩放 (L5–9,11)' },
-        { k: 'data', t: '推理/评测/数据 (L10,12–14)' },
-        { k: 'align', t: '对齐/多模态/作业 (L15–17, A1–5)' }
+        { k: 'all', t: '全部 22 模块' },
+        { k: 'unit1', t: '01 基础与架构 (L01–04)' },
+        { k: 'unit2', t: '02 系统与缩放 (L05–11)' },
+        { k: 'unit3', t: '03 评测/数据/对齐/多模态 (L12–17)' },
+        { k: 'asst', t: '04 五大作业 (A1–A5)' }
       ];
       const MODS = [
-        { tr: 'base', u: 'basics-tokenization-accounting/', n: 'Part 1 · L1–L2 分词与资源核算', d: 'BPE 词表训练、einops、FLOPs/显存账本与 FP8/BF16' },
-        { tr: 'base', u: 'architectures-moe/', n: 'Part 2 · L3–L4 架构、注意力与 MoE', d: 'RMSNorm/SwiGLU/RoPE、GQA/MLA/SSM 与稀疏专家路由' },
-        { tr: 'sys', u: 'gpus-kernels-triton/', n: 'Part 3 · L5–L6 GPU/TPU 与 Triton', d: 'H100/B200/TPU、Roofline、FlashAttention 与手写 Triton' },
-        { tr: 'sys', u: 'parallelism/', n: 'Part 4 · L7–L8 分布式并行训练', d: '集合通信、DDP/ZeRO/FSDP、张量/流水线与多维并行' },
-        { tr: 'sys', u: 'scaling-laws/', n: 'Part 5 · L9 & L11 Scaling Laws', d: 'Kaplan vs Chinchilla IsoFLOP、推理最优缩放与 μP' },
-        { tr: 'data', u: 'inference/', n: 'Part 6 · L10 LLM 推理系统', d: 'Prefill/Decode、MLA/CLA、量化、投机采样与批调度' },
-        { tr: 'data', u: 'evaluation/', n: 'Part 7 · L12 模型评估体系', d: 'ARC-AGI / Arena / Cybench、污染检验与能力-成本前沿' },
-        { tr: 'data', u: 'data-engineering/', n: 'Part 8 · L13–L14 预训练数据工程', d: 'DCLM/Dolmino、质量过滤、MinHash 去重、RegMix 与合成数据' },
-        { tr: 'align', u: 'post-training-rlvr/', n: 'Part 9 · L15–L16 后训练与 RLVR', d: 'SFT、奖励模型、PPO/DPO 与可验证奖励 GRPO 推理强化学习' },
-        { tr: 'align', u: 'multimodality/', n: 'Part 10 · L17 多模态基础模型', d: 'CLIP、LLaVA-OneVision AnyRes 与 Chameleon 原生多模态' },
-        { tr: 'align', u: 'assignments/', n: 'Part 11 · A1–A5 五大作业指南', d: 'Basics / Systems / Scaling / Data / Alignment & Reasoning RL' }
+        { tr: 'unit1', u: 'lec01-overview-tokenization/', n: 'L01 课程动机与 BPE 分词', d: '苦涩教训、前沿生态全景与 Byte-level BPE 实现' },
+        { tr: 'unit1', u: 'lec02-pytorch-accounting/', n: 'L02 PyTorch 与资源核算', d: 'einops、B200/H100 规格、6ND FLOPs 与显存账本' },
+        { tr: 'unit1', u: 'lec03-architectures/', n: 'L03 Transformer 现代架构', d: 'Pre-Norm/RMSNorm、SwiGLU、RoPE 与 Muon/SOAP' },
+        { tr: 'unit1', u: 'lec04-attention-moe/', n: 'L04 注意力变体与 MoE', d: 'GQA/MLA、Mamba-2/GDN、无辅助损失 MoE 与 MTP' },
+        { tr: 'unit2', u: 'lec05-gpus-tpus/', n: 'L05 GPU 与 TPU 微架构', d: 'SM/TMEM、TPU MXU/ICI、Roofline 与并行动机' },
+        { tr: 'unit2', u: 'lec06-kernels-triton/', n: 'L06 Profiling 与 Triton 核', d: 'Nsight 剖析、算子融合、CUDA 扩展与手写 Triton' },
+        { tr: 'unit2', u: 'lec07-parallelism-collectives/', n: 'L07 集合通信与 DDP/ZeRO', d: 'NVLink/RDMA、AllReduce/ReduceScatter 与 ZeRO-1/2/3' },
+        { tr: 'unit2', u: 'lec08-parallelism-3d/', n: 'L08 张量/流水线 3D 并行', d: 'Megatron-LM TP、1F1B 气泡模型、CP/SP 与多维配比' },
+        { tr: 'unit2', u: 'lec09-scaling-laws-isoflop/', n: 'L09 Scaling Laws 与 IsoFLOP', d: 'Kaplan vs Chinchilla、IsoFLOP 拟合与 D ≈ 20N' },
+        { tr: 'unit2', u: 'lec10-inference/', n: 'L10 LLM 推理系统', d: 'Prefill/Decode 分化、MLA/CLA、量化、投机采样与批调度' },
+        { tr: 'unit2', u: 'lec11-scaling-laws-mup/', n: 'L11 μP 迁移与缩放工程', d: '过训练权衡、μP 超参零样本迁移与 Marin 案例' },
+        { tr: 'unit3', u: 'lec12-evaluation/', n: 'L12 大模型评估体系', d: 'HLE/ARC-AGI-3/SWE-rebench/Cybench 与数据污染检验' },
+        { tr: 'unit3', u: 'lec13-data-sources/', n: 'L13 预训练数据来源', d: 'Common Crawl WARC/WET、FineWeb/DCLM/Dolmino/CommonPile' },
+        { tr: 'unit3', u: 'lec14-data-processing/', n: 'L14 数据清洗、去重与合成', d: 'FastText 过滤、Bloom/MinHash LSH、RegMix 与 OpenThoughts' },
+        { tr: 'unit3', u: 'lec15-post-training-sft-rlhf/', n: 'L15 Mid-training、SFT 与 RLHF', d: '长上下文退火、SFT 配方、奖励模型、PPO 与 DPO' },
+        { tr: 'unit3', u: 'lec16-rlvr-grpo/', n: 'L16 RLVR 与 GRPO 强化学习', d: '可验证奖励、GRPO 无 Critic 优势与异步 Rollout 调度' },
+        { tr: 'unit3', u: 'lec17-multimodality/', n: 'L17 多模态基础模型', d: 'CLIP/SigLIP、AnyRes/M-RoPE 与 Chameleon 原生多模态' },
+        { tr: 'asst', u: 'asst1-basics/', n: 'Asst 1 · BPE 与 Transformer', d: '47 页规范与 cs336_basics 完整实现 + B200 榜单' },
+        { tr: 'asst', u: 'asst2-systems/', n: 'Asst 2 · FlashAttention-2 与并行', d: '48 页规范、Triton FA-2 与 DDP/ZeRO-1 系统优化' },
+        { tr: 'asst', u: 'asst3-scaling/', n: 'Asst 3 · Chinchilla 拟合实战', d: '8 页规范、IsoFLOP API 采样与外推曲线拟合' },
+        { tr: 'asst', u: 'asst4-data/', n: 'Asst 4 · 数据清洗与去重流水线', d: '16 页规范、WARC 提取、质量分类与 MinHash LSH' },
+        { tr: 'asst', u: 'asst5-alignment/', n: 'Asst 5 · 数学 GRPO 与安全 DPO', d: '39+18 页规范、SFT/EI/GRPO 与可选 DPO 对齐' }
       ];
       let cur = 'all';
       function render() {
         const list = cur === 'all' ? MODS : MODS.filter(m => m.tr === cur);
         el.innerHTML = `
           <div class="w-header">
-            <div class="w-title">交互课程地图 · 按阶段筛选 CS336 Spring 2026 核心模块</div>
+            <div class="w-title">交互课程地图 · 逐讲定位全部 17 讲与 5 大官方作业</div>
             <div class="w-btn-group">${TRACKS.map(t => `<button type="button" class="w-btn ${t.k === cur ? 'active' : ''}" data-k="${t.k}">${t.t}</button>`).join('')}</div>
           </div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0.6rem;">
-            ${list.map(m => `<a href="${m.u}" style="display:block;padding:0.75rem 0.85rem;border-radius:8px;border:1px solid var(--border);background:var(--bg);text-decoration:none;color:var(--text);"><div style="font-weight:700;font-size:0.86rem;color:var(--primary);margin-bottom:0.2rem;">${m.n} →</div><div style="font-size:0.78rem;color:var(--text-muted);line-height:1.5;">${m.d}</div></a>`).join('')}
+            ${list.map(m => `<a href="${m.u}" style="display:block;padding:0.72rem 0.85rem;border-radius:8px;border:1px solid var(--border);background:var(--bg);text-decoration:none;color:var(--text);"><div style="font-weight:700;font-size:0.84rem;color:var(--primary);margin-bottom:0.2rem;">${m.n} →</div><div style="font-size:0.77rem;color:var(--text-muted);line-height:1.5;">${m.d}</div></a>`).join('')}
           </div>
         `;
         el.querySelectorAll('[data-k]').forEach(b => b.addEventListener('click', () => { cur = b.dataset.k; render(); }));

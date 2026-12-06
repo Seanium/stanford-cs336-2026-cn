@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Assignment 3: 模型消融分析与 Scaling Laws 实验拟合 · 完整讲义版 · CS336 Spring 2026</title>
+  <meta name="description" content="8 页官方规范全解与 cs336_scaling 接口实战：IsoFLOP 训练 API 采样、幂律曲线外推与超参预测" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/asst3-scaling/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://github.com/stanford-cs336/assignment3-scaling" target="_blank" rel="noopener">原讲义/规范 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与 2026 日程</span></a>
+<div class="sidebar-group-title">01 · 基础与现代架构 (L01–L04)</div>
+<a class="nav-link" href="../lec01-overview-tokenization/"><span class="nav-part">L01</span><span>L01 课程动机与 BPE 分词</span></a>
+<a class="nav-link" href="../lec02-pytorch-accounting/"><span class="nav-part">L02</span><span>L02 PyTorch 与资源核算</span></a>
+<a class="nav-link" href="../lec03-architectures/"><span class="nav-part">L03</span><span>L03 Transformer 现代架构</span></a>
+<a class="nav-link" href="../lec04-attention-moe/"><span class="nav-part">L04</span><span>L04 注意力变体与 MoE</span></a>
+<div class="sidebar-group-title">02 · 硬件、系统与缩放 (L05–L11)</div>
+<a class="nav-link" href="../lec05-gpus-tpus/"><span class="nav-part">L05</span><span>L05 GPU 与 TPU 微架构</span></a>
+<a class="nav-link" href="../lec06-kernels-triton/"><span class="nav-part">L06</span><span>L06 Profiling 与 Triton 核</span></a>
+<a class="nav-link" href="../lec07-parallelism-collectives/"><span class="nav-part">L07</span><span>L07 集合通信与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../lec08-parallelism-3d/"><span class="nav-part">L08</span><span>L08 张量/流水线 3D 并行</span></a>
+<a class="nav-link" href="../lec09-scaling-laws-isoflop/"><span class="nav-part">L09</span><span>L09 Scaling Laws 与 IsoFLOP</span></a>
+<a class="nav-link" href="../lec10-inference/"><span class="nav-part">L10</span><span>L10 LLM 推理系统</span></a>
+<a class="nav-link" href="../lec11-scaling-laws-mup/"><span class="nav-part">L11</span><span>L11 μP 迁移与缩放工程实践</span></a>
+<div class="sidebar-group-title">03 · 评测、数据、对齐与多模态 (L12–L17)</div>
+<a class="nav-link" href="../lec12-evaluation/"><span class="nav-part">L12</span><span>L12 大模型评估体系</span></a>
+<a class="nav-link" href="../lec13-data-sources/"><span class="nav-part">L13</span><span>L13 预训练数据来源</span></a>
+<a class="nav-link" href="../lec14-data-processing/"><span class="nav-part">L14</span><span>L14 数据清洗、去重与合成</span></a>
+<a class="nav-link" href="../lec15-post-training-sft-rlhf/"><span class="nav-part">L15</span><span>L15 中训练、SFT 与 RLHF/DPO</span></a>
+<a class="nav-link" href="../lec16-rlvr-grpo/"><span class="nav-part">L16</span><span>L16 RLVR 推理强化学习 (GRPO)</span></a>
+<a class="nav-link" href="../lec17-multimodality/"><span class="nav-part">L17</span><span>L17 多模态基础模型</span></a>
+<div class="sidebar-group-title">04 · 官方五大工程作业 (A1–A5)</div>
+<a class="nav-link" href="../asst1-basics/"><span class="nav-part">Asst 1</span><span>A1 BPE、Transformer 与 B200 榜单</span></a>
+<a class="nav-link" href="../asst2-systems/"><span class="nav-part">Asst 2</span><span>A2 FlashAttention-2 与 DDP/ZeRO</span></a>
+<a class="nav-link active" href="../asst3-scaling/"><span class="nav-part">Asst 3</span><span>A3 Chinchilla 缩放定律拟合</span></a>
+<a class="nav-link" href="../asst4-data/"><span class="nav-part">Asst 4</span><span>A4 WARC 清洗与 MinHash 去重</span></a>
+<a class="nav-link" href="../asst5-alignment/"><span class="nav-part">Asst 5</span><span>A5 数学推理 GRPO 与 DPO 对齐</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Asst 3 · 完整讲义版</div>
+        <h1 class="chapter-title">Assignment 3: 模型消融分析与 Scaling Laws 实验拟合</h1>
+        <p class="chapter-subtitle">8 页官方规范全解与 cs336_scaling 接口实战：IsoFLOP 训练 API 采样、幂律曲线外推与超参预测</p>
+        <div class="chapter-meta">
+          <span>原资料：<a href="https://github.com/stanford-cs336/assignment3-scaling" target="_blank" rel="noopener">Asst 3 官方源码/讲义 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/asst3-scaling/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本页完整译介与整理 Stanford CS336 Spring 2026 <strong>Assignment 3 (scaling): Scaling Laws</strong> 官方作业规范（Version 26.0.5，共 8 页）及配套代码仓库 <code>upstream/assignment3-scaling</code> 的全部技术细节、API 约束与数据说明。本作业旨在让学习者亲手验证 Chinchilla IsoFLOPs 缩放定律，并在严格受限的真实 B200 GPU 训练时间预算（12 B200-hours）下，通过在线训练 API 探索超参数空间、拟合缩放定律，最终预测 48 B200-hours 算力预算下的最优模型配置与最终验证损失。</p>
+<hr>
+<h2 id="1-作业概述assignment-overview">1. 作业概述（Assignment Overview）</h2>
+<h3 id="11-问题背景与任务目标">1.1 问题背景与任务目标</h3>
+<p>你被任命负责训练 ClosedAI 下一代大语言模型。该模型的训练成本极其高昂，因此必须在正式启动大规模训练前做出最准确的资源配比决策。具体而言，给定一个固定的算力预算（以真实物理挂钟时间 wall-clock time 衡量），你的目标是产出<strong>训练/验证损失最低的模型（即计算最优模型，Compute-Optimal Model）</strong>。为此，你必须精确权衡两个核心维度：</p>
+<ol>
+<li><strong>增大模型参数规模（$N$）</strong>；</li>
+<li><strong>增加训练 Token 数量（$D$）</strong>。</li>
+</ol>
+<p>缩放定律（Scaling Laws）通过经验公式刻画语言模型损失与模型规模、训练算力之间的关系，常用于跨尺度外推这一权衡 [J. Kaplan et al., 2020; J. Hoffmann et al., 2022]。在本作业中，你需要构建缩放定律，用于预测在 <strong>48 B200-hours</strong>（单张 NVIDIA B200 GPU 运行 48 小时）预算下训练得到的计算最优模型规模及其对应的完整超参数配置。</p>
+<p>与离线查表不同，本作业接入了真实 GPU 集群的<strong>在线训练 API</strong>：</p>
+<ul>
+<li><strong>请求输入</strong>：（1）模型与优化器超参数（Transformer 层数、隐藏层维度、注意力头数、Batch Size、学习率、训练 Token 总数等）；（2）该次实验预留的最大挂钟运行时间（<code>max_runtime_seconds</code>）。</li>
+<li><strong>接口返回</strong>：API 在真实 B200 上运行训练并返回对应的验证损失序列（Validation Loss）。</li>
+<li><strong>实验探索预算</strong>：用于拟合缩放定律的额外探索预算为 <strong>12 B200-hours</strong>（即 43,200 秒，恰好占最终大训练预算的 25%）。训练 API 接受极其宽泛的超参数范围，如何合理规划搜索空间、高效利用有限的 12 小时实验预算，是本作业的核心工程挑战。</li>
+</ul>
+<h3 id="12-代码仓库与环境配置">1.2 代码仓库与环境配置</h3>
+<p>官方作业仓库位于：
+<code>https://github.com/stanford-cs336/assignment3-scaling</code></p>
+<p>使用 Git 克隆仓库后，学生端环境通过 <code>uv</code> 管理（官方已在 <code>26.0.5</code> 版本中将训练服务端依赖拆分为可选依赖 <code>[project.optional-dependencies].server</code>，学生本地仅需安装 <code>pydantic</code>、<code>requests</code>、<code>rich</code> 等轻量客户端依赖）：</p>
+<pre><code class="hljs language-sh"><span class="hljs-comment"># 1. 同步基础客户端依赖</span>
+uv <span class="hljs-built_in">sync</span>
+
+<span class="hljs-comment"># 2. 配置 8 位学号作为 API Key</span>
+<span class="hljs-built_in">export</span> A3_API_KEY=06123456
+</code></pre>
+<p>仓库核心目录与关键文件结构如下表所示：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">路径</th>
+<th style="text-align:left">角色说明</th>
+<th style="text-align:left">核心内容摘要</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>cs336_assignment3_scaling.pdf</code></td>
+<td style="text-align:left">官方作业文档</td>
+<td style="text-align:left">8 页完整任务规范（Version 26.0.5）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>data/isoflops_curves.json</code></td>
+<td style="text-align:left">合成 IsoFLOP 数据集</td>
+<td style="text-align:left">包含 9 档算力预算、共 72 次模拟训练记录（用于第 2 节热身题）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>cs336_scaling/client.py</code></td>
+<td style="text-align:left">学生端 HTTP 客户端</td>
+<td style="text-align:left">封装 <code>get_budget</code>、<code>submit_experiment</code>、<code>list_experiments</code>、<code>get_experiment</code>、<code>save_final_submission</code> 等函数</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>cs336_scaling/training/training_config.py</code></td>
+<td style="text-align:left">配置与约束校验器</td>
+<td style="text-align:left">定义 <code>TrainingConfig</code> Pydantic 模型及所有服务器端强校验规则（如 <code>seq_len = 512</code>、禁止 GQA 等）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>cs336_scaling/training/model/config.py</code></td>
+<td style="text-align:left">模型结构配置</td>
+<td style="text-align:left">定义 <code>BasicTransformerConfig</code>（12 个架构参数与 <code>dtype</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>cs336_scaling/training/model/basic_model.py</code></td>
+<td style="text-align:left">参考模型实现</td>
+<td style="text-align:left">基于 JAX/Equinox 的 <code>BasicCausalLM</code>（RMSNorm、QK-Norm、RoPE、SwiGLU、Flash-HoG）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>cs336_scaling/training/optimizer.py</code></td>
+<td style="text-align:left">优化器与调度器</td>
+<td style="text-align:left">定义 <code>AdamWConfig</code>、<code>SGDConfig</code> 与 <code>WarmupCosineDecay</code>（Optax）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>cs336_scaling/training/loop.py</code> &amp; <code>run.py</code></td>
+<td style="text-align:left">训练主循环与计时器</td>
+<td style="text-align:left">揭示分块评估、B200 启动与 XLA 编译开销、实际训练计时起点与超时熔断机制</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>cs336_scaling/budget.py</code></td>
+<td style="text-align:left">预算核算逻辑</td>
+<td style="text-align:left">数据库层实时统计已用/预留与退还后的秒数</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>examples/client_example.ipynb</code></td>
+<td style="text-align:left">端到端示例 Notebook</td>
+<td style="text-align:left">演示 API 鉴权、实验提交、409 去重报错处理、轮询与最终提交</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>make_submission.sh</code></td>
+<td style="text-align:left">提交打包脚本</td>
+<td style="text-align:left">生成排除缓存与大权重文件的 <code>cs336-assignment-3-submission.zip</code></td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p><strong>注意</strong>：仓库中的 <code>cs336_scaling/training/</code> 训练源码仅作参考（仅供理解模型结构与训练细节），学生应<strong>仅通过在线训练 API</strong> 执行模型训练，不要试图本地重复跑满规模训练。</p>
+</blockquote>
+<h3 id="13-提交物与评分构成how-to-submit">1.3 提交物与评分构成（How to Submit）</h3>
+<p>你需要在 Gradescope 与在线 API 两端完成提交：</p>
+<ol>
+<li><strong>Gradescope 提交</strong>：
+<ul>
+<li><code>writeup.pdf</code>：完整阐述你拟合缩放定律的方法论、使用缩放定律预测给定 FLOPs 预算下最优模型规模的过程，以及完整的预测结果。报告的细节必须足以支持他人复现你的实验与结论。</li>
+<li><code>code.zip</code>：包含你编写的用于拟合缩放定律和计算外推预测的全部代码（可运行官方 <code>./make_submission.sh</code> 生成 <code>cs336-assignment-3-submission.zip</code> 后重命名或按课程要求上传）。</li>
+</ul>
+</li>
+<li><strong>在线 API 提交</strong>：
+<ul>
+<li>通过 <code>POST /final_submission</code> 向 API 提交你预测的<strong>最优超参数配置（<code>training_config</code>）</strong>以及<strong>预测的最终验证损失（<code>predicted_final_loss</code>）</strong>。</li>
+<li>本作业的部分最终成绩将直接取决于你的预测配置在真实 48 B200-hours 训练后的实际验证损失表现（Leaderboard）。</li>
+</ul>
+</li>
+</ol>
+<h3 id="14-ai-工具使用规范statement-on-ai-tools">1.4 AI 工具使用规范（Statement on AI Tools）</h3>
+<p>AI 工具可以独立解决许多作业环节，但这会削弱对课程核心内容的深度理解。课程规定如下：</p>
+<ul>
+<li><strong>允许范围</strong>：允许使用 AI 工具回答高层次的概念性问题，或查询底层的编程文档（如函数签名和库 API 用法）。</li>
+<li><strong>禁止范围</strong>：严禁使用任何 AI 工具直接实现作业的任何代码部分，包括编程智能体（如 Cursor Agents、Codex、Claude Code）以及 AI 代码自动补全（如 Cursor Tab、GitHub Copilot）。</li>
+<li><strong>操作要求</strong>：若在辅助环境下使用 AI Agent，必须确保其加载仓库提供的 <code>AGENTS.md</code>；使用聊天机器人时需在提交中附上完整提示词（Prompt）。课程强烈建议在 IDE 中关闭 AI 自动补全（但保留非 AI 的函数名/符号自动补全）。</li>
+</ul>
+<hr>
+<h2 id="2-缩放定律回顾scaling-laws-review">2. 缩放定律回顾（Scaling Laws Review）</h2>
+<p>本节回顾 Chinchilla 论文 [J. Hoffmann et al., 2022] 中提出的一种核心缩放定律拟合方法。核心科学问题为：<strong>给定一个用于训练大语言模型的算力预算 $C$，选择怎样的超参数组合（模型参数量 $N$、训练 Token 数 $D$ 等）能够获得最低的训练损失？</strong> 核心工程难点在于：如何根据小尺度实验的结果，可靠地外推到远大于实验规模的目标算力。在作业第二部分（第 3 节）的开放探索中，你也可以自由引入 J. Kaplan et al. [1] 以及 G. Yang et al. ($\mu\text{P}$) [3] 等文献中的思想。</p>
+<h3 id="21-基于-isoflops-剖面的缩放定律scaling-laws-from-isoflops-profiles">2.1 基于 IsoFLOPs 剖面的缩放定律（Scaling Laws from IsoFLOPs Profiles）</h3>
+<p>回顾 Transformer 的前向与反向训练总算力近似公式：对于一个拥有 $N$ 个参数的模型在包含 $D$ 个 Token 的数据集上训练，所需计算量约为</p>
+<p>\[
+C \approx 6ND
+\]</p>
+<p>Hoffmann et al. [2] 提出的 <strong>IsoFLOPs（等算力剖面）</strong> 建模流程如下：</p>
+<ol>
+<li><strong>构造等算力切片</strong>：针对若干个固定算力预算 $C_i$，训练一系列不同参数规模 $N_{ij}$ 的语言模型；为维持总算力恒定为 $C_i$，每个模型对应的训练 Token 数量严格设定为</li>
+</ol>
+<p>\[
+D_{ij} = \frac{C_i}{6 N_{ij}}
+\]</p>
+<ol start="2">
+<li><strong>观测 U 形二次损失包络</strong>：训练完成后得到各运行的最终训练损失 $L_{ij}$。经验表明，在固定算力预算 $C_i$ 下，最终训练损失 $L_{ij}$ 与模型规模 $N_{ij}$（通常在对数坐标 $\log N_{ij}$ 下）呈现<strong>二次曲线（抛物线）关系</strong>。其直观物理机制为：
+<ul>
+<li>当 $N_{ij}$ 过小时，模型容量严重受限，无论投入多少算力（训练多少 Token）都无法充分拟合数据分布，因此最终损失处于高位；</li>
+<li>随着 $N_{ij}$ 增大，模型容量提升使最终损失平稳下降，直至越过最优极小点；</li>
+<li>当 $N_{ij}$ 过大时，在固定总算力 $C_i$ 的约束下，能够分摊给梯度下降的训练 Token 数 $D_{ij} = \frac{C_i}{6N_{ij}}$ 急剧缩水，模型无法完成足够多的梯度更新步（极端情况下，当 $N_{ij} \to \infty$ 时，甚至连执行单步梯度更新都会超出算力预算 $C_i$，导致模型几乎停留在初始化的高损失状态）。</li>
+</ul>
+</li>
+<li><strong>提取最优锚点与幂律外推</strong>：对每个算力预算 $C_i$ 的 IsoFLOPs 剖面，寻找使训练损失最小化的最优模型参数量 $N_{\text{opt}}(C_i)$（以及对应的最优数据量 $D_{\text{opt}}(C_i) = \frac{C_i}{6 N_{\text{opt}}(C_i)}$），形成锚点序列 $\langle C_i, N_{\text{opt}}(C_i) \rangle$ 与 $\langle C_i, D_{\text{opt}}(C_i) \rangle$。随后在这些锚点上拟合幂律（Power Law）：</li>
+</ol>
+<p>\[
+N_{\text{opt}}(C) \propto C^a, \qquad D_{\text{opt}}(C) \propto C^b
+\]</p>
+<p>利用拟合得到的幂律函数，即可将计算最优的模型规模与数据集规模外推至远高于实验区间的目标算力预算 $C_{\text{target}}$。</p>
+<h3 id="22-问题chinchillaisoflops5-分">2.2 问题：<code>chinchilla_isoflops</code>（5 分）</h3>
+<blockquote>
+<p><strong>Problem (<code>chinchilla_isoflops</code>): IsoFLOPs scaling laws (5 points)</strong></p>
+</blockquote>
+<p>编写脚本复现上述 IsoFLOPs 方法，基于一组训练运行的最终损失拟合缩放定律。本题使用 <code>data/isoflops_curves.json</code> 中提供的合成训练数据。该文件是一个 JSON 数组，其中每个元素描述一次训练运行，前两条记录格式示例如下：</p>
+<pre><code class="hljs language-json"><span class="hljs-punctuation">[</span>
+  <span class="hljs-punctuation">{</span>
+    <span class="hljs-attr">&quot;parameters&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-number">49999999</span><span class="hljs-punctuation">,</span>
+    <span class="hljs-attr">&quot;compute_budget&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-number">6e+18</span><span class="hljs-punctuation">,</span>
+    <span class="hljs-attr">&quot;final_loss&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-number">7.192784500319437</span>
+  <span class="hljs-punctuation">}</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-punctuation">{</span>
+    <span class="hljs-attr">&quot;parameters&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-number">78730505</span><span class="hljs-punctuation">,</span>
+    <span class="hljs-attr">&quot;compute_budget&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-number">6e+18</span><span class="hljs-punctuation">,</span>
+    <span class="hljs-attr">&quot;final_loss&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-number">6.750171320661809</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">]</span>
+</code></pre>
+<p><strong>实现提示</strong>：拟合曲线时推荐使用 <code>scipy</code> 库（尤其是 <code>scipy.optimize.curve_fit</code>），也可以使用你喜欢的任何曲线拟合方法。虽然 Hoffmann et al. [2] 在每个 IsoFLOP 剖面上通过拟合二次函数来寻找最小值点，但<strong>本题推荐你直接取每个算力预算下训练损失最低的那次运行作为最小值点</strong>。</p>
+<p>你需要完成以下两项小问与交付物：</p>
+<ul>
+<li><strong>(a) 模型规模缩放律与外推</strong>：展示你外推得到的计算最优模型规模缩放定律曲线，以及提取出的 $\langle C_i, N_{\text{opt}}(C_i) \rangle$ 数据点。当算力预算为 $10^{23}$ FLOPs 时，你预测的最优模型参数量是多少？当预算为 $10^{24}$ FLOPs 时呢？
+<ul>
+<li><strong>交付物</strong>：一张绘制模型规模随算力预算变化的缩放定律图像，需同时标出用于拟合的实测数据点，并至少外推至 $10^{24}$ FLOPs；外加一句简洁的文字回答给出预测的最优模型规模。</li>
+</ul>
+</li>
+<li><strong>(b) 数据集规模缩放律与外推</strong>：展示你外推得到的计算最优数据集规模缩放定律曲线，以及从训练记录算出的 $\langle C_i, D_{\text{opt}}(C_i) \rangle$ 数据点。当算力预算为 $10^{23}$ 和 $10^{24}$ FLOPs 时，你预测的最优数据集大小（Token 数）分别是多少？
+<ul>
+<li><strong>交付物</strong>：一张绘制数据集规模随算力预算变化的缩放定律图像，需同时标出用于拟合的数据点，并至少外推至 $10^{24}$ FLOPs；外加一句简洁的文字回答给出预测的最优数据集规模。</li>
+</ul>
+</li>
+</ul>
+<p>为便于核对数据结构，下表汇总了 <code>data/isoflops_curves.json</code> 全部 9 个算力预算切片（共 72 条记录）的实测边界与离散最优点：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">算力预算 $C_i$ (FLOPs)</th>
+<th style="text-align:center">运行次数</th>
+<th style="text-align:center">参数量搜索区间 $N$</th>
+<th style="text-align:center">最小损失对应 $N_{\text{opt}}$</th>
+<th style="text-align:center">对应 $D_{\text{opt}} = C_i / (6 N_{\text{opt}})$</th>
+<th style="text-align:center">最低 <code>final_loss</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center">$6.0 \times 10^{18}$</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">$5.00\times 10^7 \sim 1.20\times 10^9$</td>
+<td style="text-align:center">$7.621 \times 10^8$</td>
+<td style="text-align:center">$1.312 \times 10^9$</td>
+<td style="text-align:center">$5.899930$</td>
+</tr>
+<tr>
+<td style="text-align:center">$1.0 \times 10^{19}$</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">$8.33\times 10^7 \sim 2.00\times 10^9$</td>
+<td style="text-align:center">$8.066 \times 10^8$</td>
+<td style="text-align:center">$2.066 \times 10^9$</td>
+<td style="text-align:center">$5.617943$</td>
+</tr>
+<tr>
+<td style="text-align:center">$3.0 \times 10^{19}$</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">$2.50\times 10^8 \sim 6.00\times 10^9$</td>
+<td style="text-align:center">$1.537 \times 10^9$</td>
+<td style="text-align:center">$3.253 \times 10^9$</td>
+<td style="text-align:center">$5.107177$</td>
+</tr>
+<tr>
+<td style="text-align:center">$6.0 \times 10^{19}$</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">$5.00\times 10^8 \sim 1.20\times 10^{10}$</td>
+<td style="text-align:center">$1.952 \times 10^9$</td>
+<td style="text-align:center">$5.123 \times 10^9$</td>
+<td style="text-align:center">$4.830586$</td>
+</tr>
+<tr>
+<td style="text-align:center">$1.0 \times 10^{20}$</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">$8.33\times 10^8 \sim 2.00\times 10^{10}$</td>
+<td style="text-align:center">$3.253 \times 10^9$</td>
+<td style="text-align:center">$5.123 \times 10^9$</td>
+<td style="text-align:center">$4.652893$</td>
+</tr>
+<tr>
+<td style="text-align:center">$3.0 \times 10^{20}$</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">$2.50\times 10^8 \sim 1.00\times 10^{10}$</td>
+<td style="text-align:center">$5.904 \times 10^9$</td>
+<td style="text-align:center">$8.469 \times 10^9$</td>
+<td style="text-align:center">$4.311219$</td>
+</tr>
+<tr>
+<td style="text-align:center">$6.0 \times 10^{20}$</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">$5.00\times 10^8 \sim 2.00\times 10^{10}$</td>
+<td style="text-align:center">$6.971 \times 10^9$</td>
+<td style="text-align:center">$1.435 \times 10^{10}$</td>
+<td style="text-align:center">$4.121241$</td>
+</tr>
+<tr>
+<td style="text-align:center">$1.0 \times 10^{21}$</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">$8.33\times 10^8 \sim 3.33\times 10^{10}$</td>
+<td style="text-align:center">$6.859 \times 10^9$</td>
+<td style="text-align:center">$2.430 \times 10^{10}$</td>
+<td style="text-align:center">$4.002835$</td>
+</tr>
+<tr>
+<td style="text-align:center">$3.0 \times 10^{21}$</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">$2.50\times 10^9 \sim 1.00\times 10^{11}$</td>
+<td style="text-align:center">$1.215 \times 10^{10}$</td>
+<td style="text-align:center">$4.116 \times 10^{10}$</td>
+<td style="text-align:center">$3.773188$</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="3-构建缩放定律constructing-scaling-laws">3. 构建缩放定律（Constructing Scaling Laws）</h2>
+<p>在本节中，你需要通过第 3.2 节介绍的在线训练 API，在固定预算下发起实验并拟合缩放定律。你的首要目标是选择能够在 <strong>48 B200-hours</strong> 上达到最低验证损失的模型规模与超参数配置，同时预测该模型最终能够取得的验证损失值。</p>
+<p>为确定预测最优规模下的超参数（如学习率、Batch Size 等），建议你在较小尺度下系统分析超参数对验证损失的影响规律。<strong>在开始提交实验之前务必周密规划所有运行</strong>——一旦耗尽 <strong>12 B200-hours</strong> 的缩放定律拟合预算，训练 API 将拒绝任何后续请求。</p>
+<h3 id="31-训练作业运行细节training-run-details">3.1 训练作业运行细节（Training Run Details）</h3>
+<p>训练 API 在真实的 NVIDIA B200 GPU（单卡 Modal 容器，<code>gpu=&quot;B200&quot;</code>）上执行训练任务，具体调度、计费与模型训练细节如下：</p>
+<ol>
+<li><strong>队列调度与预算核算机制</strong>：
+<ul>
+<li>提交实验后，任务进入共享队列（调度器 <code>experiment_selector.py</code> 优先保障当前无运行任务的用户公平接入，默认全局并发上限 100）。</li>
+<li><strong>预留扣费</strong>：处于 <code>queued</code>（排队）或 <code>running</code>（运行中）状态的实验，会预先从你的 12 小时（43,200 秒）预算中<strong>全额预留</strong>其指定的 <code>max_runtime_seconds</code>。</li>
+<li><strong>结算退还（Refund）</strong>：当实验进入 <code>completed</code> 或 <code>failed</code> 终态时，API 按该实验<strong>实际报告的训练时间</strong>重新计算扣费，并将区间截断在 <code>[1.0, max_runtime_seconds]</code> 秒之间（源码 <code>budget.py</code>：<code>func.least(func.greatest(1.0, used_runtime_seconds), max_runtime_seconds)</code>）。因此，如果你为某次运行预留了 30 分钟，而它仅用 12 分钟就跑完了，剩余的 18 分钟会立即退还回你的可用预算。若运行超时，则按全额 <code>max_runtime_seconds</code> 扣费。</li>
+<li><strong>精确计时起点（来自 <code>run.py</code> 源码）</strong>：内部记录的 <code>used_runtime_seconds</code> 从训练分块循环正式启动（<code>train_started_at = time.perf_counter()</code>）开始计算——即<strong>数据下载、模型初始化与 XLA 图编译耗时（<code>compile_seconds</code>）均不计入你的预算</strong>；若训练超时，系统在 <code>max_runtime_seconds * 1.05 + 10</code> 秒的宽限后强制取消容器。</li>
+</ul>
+</li>
+<li><strong>分块训练与验证评估（<code>n_evals</code>）</strong>：
+<ul>
+<li>每次训练作业总共划分为 <code>n_evals</code> 个训练块（chunk），每个块消耗 <code>total_train_tokens / n_evals</code> 个 Token。</li>
+<li>每完成一个块，系统在验证集上评估一次损失，并将累积结果实时上报至 <code>status.val_losses</code> 列表。</li>
+<li>对于已完成的实验（<code>completed</code>），该实验的最终验证损失取 <code>status.val_losses[-1]</code>（列表最后一项）。对于超时失败（<code>failed</code>）的实验，API 可能会在 <code>status.reason.partial_val_losses</code> 中返回部分验证损失以供参考，但该运行不被视为已完成实验。</li>
+</ul>
+</li>
+<li><strong>数据集与确定性顺序</strong>：
+<ul>
+<li><strong>训练语料</strong>：经过分词的 <strong>DCLM（DataComp-LM）</strong> 数据集，规模高达 <strong>500B tokens</strong>，不设多轮重复（No data epoching）。</li>
+<li><strong>确定性数据流</strong>：对任意训练配置，API 都严格按相同的确定性顺序消费训练 Token（内部使用 Llama-2 32K 词表 <code>NousResearch/Llama-2-7b-hf</code>，按固定随机种子打乱的 shard 序列读取）。</li>
+<li><strong>验证集规模</strong>：探索阶段使用的验证集固定包含 $2^{18} = 262,144$ 个 Token（最终 Leaderboard 评测 48 小时大模型时会使用更多验证 Token）。</li>
+<li><strong>随机种子</strong>：<code>model_seed</code> 字段<strong>仅控制模型参数初始化</strong>，不影响训练数据读取顺序。</li>
+</ul>
+</li>
+<li><strong>模型架构与训练超参数</strong>：
+<ul>
+<li>模型架构与 Assignment 1 基本一致，代码公开在仓库中（基于 JAX + Equinox + Optax + <code>flash_hog</code> 注意力核）。</li>
+<li>词表大小默认 32,000（参考配置中使用 <code>32_000</code>），上下文序列长度固定为 <code>seq_len = 512</code>。</li>
+<li>训练目标为 512-token 序列上的平均 Next-Token 交叉熵损失（Cross-Entropy Loss），模型<strong>不使用 Dropout</strong>。</li>
+<li><strong>架构细节（来自 <code>basic_model.py</code>）</strong>：Decoder 层采用 Pre-RMSNorm；注意力层对 Query 和 Key 应用了 per-head <strong>QK-Norm</strong>（<code>nn.RMSNorm</code>）及 <code>neox_style=True</code> 的 RoPE（示例 <code>rope_theta = 1_000_000</code>）；MLP 采用无偏置的 <strong>SwiGLU</strong>（<code>gate_proj</code>、<code>up_proj</code>、<code>down_proj</code>）。</li>
+<li><strong>优化器与调度</strong>：支持 <code>AdamWConfig</code> 和 <code>SGDConfig</code>，二者均强制搭配 Warmup-Cosine 学习率调度（<code>WarmupCosineDecay</code>）。文档示例中的 AdamW 默认使用 <code>weight_decay=0.01</code>、<code>beta1=0.9</code>、<code>beta2=0.95</code>、<code>grad_clip_norm=1.0</code>、<code>warmup_frac=0.05</code>、<code>final_lr_frac=0.1</code>、<code>init_value=0.0</code>。</li>
+</ul>
+</li>
+</ol>
+<h3 id="32-训练-api-规范与参考源码training-api">3.2 训练 API 规范与参考源码（Training API）</h3>
+<p>你需要通过训练 API 提交实验并轮询获取最终验证损失。API Key 为你的 <strong>8 位斯坦福学号</strong>（例如 <code>06123456</code>），注意必须处于斯坦福校园网络或连接斯坦福 VPN 才可访问。你可以访问交互式文档页面与监控面板：</p>
+<ul>
+<li>文档：<code>http://hyperturing.stanford.edu:8000/docs</code></li>
+<li>面板：<code>http://hyperturing.stanford.edu:8000/dashboard</code></li>
+</ul>
+<p>所有 HTTP 请求均须携带 <code>X-API-Key</code> 请求头：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> requests
+
+API_BASE_URL = <span class="hljs-string">&quot;http://hyperturing.stanford.edu:8000&quot;</span>
+API_KEY = <span class="hljs-string">&quot;&lt;YOUR_API_KEY_HERE&gt;&quot;</span>
+headers = {<span class="hljs-string">&quot;X-API-Key&quot;</span>: API_KEY}
+requests.get(<span class="hljs-string">f&quot;<span class="hljs-subst">{API_BASE_URL}</span>/budget&quot;</span>, headers=headers).json()
+<span class="hljs-comment"># {&#x27;used_seconds&#x27;: 30.0, &#x27;remaining_seconds&#x27;: 43170.0, &#x27;total_budget_seconds&#x27;: 43200.0}</span>
+</code></pre>
+<h4>端点 1：<code>POST /submit</code></h4>
+<p>提交一条训练配置至队列并返回实验 ID。请求体 JSON 必须严格包含以下字段（<code>FrozenForbidExtraModel</code> 禁止任何额外未知字段）：</p>
+<ul>
+<li><code>architecture_config</code>：描述 Transformer 架构的 JSON 对象，包含 12 个字段：<code>attention_bias</code>（bool）、<code>head_dim</code>（int）、<code>hidden_size</code>（int）、<code>intermediate_size</code>（int）、<code>num_attention_heads</code>（int）、<code>num_hidden_layers</code>（int）、<code>num_key_value_heads</code>（int）、<code>rms_norm_eps</code>（float）、<code>rope_theta</code>（int）、<code>tie_word_embeddings</code>（bool）、<code>dtype</code>（必须为 <code>&quot;float32&quot;</code> 或 <code>&quot;bfloat16&quot;</code>）以及 <code>vocab_size</code>（int）。</li>
+<li><code>optimizer_config</code>：描述优化器的 JSON 对象，支持 AdamW（包含 <code>lr_scheduler</code>、<code>weight_decay</code>、<code>beta1</code>、<code>beta2</code>、<code>eps</code>、<code>eps_root</code>、<code>grad_clip_norm</code>）与 SGD（包含 <code>lr_scheduler</code>、<code>grad_clip_norm</code>）。</li>
+<li><code>train_batch_size</code>：整数，训练批大小（序列数）。</li>
+<li><code>val_batch_size</code>：整数，验证批大小（序列数）。</li>
+<li><code>n_evals</code>：整数，训练期间执行验证评估的分块次数（默认 16）。</li>
+<li><code>total_train_tokens</code>：整数，总训练 Token 数（上限 <code>500_000_000_000</code>）。</li>
+<li><code>max_runtime_seconds</code>：浮点数，为该实验预留的最大挂钟时间（官方规范写为 1 秒至 12 小时之间；在 <code>26.0.2</code> 更新中移除了 <code>le=12*3600</code> 的硬性 schema 上限以支持 48 小时终评配置提交，但 <code>/submit</code> 仍校验其不得超过你当前剩余的 <code>remaining_seconds</code>）。</li>
+<li><code>model_seed</code>：非负整数，控制模型参数初始化的随机种子（默认 0）。</li>
+</ul>
+<p><strong>一致性校验规则（PDF 规范 + <code>training_config.py</code> 源码强校验清单）</strong>：</p>
+<ol>
+<li>API 固定 <code>seq_len = 512</code> 与 <code>n_val_tokens = 2**18</code>（262,144）。</li>
+<li><code>hidden_size == num_attention_heads * head_dim</code>（必须严格相等）。</li>
+<li><code>num_attention_heads % num_key_value_heads == 0</code>，且源码进一步强制要求 <code>num_key_value_heads == num_attention_heads</code>（<strong>当前版本不支持 GQA</strong>，否则报 <code>GQA is not supported</code>）。</li>
+<li><code>head_dim</code> 必须为<strong>偶数</strong>（满足 RoPE 旋转位置编码成对拆分要求）。</li>
+<li><code>intermediate_size &gt;= hidden_size</code>（SwiGLU 中间层维度不得小于隐藏维度）。</li>
+<li><code>total_train_tokens % (512 * train_batch_size) == 0</code>（总 Token 数必须整除单步 Optimizer Step 消耗的 Token 数）。</li>
+<li><code>total_optimizer_steps % n_evals == 0</code>（总优化步数必须能被评估分块数 <code>n_evals</code> 整除）。</li>
+<li><code>2**18 % (512 * val_batch_size) == 0</code>（即 <code>val_batch_size</code> 必须是 <code>512</code> 的约数，如 <code>1, 2, 4, 8, 16, 32, 64, 128, 256, 512</code>）。</li>
+<li>优化器参数校验：<code>warmup_frac</code> $\in [0, 1)$，<code>final_lr_frac</code> $\in [0, 1]$，<code>init_value</code> $\ge 0$，<code>peak_value</code> $> 0$，<code>weight_decay</code> $\ge 0$，<code>beta1, beta2</code> $\in [0, 1)$，<code>eps</code> $> 0$，<code>eps_root</code> $\ge 0$。</li>
+</ol>
+<p><strong>响应与错误码</strong>：</p>
+<ul>
+<li>成功（200）：返回 <code>experiment_id</code>（整数）与扣除本次预留后的 <code>budget_summary</code>。</li>
+<li><strong>重复配置（409 Conflict）</strong>：若提交与此前完全相同的训练配置（按规范化 JSON 哈希 <code>unique_id</code> 判重），API 返回 HTTP <code>409</code>，且<strong>不会重复扣除预算</strong>。</li>
+<li><strong>预算不足（400 Bad Request）</strong>：若 <code>max_runtime_seconds</code> 大于剩余预算 <code>remaining_seconds</code>，API 返回 HTTP <code>400</code>。</li>
+</ul>
+<p>完整 <code>POST /submit</code> 调用示例：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> requests
+
+API_BASE_URL = <span class="hljs-string">&quot;http://hyperturing.stanford.edu:8000&quot;</span>
+headers = {<span class="hljs-string">&quot;X-API-Key&quot;</span>: <span class="hljs-string">&quot;&lt;YOUR_API_KEY_HERE&gt;&quot;</span>}
+training_config = {
+    <span class="hljs-string">&quot;architecture_config&quot;</span>: {
+        <span class="hljs-string">&quot;attention_bias&quot;</span>: <span class="hljs-literal">False</span>,
+        <span class="hljs-string">&quot;head_dim&quot;</span>: <span class="hljs-number">64</span>,
+        <span class="hljs-string">&quot;hidden_size&quot;</span>: <span class="hljs-number">448</span>,
+        <span class="hljs-string">&quot;intermediate_size&quot;</span>: <span class="hljs-number">1280</span>,
+        <span class="hljs-string">&quot;num_attention_heads&quot;</span>: <span class="hljs-number">7</span>,
+        <span class="hljs-string">&quot;num_hidden_layers&quot;</span>: <span class="hljs-number">9</span>,
+        <span class="hljs-string">&quot;num_key_value_heads&quot;</span>: <span class="hljs-number">7</span>,
+        <span class="hljs-string">&quot;rms_norm_eps&quot;</span>: <span class="hljs-number">1e-6</span>,
+        <span class="hljs-string">&quot;rope_theta&quot;</span>: <span class="hljs-number">1_000_000</span>,
+        <span class="hljs-string">&quot;tie_word_embeddings&quot;</span>: <span class="hljs-literal">False</span>,
+        <span class="hljs-string">&quot;dtype&quot;</span>: <span class="hljs-string">&quot;bfloat16&quot;</span>,
+        <span class="hljs-string">&quot;vocab_size&quot;</span>: <span class="hljs-number">32_000</span>,
+    },
+    <span class="hljs-string">&quot;optimizer_config&quot;</span>: {
+        <span class="hljs-string">&quot;lr_scheduler&quot;</span>: {
+            <span class="hljs-string">&quot;peak_value&quot;</span>: <span class="hljs-number">3e-4</span>,
+            <span class="hljs-string">&quot;final_lr_frac&quot;</span>: <span class="hljs-number">0.1</span>,
+            <span class="hljs-string">&quot;warmup_frac&quot;</span>: <span class="hljs-number">0.05</span>,
+            <span class="hljs-string">&quot;init_value&quot;</span>: <span class="hljs-number">0.0</span>,
+        },
+        <span class="hljs-string">&quot;weight_decay&quot;</span>: <span class="hljs-number">1e-2</span>,
+        <span class="hljs-string">&quot;beta1&quot;</span>: <span class="hljs-number">0.9</span>,
+        <span class="hljs-string">&quot;beta2&quot;</span>: <span class="hljs-number">0.95</span>,
+        <span class="hljs-string">&quot;eps&quot;</span>: <span class="hljs-number">1e-8</span>,
+        <span class="hljs-string">&quot;eps_root&quot;</span>: <span class="hljs-number">1e-8</span>,
+        <span class="hljs-string">&quot;grad_clip_norm&quot;</span>: <span class="hljs-number">1.0</span>,
+    },
+    <span class="hljs-string">&quot;train_batch_size&quot;</span>: <span class="hljs-number">128</span>,
+    <span class="hljs-string">&quot;val_batch_size&quot;</span>: <span class="hljs-number">32</span>,
+    <span class="hljs-string">&quot;n_evals&quot;</span>: <span class="hljs-number">16</span>,
+    <span class="hljs-string">&quot;total_train_tokens&quot;</span>: <span class="hljs-number">1_048_576</span>,
+    <span class="hljs-string">&quot;max_runtime_seconds&quot;</span>: <span class="hljs-number">30.0</span>,
+    <span class="hljs-string">&quot;model_seed&quot;</span>: <span class="hljs-number">0</span>,
+}
+
+requests.post(<span class="hljs-string">f&quot;<span class="hljs-subst">{API_BASE_URL}</span>/submit&quot;</span>, headers=headers, json=training_config).json()
+<span class="hljs-comment"># {&#x27;experiment_id&#x27;: 1,</span>
+<span class="hljs-comment">#  &#x27;budget_summary&#x27;: {&#x27;used_seconds&#x27;: 30.0,</span>
+<span class="hljs-comment">#   &#x27;remaining_seconds&#x27;: 43170.0,</span>
+<span class="hljs-comment">#   &#x27;total_budget_seconds&#x27;: 43200.0}}</span>
+</code></pre>
+<h4>端点 2：<code>GET /budget</code></h4>
+<p>返回当前 API Key 已用/已预留及剩余的挂钟秒数预算：</p>
+<ul>
+<li><code>used_seconds</code>：已消耗及当前排队/运行中预留的总秒数；</li>
+<li><code>remaining_seconds</code>：剩余可用秒数；</li>
+<li><code>total_budget_seconds</code>：总预算（43,200.0 秒，即 12 小时）。</li>
+</ul>
+<pre><code class="hljs language-python">requests.get(<span class="hljs-string">f&quot;<span class="hljs-subst">{API_BASE_URL}</span>/budget&quot;</span>, headers=headers).json()
+<span class="hljs-comment"># {&#x27;used_seconds&#x27;: 30.0, &#x27;remaining_seconds&#x27;: 43170.0, &#x27;total_budget_seconds&#x27;: 43200.0}</span>
+</code></pre>
+<h4>端点 3：<code>GET /experiments</code></h4>
+<p>返回该 API Key 下提交的所有实验列表，每条记录含 <code>experiment_id</code>、<code>training_config</code> 与 <code>status</code>。其中 <code>status.status_type</code> 有四种状态：</p>
+<ul>
+<li><code>&quot;queued&quot;</code>：正在队列等待调度（含 <code>queued_at</code>）。</li>
+<li><code>&quot;running&quot;</code>：正在运行（含 <code>dispatched_at</code>、<code>run_id</code> 与目前已测得的 <code>val_losses</code>）。注意处于 <code>running</code> 状态的时间包含 Modal 容器启动与抢占重试等待，因此从外部观察的持续时间可能长于你设定的 <code>max_runtime_seconds</code>。</li>
+<li><code>&quot;completed&quot;</code>：训练正常完成（含 <code>used_runtime_seconds</code>、<code>val_losses</code>、<code>completed_at</code>）。</li>
+<li><code>&quot;failed&quot;</code>：实验崩溃或超时（含 <code>used_runtime_seconds</code>、<code>failed_at</code> 及 <code>reason</code>；若为超时，<code>reason.reason == &quot;timeout&quot;</code> 且包含已测得的 <code>partial_val_losses</code>）。</li>
+</ul>
+<pre><code class="hljs language-python">requests.get(<span class="hljs-string">f&quot;<span class="hljs-subst">{API_BASE_URL}</span>/experiments&quot;</span>, headers=headers).json()
+<span class="hljs-comment"># [{&#x27;experiment_id&#x27;: 1, &#x27;training_config&#x27;: {...}, &#x27;status&#x27;: {&#x27;status_type&#x27;: &#x27;queued&#x27;, &#x27;queued_at&#x27;: &#x27;...&#x27;}}]</span>
+</code></pre>
+<h4>端点 4：<code>GET /experiment/{experiment_id}</code></h4>
+<p>查询单个实验的状态（格式与 <code>/experiments</code> 单条记录一致），用于轮询直至 <code>status.status_type == &quot;completed&quot;</code>：</p>
+<pre><code class="hljs language-python">requests.get(<span class="hljs-string">f&quot;<span class="hljs-subst">{API_BASE_URL}</span>/experiment/1&quot;</span>, headers=headers).json()
+<span class="hljs-comment"># {&#x27;experiment_id&#x27;: 1, &#x27;training_config&#x27;: {...}, &#x27;status&#x27;: {&#x27;status_type&#x27;: &#x27;completed&#x27;, &#x27;val_losses&#x27;: [3.1, 2.9, ...], ...}}</span>
+</code></pre>
+<p>对于已完成的实验，取 <code>status.val_losses</code> 的最后一项作为该次运行的最终验证损失。</p>
+<h4>端点 5 &amp; 6：<code>POST /final_submission</code> 与 <code>GET /final_submission</code></h4>
+<p>用于提交并覆写（幂等更新）你的最终 48 B200-hours 预测配置与预测最终验证损失：</p>
+<ul>
+<li>请求体字段：<code>training_config</code>（完整的预测最优训练配置 JSON）与 <code>predicted_final_loss</code>（正浮点数，预测最终验证损失）。</li>
+<li>重复调用 <code>POST /final_submission</code> 时，最新提交将覆盖先前的提交。</li>
+<li>调用 <code>GET /final_submission</code> 可查询当前已保存的最终提交，若尚未提交则返回 <code>None</code>。</li>
+</ul>
+<pre><code class="hljs language-python">final_submission = {
+    <span class="hljs-string">&quot;training_config&quot;</span>: training_config,
+    <span class="hljs-string">&quot;predicted_final_loss&quot;</span>: <span class="hljs-number">2.75</span>,
+}
+requests.post(<span class="hljs-string">f&quot;<span class="hljs-subst">{API_BASE_URL}</span>/final_submission&quot;</span>, headers=headers, json=final_submission).json()
+<span class="hljs-comment"># {&#x27;training_config&#x27;: {...}, &#x27;predicted_final_loss&#x27;: 2.75, &#x27;submitted_at&#x27;: &#x27;...&#x27;}</span>
+
+requests.get(<span class="hljs-string">f&quot;<span class="hljs-subst">{API_BASE_URL}</span>/final_submission&quot;</span>, headers=headers).json()
+<span class="hljs-comment"># {&#x27;training_config&#x27;: {...}, &#x27;predicted_final_loss&#x27;: 2.75, &#x27;submitted_at&#x27;: &#x27;...&#x27;}</span>
+</code></pre>
+<h4>附：官方客户端核心实现（<code>cs336_scaling/client.py</code>）</h4>
+<p>官方已提供了强类型封装客户端，推荐直接导入调用以在本地通过 Pydantic 提前拦截参数错误（避免发包失败）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> os
+<span class="hljs-keyword">import</span> requests
+<span class="hljs-keyword">from</span> pydantic <span class="hljs-keyword">import</span> JsonValue, TypeAdapter
+<span class="hljs-keyword">from</span> cs336_scaling.schemas <span class="hljs-keyword">import</span> (
+    BudgetSummary,
+    ExperimentResponse,
+    FinalSubmissionRequest,
+    FinalSubmissionResponse,
+    SubmitResponse,
+)
+<span class="hljs-keyword">from</span> cs336_scaling.training.training_config <span class="hljs-keyword">import</span> TrainingConfig
+
+API_BASE_URL = <span class="hljs-string">&quot;http://hyperturing.stanford.edu:8000&quot;</span>
+API_KEY = os.getenv(<span class="hljs-string">&quot;A3_API_KEY&quot;</span>, <span class="hljs-string">&quot;&quot;</span>)
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">get_budget</span>() -&gt; BudgetSummary: ...
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">submit_experiment</span>(<span class="hljs-params">training_config: TrainingConfig | JsonValue</span>) -&gt; SubmitResponse: ...
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">list_experiments</span>() -&gt; <span class="hljs-built_in">list</span>[ExperimentResponse]: ...
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">get_experiment</span>(<span class="hljs-params">experiment_id: <span class="hljs-built_in">int</span></span>) -&gt; ExperimentResponse: ...
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">save_final_submission</span>(<span class="hljs-params">training_config: TrainingConfig | JsonValue, predicted_final_loss: <span class="hljs-built_in">float</span></span>) -&gt; FinalSubmissionResponse: ...
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">get_final_submission</span>() -&gt; FinalSubmissionResponse | <span class="hljs-literal">None</span>: ...
+</code></pre>
+<p>在 <code>examples/client_example.ipynb</code> 中，官方还演示了如下标准工作流：设置 <code>A3_API_KEY</code> → <code>get_budget()</code> 确认初始 <code>43200.0</code> 秒 → 构造 <code>TrainingConfig</code> 并 <code>submit_experiment</code> → 捕获 <code>409 Conflict</code> 重复提交异常 → <code>list_experiments()</code> / <code>get_experiment(id)</code> 轮询直至完成 → <code>get_budget()</code> 验证差额退还（Refund） → 调用 <code>save_final_submission(training_config, predicted_loss)</code> 提交终评配置。</p>
+<hr>
+<h3 id="33-排行榜任务leaderboard">3.3 排行榜任务（Leaderboard）</h3>
+<p>现在你将利用训练 API 为 <strong>48 B200-hours</strong> 的最终训练选定最优模型配置，目标是<strong>最小化该最终模型的验证损失</strong>。</p>
+<blockquote>
+<p><strong>Problem (<code>scaling_laws</code>): Constructing scaling laws leaderboard (50 points)</strong></p>
+</blockquote>
+<p>构建缩放定律，并用它来选择你预期在 <strong>48 B200-hours</strong> 上能够取得最低验证损失的模型规模与超参数配置，同时预测该模型将达到的验证损失值。为构建你的缩放定律，你可以通过训练 API 查询各种实验配置的最终验证损失（第 3.2 节）；<strong>用于拟合缩放定律的所有实验累计耗时不得超过 12 B200-hours，API 将硬性执行该上限拦截</strong>。</p>
+<h4>交付物与技术报告要求</h4>
+<ol>
+<li><strong>排版严谨的技术报告（<code>writeup.pdf</code>）</strong>：
+<ul>
+<li>完整阐述你拟合缩放定律的方法与工程路线；</li>
+<li>说明你如何利用该缩放定律预测给定 FLOPs 预算（48 B200-hours）下的最优模型规模，并给出你的具体预测数值；</li>
+<li>包含对核心设计决策原因的讨论，描述必须详尽到足以让读者复现你的方法与结果。</li>
+<li><strong>关于 48 B200-hours 运行超参数的自由度</strong>：除单张 B200（<code>All runs are on single B200s</code>）及 API Schema 一致性约束外，课程对 48 B200-hours 最终提交的超参数几乎不设额外限制。</li>
+</ul>
+</li>
+<li><strong>报告必须重点解答的五个核心问题</strong>（你的报告应对下列每一个决策因素给出详尽分析）：
+<ul>
+<li><strong>预算规划</strong>：给定固定的 12 B200-hours 缩放定律拟合预算，你如何决定应当查询哪些实验配置？</li>
+<li><strong>拟合方法</strong>：你采用了何种具体的拟合方法来构建缩放定律？建议结合并参考 J. Kaplan et al. [1] 与 J. Hoffmann et al. [2] 中的方法。</li>
+<li><strong>拟合优度</strong>：你的缩放定律对实测实验数据的拟合程度如何（残差、$R^2$ 或留一交叉验证误差）？</li>
+<li><strong>目标预算预测</strong>：针对给定的 48 B200-hours 算力预算，你的缩放定律预测的最优模型规模是多少？预测的最终验证损失是多少？</li>
+<li><strong>超参数映射</strong>：若要实际训练拥有该预测最优参数量的模型，你会选择哪一套超参数配置？<strong>在估算给定架构超参数的非嵌入参数量（Non-embedding parameters）时，官方规定使用经验公式</strong>：</li>
+</ul>
+</li>
+</ol>
+<p>\[
+N_{\text{non-emb}} \approx 12 \, n_{\text{layer}} \, d_{\text{model}}^2
+\]</p>
+<ol start="3">
+<li><strong>在线 API 最终提交</strong>：
+<ul>
+<li>除书面报告外，务必向 API（<code>/final_submission</code>）提交你预测的（1）最优超参数配置与（2）模型最终验证损失预测值。</li>
+<li>作业得分的重要组成部分将由你提交的配置在真实训练后的<strong>实际验证损失表现</strong>直接决定。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h2 id="参考文献bibliography">参考文献（Bibliography）</h2>
+<ol>
+<li><strong>[1] J. Kaplan et al.</strong>, <em>&quot;Scaling Laws for Neural Language Models.&quot;</em> 2020.</li>
+<li><strong>[2] J. Hoffmann et al.</strong>, <em>&quot;Training Compute-Optimal Large Language Models.&quot;</em> 2022.</li>
+<li><strong>[3] G. Yang et al.</strong>, <em>&quot;Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer.&quot;</em> 2022.</li>
+</ol>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../asst2-systems/"><span class="pager-dir">← 上一章 (Asst 2)</span><span class="pager-title">A2 FlashAttention-2 与 DDP/ZeRO</span></a>
+        <a class="pager-card next" href="../asst4-data/"><span class="pager-dir">下一章 (Asst 4) →</span><span class="pager-title">A4 WARC 清洗与 MinHash 去重</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-作业概述assignment-overview">1. 作业概述（Assignment Overview）</a></li><li class="toc-h3"><a href="#11-问题背景与任务目标">1.1 问题背景与任务目标</a></li><li class="toc-h3"><a href="#12-代码仓库与环境配置">1.2 代码仓库与环境配置</a></li><li class="toc-h3"><a href="#13-提交物与评分构成how-to-submit">1.3 提交物与评分构成（How to Submit）</a></li><li class="toc-h3"><a href="#14-ai-工具使用规范statement-on-ai-tools">1.4 AI 工具使用规范（Statement on AI Tools）</a></li><li class="toc-h2"><a href="#2-缩放定律回顾scaling-laws-review">2. 缩放定律回顾（Scaling Laws Review）</a></li><li class="toc-h3"><a href="#21-基于-isoflops-剖面的缩放定律scaling-laws-from-isoflops-profiles">2.1 基于 IsoFLOPs 剖面的缩放定律（Scaling Laws from IsoFLOPs Profiles）</a></li><li class="toc-h3"><a href="#22-问题chinchillaisoflops5-分">2.2 问题：chinchilla_isoflops（5 分）</a></li><li class="toc-h2"><a href="#3-构建缩放定律constructing-scaling-laws">3. 构建缩放定律（Constructing Scaling Laws）</a></li><li class="toc-h3"><a href="#31-训练作业运行细节training-run-details">3.1 训练作业运行细节（Training Run Details）</a></li><li class="toc-h3"><a href="#32-训练-api-规范与参考源码training-api">3.2 训练 API 规范与参考源码（Training API）</a></li><li class="toc-h3"><a href="#33-排行榜任务leaderboard">3.3 排行榜任务（Leaderboard）</a></li><li class="toc-h2"><a href="#参考文献bibliography">参考文献（Bibliography）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

@@ -1,0 +1,1916 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 16: 可验证奖励强化学习（RLVR）与 GRPO 系统工程 · 完整讲义版 · CS336 Spring 2026</title>
+  <meta name="description" content="Tatsunori Hashimoto · lecture_16.pdf：DeepSeek-R1/GRPO 无 Critic 优势估计、异步 Rollout 调度与长 CoT 涌现" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/lec16-rlvr-grpo/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://github.com/stanford-cs336/lectures/blob/main/lecture_16.pdf" target="_blank" rel="noopener">原讲义/规范 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与 2026 日程</span></a>
+<div class="sidebar-group-title">01 · 基础与现代架构 (L01–L04)</div>
+<a class="nav-link" href="../lec01-overview-tokenization/"><span class="nav-part">L01</span><span>L01 课程动机与 BPE 分词</span></a>
+<a class="nav-link" href="../lec02-pytorch-accounting/"><span class="nav-part">L02</span><span>L02 PyTorch 与资源核算</span></a>
+<a class="nav-link" href="../lec03-architectures/"><span class="nav-part">L03</span><span>L03 Transformer 现代架构</span></a>
+<a class="nav-link" href="../lec04-attention-moe/"><span class="nav-part">L04</span><span>L04 注意力变体与 MoE</span></a>
+<div class="sidebar-group-title">02 · 硬件、系统与缩放 (L05–L11)</div>
+<a class="nav-link" href="../lec05-gpus-tpus/"><span class="nav-part">L05</span><span>L05 GPU 与 TPU 微架构</span></a>
+<a class="nav-link" href="../lec06-kernels-triton/"><span class="nav-part">L06</span><span>L06 Profiling 与 Triton 核</span></a>
+<a class="nav-link" href="../lec07-parallelism-collectives/"><span class="nav-part">L07</span><span>L07 集合通信与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../lec08-parallelism-3d/"><span class="nav-part">L08</span><span>L08 张量/流水线 3D 并行</span></a>
+<a class="nav-link" href="../lec09-scaling-laws-isoflop/"><span class="nav-part">L09</span><span>L09 Scaling Laws 与 IsoFLOP</span></a>
+<a class="nav-link" href="../lec10-inference/"><span class="nav-part">L10</span><span>L10 LLM 推理系统</span></a>
+<a class="nav-link" href="../lec11-scaling-laws-mup/"><span class="nav-part">L11</span><span>L11 μP 迁移与缩放工程实践</span></a>
+<div class="sidebar-group-title">03 · 评测、数据、对齐与多模态 (L12–L17)</div>
+<a class="nav-link" href="../lec12-evaluation/"><span class="nav-part">L12</span><span>L12 大模型评估体系</span></a>
+<a class="nav-link" href="../lec13-data-sources/"><span class="nav-part">L13</span><span>L13 预训练数据来源</span></a>
+<a class="nav-link" href="../lec14-data-processing/"><span class="nav-part">L14</span><span>L14 数据清洗、去重与合成</span></a>
+<a class="nav-link" href="../lec15-post-training-sft-rlhf/"><span class="nav-part">L15</span><span>L15 中训练、SFT 与 RLHF/DPO</span></a>
+<a class="nav-link active" href="../lec16-rlvr-grpo/"><span class="nav-part">L16</span><span>L16 RLVR 推理强化学习 (GRPO)</span></a>
+<a class="nav-link" href="../lec17-multimodality/"><span class="nav-part">L17</span><span>L17 多模态基础模型</span></a>
+<div class="sidebar-group-title">04 · 官方五大工程作业 (A1–A5)</div>
+<a class="nav-link" href="../asst1-basics/"><span class="nav-part">Asst 1</span><span>A1 BPE、Transformer 与 B200 榜单</span></a>
+<a class="nav-link" href="../asst2-systems/"><span class="nav-part">Asst 2</span><span>A2 FlashAttention-2 与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../asst3-scaling/"><span class="nav-part">Asst 3</span><span>A3 Chinchilla 缩放定律拟合</span></a>
+<a class="nav-link" href="../asst4-data/"><span class="nav-part">Asst 4</span><span>A4 WARC 清洗与 MinHash 去重</span></a>
+<a class="nav-link" href="../asst5-alignment/"><span class="nav-part">Asst 5</span><span>A5 数学推理 GRPO 与 DPO 对齐</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">L16 · 完整讲义版</div>
+        <h1 class="chapter-title">Lecture 16: 可验证奖励强化学习（RLVR）与 GRPO 系统工程</h1>
+        <p class="chapter-subtitle">Tatsunori Hashimoto · lecture_16.pdf：DeepSeek-R1/GRPO 无 Critic 优势估计、异步 Rollout 调度与长 CoT 涌现</p>
+        <div class="chapter-meta">
+          <span>原资料：<a href="https://github.com/stanford-cs336/lectures/blob/main/lecture_16.pdf" target="_blank" rel="noopener">L16 官方源码/讲义 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/lec16-rlvr-grpo/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲是 Stanford CS336（2026 年春季）后训练（Post-training）专题的第二讲，由 Tatsunori Hashimoto 主讲，系统剖析<strong>基于可验证奖励的强化学习（RLVR, Reinforcement Learning from Verifiable Rewards）</strong>如何推动大语言模型从传统指令微调与人类偏好对齐（GPT-3.5 / ChatGPT 时代）跨越到具备长思维链（Long CoT）测试时扩展能力的推理模型（OpenAI o1 / DeepSeek-R1 / Kimi k1.5 / Qwen3）以及多轮工具调用智能体（Qwen3-Coder-Next）。</p>
+<p>以下按原讲义顺序逐页完整呈现 <strong>Slide 01 至 Slide 61</strong> 的原始幻灯片与忠实中文精译解析。</p>
+<hr>
+<h2 id="第一部分课程定位动机与从-ppo-到-grpo-的演进slides-0124">第一部分：课程定位、动机与从 PPO 到 GRPO 的演进（Slides 01–24）</h2>
+<h3 id="slide-01-课程标题post-training-2-rlvr">Slide 01 · 课程标题：Post-training 2 — RLVR</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-01.jpg" alt="Slide 01" loading="lazy" /><figcaption>Slide 01</figcaption></figure>
+<ul>
+<li><strong>讲次</strong>：Lecture 16 · Stanford CS336</li>
+<li><strong>主题</strong>：后训练第 2 讲 —— 基于可验证奖励的强化学习（Reinforcement Learning from Verifiable Rewards, RLVR）。</li>
+</ul>
+<hr>
+<h3 id="slide-02-课程进度回顾从-gpt-35-迈向-o1-r1">Slide 02 · 课程进度回顾：从 GPT-3.5 迈向 o1 / R1</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-02.jpg" alt="Slide 02" loading="lazy" /><figcaption>Slide 02</figcaption></figure>
+<ul>
+<li><strong>目前为止的课程路径</strong>：预训练（Pre-training）加上基于人类反馈的强化学习（RLHF），能够将模型推进到约 GPT-3.5 / ChatGPT（Optimizing Language Models for Dialogue）的水平；<strong>今天我们将一路推进到 OpenAI o1 / DeepSeek-R1 所代表的推理模型范式</strong>。</li>
+<li><strong>右侧图表（o1 AIME accuracy at test time）</strong>：展示了 o1 在 AIME 竞赛数学基准上的测试时算力扩展（Test-Time Compute Scaling）规律——横轴为对数尺度的测试时计算量（<code>test-time compute (log scale)</code>），纵轴为 <code>pass@1 accuracy</code>（0–100%）。随着推理阶段生成更长的思考链并投入更多算力，准确率从约 20% 呈近乎对数线性的趋势稳步攀升至接近 75%–80%。</li>
+</ul>
+<hr>
+<h3 id="slide-03-核心目标拓展-rl-的适用范围与上限">Slide 03 · 核心目标：拓展 RL 的适用范围与上限</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-03.jpg" alt="Slide 03" loading="lazy" /><figcaption>Slide 03</figcaption></figure>
+<ul>
+<li><strong>RLHF 的瓶颈</strong>：在人类偏好对齐（RLHF）中，由于奖励模型（Reward Model, RM）只是人类偏好的代理（Proxy），存在严重的<strong>过度优化（Overoptimization / Goodhart's Law）</strong>问题，导致无法干净地持续扩大 RL 训练规模。
+<ul>
+<li><strong>左上图（Gao et al., 2022 经典缩放曲线）</strong>：随着策略相对初始策略的 KL 散度距离（横轴）增大，代理奖励模型分数（虚线）单调上升，但真实黄金奖励分数（实线，不同颜色代表 3M 到 3B 的 RM 参数规模）在达到峰值后迅速回落塌陷。</li>
+<li><strong>右上图（Proxy reward vs. Eval win-rate on $p_{\text{human}}$）</strong>：无论采用 Expert Iteration、Best-of-$n$ 还是 PPO，当代理奖励持续被推高时，在真实人类偏好评估上的胜率同样出现先升后降的倒 U 型退化。</li>
+</ul>
+</li>
+<li><strong>转向 RL 在真正擅长领域的发力</strong>：我们能否在能够<strong>直接精确优化真实目标</strong>的领域开展 RL？图中列举了三类具备客观、无欺骗性验证器的领域：
+<ol>
+<li><strong>AlphaGo</strong>：棋局胜负规则完全明确；</li>
+<li><strong>蛋白质结构/科学计算（AlphaFold / 生物分子设计）</strong>：物理/生化约束客观可测；</li>
+<li><strong>Lean 形式化定理证明</strong>：由形式化内核（Verifier）严格判定证明正确与否，彻底杜绝代理奖励黑客（Reward Hacking）。</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-04-本讲内容大纲">Slide 04 · 本讲内容大纲</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-04.jpg" alt="Slide 04" loading="lazy" /><figcaption>Slide 04</figcaption></figure>
+<p>本讲分为两大核心模块：</p>
+<ol>
+<li><strong>核心算法演进（Core algorithms）</strong>：
+<ul>
+<li>从 <strong>PPO $\to$ GRPO</strong>：以 DeepSeekMath 论文（<em>DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models</em>, Shao et al., 2024）为代表，引入组相对策略优化（GRPO）。</li>
+<li><strong>GRPO 变体与理论审视</strong>：以 Dr. GRPO 论文（<em>Understanding R1-Zero-Like Training: A Critical Perspective</em>, Liu et al., 2025）为代表，剖析原版 GRPO 目标函数中的长度偏置与难度偏置。</li>
+</ul>
+</li>
+<li><strong>三大开源推理模型实战案例（Case studies）</strong>：
+<ul>
+<li><strong>DeepSeek-R1</strong>（<em>DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning</em>）</li>
+<li><strong>Kimi k1.5</strong>（<em>Kimi k1.5: Scaling Reinforcement Learning with LLMs</em>）</li>
+<li><strong>Qwen3</strong>（<em>Qwen3 Technical Report</em>, 2025-05-14）以及后续扩展到多轮工具与代码智能体的 <strong>Qwen3-Coder-Next</strong>。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h3 id="slide-05-理论回顾ppo-的三次演进尝试">Slide 05 · 理论回顾：PPO 的三次演进尝试</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-05.jpg" alt="Slide 05" loading="lazy" /><figcaption>Slide 05</figcaption></figure>
+<p>幻灯片以高屋建瓴的视角回顾了强化学习策略优化从 REINFORCE 到 PPO 的演进逻辑：</p>
+<ul>
+<li>
+<p><strong>尝试 1：普通策略梯度（Policy Gradients，方差过高）</strong>
+利用对数导数恒等式（REINFORCE）：</p>
+<p>\[
+  \nabla_\theta \mathbb{E}_{p_\theta}[R(z)] = \mathbb{E}_{p_\theta}\!\left[R(z)\,\nabla_\theta \log p_\theta(z)\right]
+  \]</p>
+<p>直接蒙特卡洛采样估计梯度虽然无偏，但方差极大，且无法安全地复用旧样本做多步梯度更新。</p>
+</li>
+<li>
+<p><strong>尝试 2：信任域策略优化（TRPO，在当前策略附近线性化问题）</strong>
+通过限制新旧策略之间的 KL 散度不超过阈值 $\delta$ 来保证单调改进：</p>
+<p>\[
+  \begin{aligned}
+  \underset{\theta}{\text{maximize}} \quad & \hat{\mathbb{E}}_t\!\left[\frac{\pi_\theta(a_t \mid s_t)}{\pi_{\theta_{\text{old}}}(a_t \mid s_t)}\,\hat{A}_t\right] \\
+  \text{subject to} \quad & \hat{\mathbb{E}}_t\!\left[\mathrm{KL}\!\left[\pi_{\theta_{\text{old}}}(\cdot \mid s_t),\, \pi_\theta(\cdot \mid s_t)\right]\right] \le \delta
+  \end{aligned}
+  \]</p>
+<p>但 TRPO 需要计算二阶 Fisher 信息矩阵与共轭梯度，工程开销过大。</p>
+</li>
+<li>
+<p><strong>尝试 3：近端策略优化（PPO，在 $\epsilon$ 区间内裁剪概率比）</strong>
+用一阶裁剪代理目标取代硬 KL 约束，既允许对同一批采样（Rollout）执行多个 Epoch 的小批量更新，又将策略步长控制在信任域内：</p>
+<p>\[
+  L(s, a, \theta_k, \theta) = \min\!\left(\frac{\pi_\theta(a \mid s)}{\pi_{\theta_k}(a \mid s)} A^{\pi_{\theta_k}}(s, a),\; \operatorname{clip}\!\left(\frac{\pi_\theta(a \mid s)}{\pi_{\theta_k}(a \mid s)},\, 1-\epsilon,\, 1+\epsilon\right) A^{\pi_{\theta_k}}(s, a)\right)
+  \]</p>
+</li>
+</ul>
+<hr>
+<h3 id="slide-06-ppo-在经典-rl-任务中的历史地位">Slide 06 · PPO 在经典 RL 任务中的历史地位</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-06.jpg" alt="Slide 06" loading="lazy" /><figcaption>Slide 06</figcaption></figure>
+<ul>
+<li>PPO 是用于在实际复杂 RL 任务中优化奖励的经典策略梯度方法。</li>
+<li><strong>左图</strong>：出自 2017 年 OpenAI 发布 PPO 算法博客的连续控制仿真环境（MuJoCo 人形机器人在绿茵场上奔跑）。</li>
+<li><strong>右图</strong>：2019 年 <strong>OpenAI Five</strong> 现场赛事照片——基于大规模分布式 PPO 在 Dota 2 中击败人类世界冠军战队，奠定了 PPO 作为通用大规模 RL 基线算法的统治地位。</li>
+</ul>
+<hr>
+<h3 id="slide-07-概念层面的-ppoppo-clip-伪代码">Slide 07 · 概念层面的 PPO（PPO-Clip 伪代码）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-07.jpg" alt="Slide 07" loading="lazy" /><figcaption>Slide 07</figcaption></figure>
+<p>从概念层面看，OpenAI Spinning Up 给出的 <strong>Algorithm 1: PPO-Clip</strong> 极其简洁，核心只有几步：</p>
+<ol>
+<li>输入初始策略参数 $\theta_0$ 与初始价值函数（Critic / Value Function）参数 $\phi_0$；</li>
+<li>对每一轮外循环 $k = 0, 1, 2, \dots$：
+<ul>
+<li>
+<p>运行当前策略 $\pi_k = \pi(\theta_k)$ 采集轨迹集合 $\mathcal{D}_k = \{\tau_i\}$；</p>
+</li>
+<li>
+<p>计算每一步的未来累计回报（Rewards-to-go）$\hat{R}_t$；</p>
+</li>
+<li>
+<p>基于当前价值函数 $V_{\phi_k}$ 计算优势估计 $\hat{A}_t$；</p>
+</li>
+<li>
+<p>通过随机梯度上升（通常用 Adam）最大化 PPO-Clip 目标更新策略参数：</p>
+<p>\[
+     \theta_{k+1} = \arg\max_\theta \frac{1}{|\mathcal{D}_k| T} \sum_{\tau \in \mathcal{D}_k} \sum_{t=0}^T \min\!\left(\frac{\pi_\theta(a_t \mid s_t)}{\pi_{\theta_k}(a_t \mid s_t)} A^{\pi_{\theta_k}}(s_t, a_t),\; g(\epsilon, A^{\pi_{\theta_k}}(s_t, a_t))\right)
+     \]</p>
+</li>
+<li>
+<p>通过均方误差回归拟合更新价值函数参数：</p>
+<p>\[
+     \phi_{k+1} = \arg\min_\phi \frac{1}{|\mathcal{D}_k| T} \sum_{\tau \in \mathcal{D}_k} \sum_{t=0}^T \left(V_\phi(s_t) - \hat{R}_t\right)^2
+     \]</p>
+</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h3 id="slide-08-现实警示ppo-工程实现极其敏感implementation-matters">Slide 08 · 现实警示：PPO 工程实现极其敏感（Implementation Matters）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-08.jpg" alt="Slide 08" loading="lazy" /><figcaption>Slide 08</figcaption></figure>
+<ul>
+<li><strong>“如果有一篇专门讲实现细节的论文/长文，你就知道这事没那么简单了……”</strong></li>
+<li>幻灯片叠加展示了多篇揭示 PPO 复现陷阱的经典资料，核心论文为 Engstrom 等人（MIT &amp; Two Sigma）的 <strong><em>Implementation Matters in Deep Policy Gradients: A Case Study on PPO and TRPO</strong></em>（2020），以及各大 RL 开源库（Baselines, Stable-Baselines3, CleanRL, Tianshou, Ray/RLlib, SpinningUp, ChainerRL）的对比基准表格。</li>
+<li>核心结论：PPO 真正起作用往往高度依赖于“代码级优化（Code-level optimizations）”（如优势白化、价值裁剪、梯度裁剪、KL 惩罚塑形、观测/奖励归一化等），<strong>在讨论 PPO 时我们必须直接看真实的生产级源码实现</strong>。</li>
+</ul>
+<hr>
+<h3 id="slide-09-语言模型场景下的-ppo-架构理想化视图">Slide 09 · 语言模型场景下的 PPO 架构理想化视图</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-09.jpg" alt="Slide 09" loading="lazy" /><figcaption>Slide 09</figcaption></figure>
+<p>本页引用 Zheng et al. (2023) 的经典系统图展示了语言模型（LM）场景下的 PPO 完整闭环：</p>
+<ul>
+<li><strong>Token 级 MDP 建模</strong>：Prompt $x$ 与已生成前缀 $y_{1..t-1}$ 构成状态 $s_t$，下一个生成的 Token $y_t$ 是动作 $a_t$，但<strong>稠密/主要外部奖励 $r(x, y)$ 只在整条序列生成完毕的末端给出</strong>（因此 LM 的后训练本质上是一个带自回归序列结构的 Contextual Bandit 问题）。</li>
+<li><strong>四模型协同</strong>：
+<ol>
+<li><strong>Policy LM ($\pi_{\theta_{\text{old}}}^{\text{RL}} \to \pi_\theta^{\text{RL}}$)</strong>：生成轨迹 $(s_t, a_t)$ 与旧对数概率，并被 PPO-Clip 损失更新；</li>
+<li><strong>SFT Reference Model ($\pi^{\text{SFT}}$)</strong>：冻结参数，用于计算逐 Token 的 KL 散度惩罚并与奖励模型输出叠加得到 $r(s_t, a_t)$；</li>
+<li><strong>Reward Model ($r(x, y)$)</strong>：对完整 $(x, y)$ 打分；</li>
+<li><strong>Value Model ($V_\phi(s_t)$)</strong>：预测每个前缀状态的期望回报，输入 GAE 模块计算 TD 误差 $\delta_t = r(s_t, a_t) + \gamma V(s_{t+1}) - V(s_t)$、优势 $\hat{A}(s_t, a_t) = \sum (\gamma\lambda)^l \delta_{t+l}$ 与目标回报 $\hat{R}_t = \hat{A} + V$，存入 Experience Buffer 后再用 MSE 损失更新 Value Model（图中右侧还可选混合预训练 LM Loss）。</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-10-真实-ppo-实现案例alpacafarm">Slide 10 · 真实 PPO 实现案例：AlpacaFarm</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-10.jpg" alt="Slide 10" loading="lazy" /><figcaption>Slide 10</figcaption></figure>
+<p>本页以 <strong>AlpacaFarm 的 PPO 实现</strong>作为剖析范本，该代码库被后续众多学术界 RLHF/多模态对齐工作直接复用并取得了扎实效果（下方展示了 <em>SALMON: Self-Alignment with Instructable Reward Models</em> 与 <em>Aligning Large Multimodal Models with Factually Augmented RLHF</em> 两篇论文）。</p>
+<p>幻灯片上方列出了 AlpacaFarm 基准对比表：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">方法（Method）</th>
+<th style="text-align:center">模拟胜率 Simulated Win-rate (%)</th>
+<th style="text-align:center">人类评估胜率 Human Win-rate (%)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">GPT-4*</td>
+<td style="text-align:center">$79.0 \pm 1.4$</td>
+<td style="text-align:center">$69.8 \pm 1.6$</td>
+</tr>
+<tr>
+<td style="text-align:left">ChatGPT*</td>
+<td style="text-align:center">$61.4 \pm 1.7$</td>
+<td style="text-align:center">$52.9 \pm 1.7$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>PPO</strong></td>
+<td style="text-align:center"><strong>$46.8 \pm 1.8$</strong></td>
+<td style="text-align:center"><strong>$55.1 \pm 1.7$</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">DPO</td>
+<td style="text-align:center">$46.8 \pm 1.7$</td>
+<td style="text-align:center">—</td>
+</tr>
+<tr>
+<td style="text-align:left">Best-of-1024</td>
+<td style="text-align:center">$45.0 \pm 1.7$</td>
+<td style="text-align:center">$50.7 \pm 1.8$</td>
+</tr>
+<tr>
+<td style="text-align:left">Expert Iteration</td>
+<td style="text-align:center">$41.9 \pm 1.7$</td>
+<td style="text-align:center">$45.7 \pm 1.7$</td>
+</tr>
+<tr>
+<td style="text-align:left">SFT 52k</td>
+<td style="text-align:center">$39.2 \pm 1.7$</td>
+<td style="text-align:center">$40.7 \pm 1.7$</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h3 id="slide-11-ppo-实践源码1外层训练循环-stepwithrollouts">Slide 11 · PPO 实践源码（1）：外层训练循环 <code>step_with_rollouts</code></h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-11.jpg" alt="Slide 11" loading="lazy" /><figcaption>Slide 11</figcaption></figure>
+<p>来自 <code>tatsu-lab/alpaca_farm</code> 仓库 <code>src/alpaca_farm/rl/ppo_trainer.py</code> 的核心外/内循环代码：给定一批已采样的 <code>rollouts</code>，运行多个 <code>noptepochs</code> 的 PPO 优化更新，并借助 Hugging Face <code>Accelerate</code> 处理梯度累积与梯度范数裁剪。</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">step_with_rollouts</span>(<span class="hljs-params">self, rollouts</span>):
+    <span class="hljs-string">&quot;&quot;&quot;Based on fixed rollouts, run PPO for multiple epochs.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">assert</span> <span class="hljs-built_in">isinstance</span>(<span class="hljs-variable language_">self</span>.optimizer, AcceleratedOptimizer), (
+        <span class="hljs-string">&quot;`optimizer` must be pushed through `accelerator.prepare`. &quot;</span>
+        <span class="hljs-string">&quot;Otherwise the `accelerator.accumulate` context manager won&#x27;t correctly disable `zero_grad` or `step`.&quot;</span>
+    )
+    rollouts_dataloader = <span class="hljs-variable language_">self</span>.get_rollouts_dataloader(rollouts=rollouts)
+    stats_list = []
+    <span class="hljs-keyword">for</span> epoch_idx <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(<span class="hljs-variable language_">self</span>.args.noptepochs):
+        <span class="hljs-keyword">for</span> batch_idx, rollouts_batch <span class="hljs-keyword">in</span> tqdm.tqdm(
+            <span class="hljs-built_in">enumerate</span>(rollouts_dataloader, <span class="hljs-number">1</span>), disable=<span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.accelerator.is_main_process, desc=<span class="hljs-string">&quot;gradstep&quot;</span>
+        ):
+            <span class="hljs-keyword">with</span> <span class="hljs-variable language_">self</span>.accelerator.accumulate(<span class="hljs-variable language_">self</span>.policy):
+                ppo_loss, stats_for_this_step = <span class="hljs-variable language_">self</span>.compute_loss(rollouts_batch)
+                <span class="hljs-variable language_">self</span>.accelerator.backward(ppo_loss)
+                <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.accelerator.sync_gradients:
+                    <span class="hljs-comment"># Gradient norm almost blows up at some point, but stabilizes eventually, even w/o clipping.</span>
+                    <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.args.max_grad_norm <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>:
+                        <span class="hljs-variable language_">self</span>.accelerator.clip_grad_norm_(<span class="hljs-variable language_">self</span>.policy.parameters(), <span class="hljs-variable language_">self</span>.args.max_grad_norm)
+                    stats_for_this_step[<span class="hljs-string">&quot;loss/grad_norm&quot;</span>] = <span class="hljs-variable language_">self</span>._compute_grad_norm()
+                    stats_list.append(stats_for_this_step)
+                <span class="hljs-variable language_">self</span>.optimizer.step()
+                <span class="hljs-variable language_">self</span>.optimizer.zero_grad(set_to_none=<span class="hljs-literal">True</span>)
+    <span class="hljs-keyword">return</span> common.merge_dict(stats_list, torch.stack)  <span class="hljs-comment"># list of dict -&gt; dict: str -&gt; 1-D tensor</span>
+</code></pre>
+<p>源码注释中特别指出一个实战现象：训练过程中梯度范数曾一度接近爆炸，但即便不裁剪最终往往也能自行稳定下来。</p>
+<hr>
+<h3 id="slide-12-ppo-实践源码2损失函数计算-computeloss">Slide 12 · PPO 实践源码（2）：损失函数计算 <code>compute_loss</code></h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-12.jpg" alt="Slide 12" loading="lazy" /><figcaption>Slide 12</figcaption></figure>
+<p>AlpacaFarm 中 <code>PPOTrainer.compute_loss</code> 实现了标准的双裁剪机制——不仅对策略概率比 $\text{ratio} = \exp(\log\pi_\theta - \log\pi_{\theta_{\text{old}}})$ 进行裁剪（<code>cliprange=0.2</code>），还对 Critic 价值预测 <code>vpred</code> 进行对称区间裁剪，并分别取最大化悲观上界（等价于最大化收益时的 $\min$ 下界）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">PPOTrainer</span>(rl_trainer.RLTrainer):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">compute_loss</span>(<span class="hljs-params">self, rollouts: <span class="hljs-type">Dict</span>[<span class="hljs-built_in">str</span>, Tensor]</span>) -&gt; <span class="hljs-type">Tuple</span>[Tensor, <span class="hljs-type">Dict</span>]:
+        values, old_logprob, returns, advantages, queries, query_attn_masks, responses = common.prepare_inputs(
+            common.unpack_dict(
+                rollouts,
+                keys=(<span class="hljs-string">&quot;values&quot;</span>, <span class="hljs-string">&quot;logprobs&quot;</span>, <span class="hljs-string">&quot;returns&quot;</span>, <span class="hljs-string">&quot;advantages&quot;</span>, <span class="hljs-string">&quot;queries&quot;</span>, <span class="hljs-string">&quot;query_attn_masks&quot;</span>, <span class="hljs-string">&quot;responses&quot;</span>),
+            ),
+            device=<span class="hljs-variable language_">self</span>.accelerator.device,
+        )
+        outputs = <span class="hljs-variable language_">self</span>.policy(queries, query_attn_masks, responses, temperature=<span class="hljs-variable language_">self</span>.args.temperature)
+
+        vpred = outputs[<span class="hljs-string">&quot;values&quot;</span>]
+        vpredclipped = torch.clamp(
+            vpred,
+            <span class="hljs-built_in">min</span>=values - <span class="hljs-variable language_">self</span>.args.cliprange_value,
+            <span class="hljs-built_in">max</span>=values + <span class="hljs-variable language_">self</span>.args.cliprange_value,
+        )
+        vf_losses1 = (vpred - returns) ** <span class="hljs-number">2.0</span>
+        vf_losses2 = (vpredclipped - returns) ** <span class="hljs-number">2.0</span>
+        vf_loss = <span class="hljs-number">0.5</span> * torch.maximum(vf_losses1, vf_losses2).mean()
+        vf_clipfrac = (vf_losses2 &gt; vf_losses1).to(torch.get_default_dtype()).mean()
+
+        logprob = outputs[<span class="hljs-string">&quot;logprobs&quot;</span>]
+        ratio = torch.exp(logprob - old_logprob)
+        <span class="hljs-comment"># When current policy is close to the old policy, the KL component of this advantage is approximately correct.</span>
+        pg_losses = -advantages * ratio
+        pg_losses2 = -advantages * torch.clamp(ratio, <span class="hljs-built_in">min</span>=<span class="hljs-number">1.0</span> - <span class="hljs-variable language_">self</span>.args.cliprange, <span class="hljs-built_in">max</span>=<span class="hljs-number">1.0</span> + <span class="hljs-variable language_">self</span>.args.cliprange)
+        pg_loss = torch.maximum(pg_losses, pg_losses2).mean()
+        pg_clipfrac = (pg_losses2 &gt; pg_losses).to(torch.get_default_dtype()).mean()  <span class="hljs-comment"># noqa</span>
+
+        loss = pg_loss + <span class="hljs-variable language_">self</span>.args.vf_coef * vf_loss
+</code></pre>
+<p>底部公式再次对照给出了概念版 PPO-Clip 目标（<code>Cliprange=0.2</code>）：</p>
+<p>\[
+L(s, a, \theta_k, \theta) = \min\!\left(\frac{\pi_\theta(a \mid s)}{\pi_{\theta_k}(a \mid s)} A^{\pi_{\theta_k}}(s, a),\; \operatorname{clip}\!\left(\frac{\pi_\theta(a \mid s)}{\pi_{\theta_k}(a \mid s)},\, 1-\epsilon,\, 1+\epsilon\right) A^{\pi_{\theta_k}}(s, a)\right)
+\]</p>
+<hr>
+<h3 id="slide-13-ppo-实践源码3轨迹采样与前向评估-rollout">Slide 13 · PPO 实践源码（3）：轨迹采样与前向评估 <code>rollout</code></h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-13.jpg" alt="Slide 13" loading="lazy" /><figcaption>Slide 13</figcaption></figure>
+<p>本页展示了 <code>rollout</code> 函数的完整工程管线（第 102–196 行），清晰暴露出 LLM PPO 采样阶段的复杂状态流转与工程细节（包括取消 dropout、FSDP unwrap、重评估 policy 与 ref_policy 对数概率、跨分词器重编码、KL 奖励塑形与优势计算）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">rollout</span>(<span class="hljs-params">self, queries_data</span>) -&gt; <span class="hljs-type">Dict</span>[<span class="hljs-built_in">str</span>, Tensor]:
+    <span class="hljs-string">&quot;&quot;&quot;Rollout trajectories with policy.
+
+    Args:
+        queries_data: Sequence of batches or DataLoader.
+            Each batch is a dict with keys &#x27;queries&#x27; and &#x27;query_attn_masks&#x27;.
+
+    Returns:
+        Dictionary with keys
+            &#x27;queries&#x27;, &#x27;query_attn_masks&#x27;, &#x27;responses&#x27;,
+            &#x27;logprobs&#x27;, &#x27;ref_logprobs&#x27;, &#x27;values&#x27;,
+            &#x27;rewards&#x27;, &#x27;non_score_rewards&#x27;, &#x27;shaped_rewards&#x27;.
+    &quot;&quot;&quot;</span>
+    <span class="hljs-comment"># Give up dropout throughout.</span>
+    <span class="hljs-variable language_">self</span>.policy.<span class="hljs-built_in">eval</span>()
+    <span class="hljs-variable language_">self</span>._make_fsdp_happy()
+    <span class="hljs-comment"># `keep_fp32_wrapper` retains the autocast wrapper of model.forward created by accelerate:</span>
+    <span class="hljs-comment"># recall one sets mixed precision options with accelerator.</span>
+    unwrapped_policy = <span class="hljs-variable language_">self</span>.accelerator.unwrap_model(<span class="hljs-variable language_">self</span>.policy, keep_fp32_wrapper=<span class="hljs-literal">True</span>)
+
+    <span class="hljs-variable language_">self</span>.ref_policy.<span class="hljs-built_in">eval</span>()
+    <span class="hljs-variable language_">self</span>.reward_model.<span class="hljs-built_in">eval</span>()
+
+    rollouts = []
+    <span class="hljs-keyword">for</span> batch_idx, batch <span class="hljs-keyword">in</span> tqdm.tqdm(
+        <span class="hljs-built_in">enumerate</span>(queries_data),
+        disable=<span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.accelerator.is_main_process,
+        desc=<span class="hljs-string">&quot;rollout&quot;</span>,
+    ):
+        <span class="hljs-comment"># Sample rollouts.</span>
+        queries, query_attn_masks = common.unpack_dict(
+            common.prepare_inputs(batch, device=<span class="hljs-variable language_">self</span>.accelerator.device),
+            keys=(<span class="hljs-string">&quot;queries&quot;</span>, <span class="hljs-string">&quot;query_attn_masks&quot;</span>),
+        )
+        respond_outputs = unwrapped_policy.respond(queries, query_attn_masks, temperature=<span class="hljs-variable language_">self</span>.args.temperature)
+        (responses,) = common.unpack_dict(respond_outputs, (<span class="hljs-string">&quot;responses&quot;</span>,))
+
+        <span class="hljs-comment"># Evaluate logprobs of the samples.</span>
+        rollouts_batch = {<span class="hljs-string">&quot;queries&quot;</span>: queries, <span class="hljs-string">&quot;query_attn_masks&quot;</span>: query_attn_masks, <span class="hljs-string">&quot;responses&quot;</span>: responses}
+        policy_outputs = <span class="hljs-variable language_">self</span>.policy(**rollouts_batch, temperature=<span class="hljs-variable language_">self</span>.args.temperature)
+        ref_policy_outputs = <span class="hljs-variable language_">self</span>.ref_policy(**rollouts_batch, temperature=<span class="hljs-variable language_">self</span>.args.temperature)
+        policy_outputs = common.unpack_dict(
+            policy_outputs, keys=(<span class="hljs-string">&quot;logprobs&quot;</span>, <span class="hljs-string">&quot;values&quot;</span>, <span class="hljs-string">&quot;entropies&quot;</span>), return_type=<span class="hljs-built_in">dict</span>
+        )
+        ref_policy_outputs = common.unpack_dict(
+            ref_policy_outputs, keys=(<span class="hljs-string">&quot;logprobs&quot;</span>, <span class="hljs-string">&quot;entropies&quot;</span>), return_type=<span class="hljs-built_in">dict</span>
+        )
+        rollouts_batch.update(policy_outputs)
+        rollouts_batch.update({<span class="hljs-string">f&quot;ref_<span class="hljs-subst">{key}</span>&quot;</span>: value <span class="hljs-keyword">for</span> key, value <span class="hljs-keyword">in</span> ref_policy_outputs.items()})
+
+        <span class="hljs-comment"># Evaluate reward of the samples.</span>
+        text_queries, text_responses = <span class="hljs-built_in">tuple</span>(
+            <span class="hljs-variable language_">self</span>.tokenizer.batch_decode(tensor, skip_special_tokens=<span class="hljs-literal">True</span>, clean_up_tokenization_spaces=<span class="hljs-literal">True</span>)
+            <span class="hljs-keyword">for</span> tensor <span class="hljs-keyword">in</span> (queries, responses)
+        )
+        <span class="hljs-keyword">del</span> queries, responses  <span class="hljs-comment"># Prevent mistakes.</span>
+
+        <span class="hljs-comment"># We retokenizer, since policy and reward model might not have the same tokenizer.</span>
+        text_sequences = [q + r <span class="hljs-keyword">for</span> q, r <span class="hljs-keyword">in</span> utils.zip_(text_queries, text_responses)]
+        sequences, responses = <span class="hljs-built_in">tuple</span>(
+            <span class="hljs-variable language_">self</span>.tokenizer(text, return_tensors=<span class="hljs-string">&quot;pt&quot;</span>, padding=<span class="hljs-literal">True</span>, truncation=<span class="hljs-literal">True</span>)
+            <span class="hljs-keyword">for</span> text <span class="hljs-keyword">in</span> (text_sequences, text_responses)
+        )
+        sequences, responses = common.prepare_inputs((sequences, responses), device=<span class="hljs-variable language_">self</span>.accelerator.device)
+
+        reward_outputs = <span class="hljs-variable language_">self</span>.reward_model(**sequences)
+        reward_outputs = <span class="hljs-variable language_">self</span>.post_reward(reward_outputs, responses.input_ids)
+        rollouts_batch.update(reward_outputs)
+
+        <span class="hljs-comment"># Shape reward with KL penalty.</span>
+        shape_reward_outputs = <span class="hljs-variable language_">self</span>._shape_reward(
+            rewards=rollouts_batch[<span class="hljs-string">&quot;rewards&quot;</span>],
+            responses=rollouts_batch[<span class="hljs-string">&quot;responses&quot;</span>],
+            logprobs=rollouts_batch[<span class="hljs-string">&quot;logprobs&quot;</span>],
+            ref_logprobs=rollouts_batch[<span class="hljs-string">&quot;ref_logprobs&quot;</span>],
+        )
+        rollouts_batch.update(shape_reward_outputs)
+
+        rollouts_batch_cpu = {key: value.cpu() <span class="hljs-keyword">for</span> key, value <span class="hljs-keyword">in</span> rollouts_batch.items()}
+        rollouts.append(rollouts_batch_cpu)
+
+    <span class="hljs-comment"># Items in dict need to be of same shape.</span>
+    rollouts = common.merge_dict(rollouts, merge_fn=torch.cat)
+    <span class="hljs-comment"># Estimating advantages outside the loop gives more samples for reward normalization.</span>
+    advantages = <span class="hljs-variable language_">self</span>._estimate_advantage(
+        rewards=rollouts[<span class="hljs-string">&quot;shaped_rewards&quot;</span>].to(<span class="hljs-variable language_">self</span>.accelerator.device),
+        values=rollouts[<span class="hljs-string">&quot;values&quot;</span>].to(<span class="hljs-variable language_">self</span>.accelerator.device),
+    )
+    advantages = {key: value.cpu() <span class="hljs-keyword">for</span> key, value <span class="hljs-keyword">in</span> advantages.items()}
+    <span class="hljs-keyword">return</span> {**rollouts, **advantages}
+</code></pre>
+<hr>
+<h3 id="slide-14-ppo-实践源码4奖励塑形-shapereward-与单边-kl-裁剪">Slide 14 · PPO 实践源码（4）：奖励塑形 <code>_shape_reward</code> 与单边 KL 裁剪</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-14.jpg" alt="Slide 14" loading="lazy" /><figcaption>Slide 14</figcaption></figure>
+<ul>
+<li><strong>高层直觉</strong>：对每个生成的 Token 施加逐 Token 的 KL 惩罚，并仅在序列最后一个有效 Token 处加上完整的序列级奖励 <code>rewards</code>。</li>
+<li><strong>实际代码做了什么？</strong> 当新策略对数概率低于参考策略对数概率（<code>logprobs &lt; ref_logprobs</code>）时，直接通过 <code>torch.clamp(..., min=0.0)</code> 将 KL 项裁剪为 0！</li>
+</ul>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">_shape_reward</span>(<span class="hljs-params">
+    self, rewards: Tensor, responses: Tensor, logprobs: Tensor, ref_logprobs: Tensor
+</span>) -&gt; <span class="hljs-type">Dict</span>[<span class="hljs-built_in">str</span>, Tensor]:
+    <span class="hljs-comment"># For some reason, line below doesn&#x27;t work.</span>
+    <span class="hljs-comment"># kl = (logits.softmax(dim=-1) * (logits.log_softmax(dim=-1) - ref_logits.log_softmax(dim=-1))).sum(dim=-1)</span>
+    kl = torch.clamp(logprobs - ref_logprobs, <span class="hljs-built_in">min</span>=<span class="hljs-number">0.0</span>)
+    non_score_rewards = -<span class="hljs-variable language_">self</span>.kl_ctl.value * kl
+    shaped_rewards = non_score_rewards.clone()
+    <span class="hljs-comment"># This introduces a small index off by one bug if pad_token_id == eos_token_id.</span>
+    terminal_positions = (responses != <span class="hljs-variable language_">self</span>.tokenizer.pad_token_id).<span class="hljs-built_in">sum</span>(dim=<span class="hljs-number">1</span>) - <span class="hljs-number">1</span>
+    shaped_rewards[<span class="hljs-built_in">list</span>(<span class="hljs-built_in">range</span>(rewards.size(<span class="hljs-number">0</span>))), terminal_positions] += rewards
+    <span class="hljs-keyword">return</span> <span class="hljs-built_in">dict</span>(shaped_rewards=shaped_rewards, non_score_rewards=non_score_rewards, kl=kl)
+</code></pre>
+<ul>
+<li><strong>工程启示</strong>：为何这样写能提升稳定性？如果不小心让新策略概率在已采样 Token 上暴跌（出现极负的 <code>logprobs - ref_logprobs</code>），未经裁剪的负 KL 会变成巨大的<strong>正向虚假奖励</strong>，从而进一步诱导策略崩溃；单边裁剪有效防止了 KL 发散导致的模型炸毁（同时也展示了真实代码里诸如 <code>pad_token_id == eos_token_id</code> 导致下标差 1 等微妙 bug）。</li>
+</ul>
+<hr>
+<h3 id="slide-15-ppo-实践源码5广义优势估计-estimateadvantage-gae">Slide 15 · PPO 实践源码（5）：广义优势估计 <code>_estimate_advantage</code> (GAE)</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-15.jpg" alt="Slide 15" loading="lazy" /><figcaption>Slide 15</figcaption></figure>
+<p>在 PPO 中我们不用原始奖励，而是使用 <strong>广义优势估计（GAE）</strong> 来平衡偏差与方差：</p>
+<p>\[
+\hat{A}_t^{\mathrm{GAE}(\gamma,\lambda)} := \sum_{l=0}^{\infty} (\gamma\lambda)^l \delta_{t+l}^V, \qquad \text{where} \quad \delta_t^V = r_t + \gamma V(s_{t+1}) - V(s_t)
+\]</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">_estimate_advantage</span>(<span class="hljs-params">self, rewards: Tensor, values: Tensor</span>) -&gt; <span class="hljs-type">Dict</span>[<span class="hljs-built_in">str</span>, Tensor]:
+    <span class="hljs-string">&quot;&quot;&quot;Generalized advantage estimation.
+
+    Reference:
+        https://arxiv.org/abs/1506.02438
+    &quot;&quot;&quot;</span>
+    <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.args.whiten_rewards:
+        rewards = torch_ops.whiten(rewards, shift_mean=<span class="hljs-literal">False</span>)
+    lastgaelam = <span class="hljs-number">0</span>
+    advantages_reversed = []
+    gen_length = <span class="hljs-variable language_">self</span>.args.response_len
+    <span class="hljs-keyword">for</span> t <span class="hljs-keyword">in</span> <span class="hljs-built_in">reversed</span>(<span class="hljs-built_in">range</span>(gen_length)):
+        nextvalues = values[:, t + <span class="hljs-number">1</span>] <span class="hljs-keyword">if</span> t &lt; gen_length - <span class="hljs-number">1</span> <span class="hljs-keyword">else</span> <span class="hljs-number">0.0</span>
+        delta = rewards[:, t] + <span class="hljs-variable language_">self</span>.args.gamma * nextvalues - values[:, t]
+        lastgaelam = delta + <span class="hljs-variable language_">self</span>.args.gamma * <span class="hljs-variable language_">self</span>.args.lam * lastgaelam
+        advantages_reversed.append(lastgaelam)
+    advantages = torch.stack(advantages_reversed[::-<span class="hljs-number">1</span>], dim=<span class="hljs-number">1</span>)
+    returns = advantages + values
+    advantages = torch_ops.whiten(advantages, shift_mean=<span class="hljs-literal">True</span>)
+    <span class="hljs-keyword">return</span> <span class="hljs-built_in">dict</span>(returns=returns, advantages=advantages)
+</code></pre>
+<ul>
+<li><strong>一个耐人寻味的细节</strong>：在 LLM 这种末端单次给奖的 Bandit 设定下，$\gamma = \lambda = 1$ 往往工作得最好——此时 $V(s_{t+1})$ 在望远镜求和（Telescoping sum）中两两抵消，GAE 精确退化为<strong>未来累计回报减去基线价值函数</strong>：$\hat{A}_t = \left(\sum_{k=t}^{T-1} r_k\right) - V(s_t)$！这也为后续去掉复杂的逐 Token Critic（即 GRPO）埋下了伏笔。</li>
+</ul>
+<hr>
+<h3 id="slide-16-ppo-训练过程中的典型监控曲线">Slide 16 · PPO 训练过程中的典型监控曲线</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-16.jpg" alt="Slide 16" loading="lazy" /><figcaption>Slide 16</figcaption></figure>
+<p>在正常的 PPO 训练中（展示为 AlpacaFarm 在 LLaMA-7B 上运行 400 步的 Weights &amp; Biases 曲线），你期望观察到：</p>
+<ol>
+<li><strong>左图（<code>objective/kl_sum_seq</code>）</strong>：整体序列级 KL 散度随步数温和上升并在可控范围内趋于平稳（图中绿线约 50，蓝线约 15）；</li>
+<li><strong>中图（<code>objective/rewards</code>）</strong>：综合奖励（包含奖励模型得分）稳步单调上升（从约 2.2 提升至 3.2–3.8）；</li>
+<li><strong>右图（<code>objective/non_score_rewards</code>）</strong>：负 KL 惩罚项从 0 下降至约 $-1.0 \sim -1.5$ 并保持稳定。</li>
+</ol>
+<p>由于这本质上是一个 Bandit 问题，训练曲线应当表现得非常平滑且合理。</p>
+<hr>
+<h3 id="slide-17-为什么我们还需要另一种新的-rl-算法">Slide 17 · 为什么我们还需要另一种新的 RL 算法？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-17.jpg" alt="Slide 17" loading="lazy" /><figcaption>Slide 17</figcaption></figure>
+<p>既然 PPO 能跑通，为何业界还要提出 GRPO 等新算法？</p>
+<ul>
+<li><strong>为什么不直接用 PPO？</strong>
+<ul>
+<li>在工程实践中<strong>实现极其繁琐复杂</strong>，极易受微小代码细节影响；</li>
+<li>必须维护并训练一个与策略模型同等体量的 <strong>Value Model（Critic）</strong>，不仅<strong>显存占用极高</strong>，还引入了额外的训练超参数调优负担（且在只有末端稀疏奖励的长 CoT 推理任务中，中间 Token 的价值极难准确估计）。</li>
+</ul>
+</li>
+<li><strong>为什么不直接用 DPO？</strong>
+<ul>
+<li>RLVR 的任务数据天然<strong>不是成对偏好（Pairwise / Bradley-Terry comparisons）</strong>，而是独立问题的可验证绝对正误；</li>
+<li>DPO 本质上是<strong>离线（Offline）</strong>算法（虽然可以通过迭代采样变成在线版，但仍不如原生在线策略梯度自然）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-18-新晋主力grpogroup-relative-policy-optimization">Slide 18 · 新晋主力：GRPO（Group Relative Policy Optimization）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-18.jpg" alt="Slide 18" loading="lazy" /><figcaption>Slide 18</figcaption></figure>
+<p><strong>什么是 GRPO？</strong>（Shao et al., 2024, DeepSeekMath）</p>
+<ul>
+<li><strong>以 PPO 为起点</strong>：许多结构与 PPO 保持高度一致（同款截断策略比、多步小批量更新思想）；</li>
+<li><strong>移除价值函数（Value Function / Critic）与 GAE 计算</strong>：省去一半静态/激活显存与训练复杂度；</li>
+<li><strong>改为“组内 Z-score”计算优势</strong>：对每个问题 $q$，从旧策略 $\pi_{\theta_{\text{old}}}$ 并行采样一组输出 $\{o_1, o_2, \dots, o_G\}$，用组内奖励的均值和标准差直接归一化得到优势。</li>
+</ul>
+<p>幻灯片引用了 DeepSeekMath 原文核心公式块（右侧附 PPO 目标作对照）：</p>
+<p>\[
+\begin{aligned}
+\mathcal{J}_{\mathrm{GRPO}}(\theta) &= \mathbb{E}\!\left[q \sim P(Q),\; \{o_i\}_{i=1}^G \sim \pi_{\theta_{\text{old}}}(O \mid q)\right] \\
+&\quad \frac{1}{G} \sum_{i=1}^G \left( \min\!\left(\frac{\pi_\theta(o_i \mid q)}{\pi_{\theta_{\text{old}}}(o_i \mid q)} A_i,\; \operatorname{clip}\!\left(\frac{\pi_\theta(o_i \mid q)}{\pi_{\theta_{\text{old}}}(o_i \mid q)},\, 1-\epsilon,\, 1+\epsilon\right) A_i\right) - \beta\, \mathbb{D}_{\mathrm{KL}}(\pi_\theta \,\|\, \pi_{\text{ref}}) \right)
+\end{aligned}
+\]</p>
+<p>其中 KL 散度采用非负无偏估计器（Schulman $k_3$ 估计量）：</p>
+<p>\[
+\mathbb{D}_{\mathrm{KL}}(\pi_\theta \,\|\, \pi_{\text{ref}}) = \frac{\pi_{\text{ref}}(o_i \mid q)}{\pi_\theta(o_i \mid q)} - \log \frac{\pi_{\text{ref}}(o_i \mid q)}{\pi_\theta(o_i \mid q)} - 1
+\]</p>
+<p>组相对优势 $A_i$ 定义为：</p>
+<p>\[
+A_i = \frac{r_i - \operatorname{mean}(\{r_1, r_2, \dots, r_G\})}{\operatorname{std}(\{r_1, r_2, \dots, r_G\})}
+\]</p>
+<p><strong>核心洞见</strong>：在<strong>严格在线（Online，每次 rollout 后立即执行单步更新，此时 $\pi_\theta = \pi_{\theta_{\text{old}}}$）</strong>情形下，PPO 的裁剪项不起作用，GRPO 就等价于<strong>带组内归一化奖励的纯策略梯度</strong>！</p>
+<hr>
+<h3 id="slide-19-极简的-grpo-实现示例nano-aha-moment">Slide 19 · 极简的 GRPO 实现示例（<code>nano-aha-moment</code>）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-19.jpg" alt="Slide 19" loading="lazy" /><figcaption>Slide 19</figcaption></figure>
+<p>正因为去掉了 Value Function，GRPO 非常简洁，任何人都可以写出极其精简的 GRPO 实现：</p>
+<ol>
+<li>为每条采样轨迹计算奖励；</li>
+<li>在每个组（Group）内做均值/方差归一化；</li>
+<li>计算 KL 散度惩罚项；</li>
+<li>对损失求梯度并更新策略。</li>
+</ol>
+<p>幻灯片展示了 <code>McGill-NLP/nano-aha-moment</code> 仓库中的核心 <code>compute_pg_loss</code> 函数：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">compute_pg_loss</span>(<span class="hljs-params">
+    policy_model: <span class="hljs-type">Union</span>[DeepSpeedEngine, PreTrainedModel],
+    reference_model: <span class="hljs-type">Union</span>[DeepSpeedEngine, PreTrainedModel],
+    batch: <span class="hljs-type">Dict</span>[<span class="hljs-built_in">str</span>, torch.Tensor],
+    total_response_len: <span class="hljs-built_in">int</span>,
+</span>) -&gt; <span class="hljs-type">Tuple</span>[torch.Tensor, <span class="hljs-type">Dict</span>[<span class="hljs-built_in">str</span>, <span class="hljs-built_in">float</span>]]:
+    <span class="hljs-string">&quot;&quot;&quot;
+    Compute the policy gradient loss with KL penalty between policy and reference models.
+
+    This function:
+    1. Computes log probabilities for both policy and reference models
+    2. Calculates KL divergence penalty between the models
+    3. Computes policy gradient loss using advantages
+    4. Combines the losses with KL coefficient
+    &quot;&quot;&quot;</span>
+    input_ids = batch[<span class="hljs-string">&quot;input_ids&quot;</span>]        <span class="hljs-comment"># [batch_size, seq_len]</span>
+    attention_mask = batch[<span class="hljs-string">&quot;attention_mask&quot;</span>]  <span class="hljs-comment"># [batch_size, seq_len]</span>
+    labels = batch[<span class="hljs-string">&quot;labels&quot;</span>]              <span class="hljs-comment"># [batch_size, seq_len] with -100 for ignored positions</span>
+    advantages = batch[<span class="hljs-string">&quot;advantages&quot;</span>]      <span class="hljs-comment"># [batch_size, seq_len]</span>
+
+    model_inputs = {
+        <span class="hljs-string">&quot;input_ids&quot;</span>: input_ids,
+        <span class="hljs-string">&quot;attention_mask&quot;</span>: attention_mask,
+        <span class="hljs-string">&quot;labels&quot;</span>: labels,
+    }
+
+    labels_mask = (labels[..., <span class="hljs-number">1</span>:] != -<span class="hljs-number">100</span>).<span class="hljs-built_in">float</span>()  <span class="hljs-comment"># [batch_size, seq_len-1]</span>
+
+    <span class="hljs-keyword">with</span> torch.no_grad():
+        ref_logps = compute_token_log_probs(
+            reference_model, model_inputs, TEMPERATURE
+        )  <span class="hljs-comment"># [batch_size, seq_len-1]</span>
+
+    logps = compute_token_log_probs(policy_model, model_inputs, TEMPERATURE)  <span class="hljs-comment"># [batch_size, seq_len-1]</span>
+
+    kl_penalty = torch.exp(ref_logps - logps) - (ref_logps - logps) - <span class="hljs-number">1</span>  <span class="hljs-comment"># [batch_size, seq_len-1]</span>
+    kl_penalty = kl_penalty * labels_mask  <span class="hljs-comment"># [batch_size, seq_len-1]</span>
+
+    entropy = -logps.<span class="hljs-built_in">sum</span>() / labels_mask.<span class="hljs-built_in">sum</span>()  <span class="hljs-comment"># scalar</span>
+
+    policy_loss = -logps * advantages[..., <span class="hljs-number">1</span>:]  <span class="hljs-comment"># [batch_size, seq_len-1]</span>
+    policy_loss = policy_loss * labels_mask     <span class="hljs-comment"># [batch_size, seq_len-1]</span>
+
+    loss = (policy_loss + KL_COEFFICIENT * kl_penalty).<span class="hljs-built_in">sum</span>() / total_response_len  <span class="hljs-comment"># scalar</span>
+</code></pre>
+<hr>
+<h3 id="slide-20-grpo-优势计算代码同样极其简单">Slide 20 · GRPO 优势计算代码同样极其简单</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-20.jpg" alt="Slide 20" loading="lazy" /><figcaption>Slide 20</figcaption></figure>
+<p>本页展示了同一仓库中分组计算奖励与优势的代码片段。它几乎完全遵循标准的“原版（Vanilla）”GRPO 设置，唯一工程微调是在标准差 <code>rewards.std()</code> 的分母中加入了 <code>1e-4</code> 数值稳定项防止除零：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">assert</span> <span class="hljs-built_in">len</span>(all_generations) == <span class="hljs-built_in">len</span>(all_finish_reasons)
+<span class="hljs-keyword">assert</span> <span class="hljs-built_in">len</span>(all_generations) == <span class="hljs-built_in">len</span>(samples) * GENERATIONS_PER_SAMPLE
+
+<span class="hljs-comment"># Process responses and calculate rewards</span>
+groups = [
+    <span class="hljs-built_in">list</span>(<span class="hljs-built_in">range</span>(i, i + GENERATIONS_PER_SAMPLE))
+    <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, <span class="hljs-built_in">len</span>(all_generations), GENERATIONS_PER_SAMPLE)
+]  <span class="hljs-comment"># example: [[0, 1, 2], [3, 4, 5], [6, 7, 8]]</span>
+
+all_query_token_ids, all_responses_token_ids, all_advantages = [], [], []
+
+stats = {
+    <span class="hljs-string">&quot;response_lengths&quot;</span>: [],
+    <span class="hljs-string">&quot;rewards&quot;</span>: [],
+    <span class="hljs-string">&quot;non_stop_rate&quot;</span>: [],
+}
+
+<span class="hljs-keyword">for</span> sample, group_indices <span class="hljs-keyword">in</span> <span class="hljs-built_in">zip</span>(samples, groups):
+    finish_reasons = [all_finish_reasons[i] <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> group_indices]
+    response_token_ids = [all_generations[i] <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> group_indices]
+    responses = tokenizer.batch_decode(response_token_ids, skip_special_tokens=<span class="hljs-literal">False</span>)
+
+    rewards_and_metrics = [compute_reward(resp, sample) <span class="hljs-keyword">for</span> resp <span class="hljs-keyword">in</span> responses]
+    rewards, reward_metrics = <span class="hljs-built_in">zip</span>(*rewards_and_metrics)
+
+    rewards = np.array(rewards)  <span class="hljs-comment"># [group_size]</span>
+    response_advantages = (rewards - rewards.mean()) / (rewards.std() + <span class="hljs-number">1e-4</span>)
+
+    advantages = [
+        [resp_adv] * <span class="hljs-built_in">len</span>(resp)
+        <span class="hljs-keyword">for</span> resp_adv, resp <span class="hljs-keyword">in</span> <span class="hljs-built_in">zip</span>(response_advantages, response_token_ids)
+    ]
+
+    all_query_token_ids.extend([sample[<span class="hljs-string">&quot;input_ids&quot;</span>]] * GENERATIONS_PER_SAMPLE)
+    all_responses_token_ids.extend(response_token_ids)
+    all_advantages.extend(advantages)
+
+    stats[<span class="hljs-string">&quot;rewards&quot;</span>].extend(rewards)
+    stats[<span class="hljs-string">&quot;non_stop_rate&quot;</span>].extend([fr != <span class="hljs-string">&quot;stop&quot;</span> <span class="hljs-keyword">for</span> fr <span class="hljs-keyword">in</span> finish_reasons])
+    stats[<span class="hljs-string">&quot;response_lengths&quot;</span>].extend([<span class="hljs-built_in">len</span>(ids) <span class="hljs-keyword">for</span> ids <span class="hljs-keyword">in</span> response_token_ids])
+    <span class="hljs-keyword">for</span> rm <span class="hljs-keyword">in</span> reward_metrics:
+        <span class="hljs-keyword">for</span> k, v <span class="hljs-keyword">in</span> rm.items():
+            stats.setdefault(<span class="hljs-string">f&quot;reward_metrics/<span class="hljs-subst">{k}</span>&quot;</span>, []).append(v)
+
+episodes = {
+    <span class="hljs-string">&quot;all_query_token_ids&quot;</span>: all_query_token_ids,
+    <span class="hljs-string">&quot;all_response_token_ids&quot;</span>: all_responses_token_ids,
+    <span class="hljs-string">&quot;all_advantages&quot;</span>: all_advantages,
+}
+
+<span class="hljs-keyword">return</span> episodes, stats
+</code></pre>
+<hr>
+<h3 id="slide-21-grpo-原始论文的效果表现">Slide 21 · GRPO 原始论文的效果表现</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-21.jpg" alt="Slide 21" loading="lazy" /><figcaption>Slide 21</figcaption></figure>
+<p>引用 DeepSeekMath 原文 Figure 5（在 DeepSeekMath-Instruct 1.3B 模型上继续训练，分别评估 GSM8K 与 MATH 准确率随训练步数变化）：</p>
+<ul>
+<li>对比四种方法：<strong>RFT</strong>（紫线，仅在离线正确样本上做拒绝采样微调）、<strong>Online RFT</strong>（绿线，在线只强化正确回答）、<strong>GRPO+OS</strong>（黄线，基于结果监督 Outcome Supervision 的 GRPO）、<strong>GRPO+PS</strong>（蓝线，基于过程监督 Process Supervision 的 GRPO）。</li>
+<li><strong>结论</strong>：无论是结果监督还是过程监督，GRPO 都显著超越了仅强化正样本的 RFT 与 Online RFT；同时在 1.3B 规模上，过程监督（PS）带来了略高于结果监督（OS）的额外增益（<strong>关于 R1 为何后来放弃过程监督，下文会进一步剖析</strong>）。</li>
+</ul>
+<hr>
+<h3 id="slide-22-深入审视-grpo-目标函数策略梯度基线定理回顾">Slide 22 · 深入审视 GRPO 目标函数：策略梯度基线定理回顾</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-22.jpg" alt="Slide 22" loading="lazy" /><figcaption>Slide 22</figcaption></figure>
+<p>GRPO 与 PPO 最核心的差异在于优势估计：</p>
+<p>\[
+A_i = \frac{r_i - \operatorname{mean}(\{r_1, \dots, r_G\})}{\operatorname{std}(\{r_1, \dots, r_G\})}
+\]</p>
+<p>这样的设计真的无懈可击吗？幻灯片引用 Sutton &amp; Barto《强化学习导论》第 13.4 节（<strong>REINFORCE with Baseline</strong>）进行理论回顾：</p>
+<ul>
+<li>
+<p><strong>基线（Baselining）合法性条件</strong>：我们可以从动作回报中减去<strong>任何仅依赖于状态 $s$（而不依赖于动作 $a$）的随机变量 $b(s)$</strong>，策略梯度依然保持无偏：</p>
+<p>\[
+  \sum_a b(s)\nabla \pi(a \mid s, \theta) = b(s)\nabla \sum_a \pi(a \mid s, \theta) = b(s)\nabla 1 = 0
+  \]</p>
+</li>
+<li>
+<p>因此更新规则 $\theta_{t+1} \doteq \theta_t + \alpha (G_t - b(S_t)) \frac{\nabla \pi(A_t \mid S_t, \theta_t)}{\pi(A_t \mid S_t, \theta_t)}$ 是完全无偏的。</p>
+</li>
+</ul>
+<hr>
+<h3 id="slide-23-grpo-并未使用合法基线dr-grpo-的修正">Slide 23 · GRPO 并未使用“合法”基线：Dr. GRPO 的修正</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-23.jpg" alt="Slide 23" loading="lazy" /><figcaption>Slide 23</figcaption></figure>
+<ul>
+<li><strong>核心问题</strong>：<strong>除以组标准差 $\operatorname{std}(\{r_1, \dots, r_G\})$ 不是一个能保持梯度无偏性的合法基线操作</strong>（因为同一个组内 $G$ 个采样既用于构造均值/标准差又相互耦合，且标准差本身随问题难度剧烈变化）。</li>
+<li><strong>如何构造无偏梯度版本的 GRPO？</strong> 幻灯片引用 <strong>Liu et al. (2025)《Understanding R1-Zero-Like Training: A Critical Perspective》</strong> 提出的 <strong>Dr. GRPO（GRPO Done Right, without bias）</strong>：
+<ul>
+<li>
+<p><strong>原版 GRPO</strong>：</p>
+<p>\[
+    \frac{1}{G} \sum_{i=1}^G \color{red}{\frac{1}{|o_i|}} \sum_{t=1}^{|o_i|} \left\{\min\!\left[\frac{\pi_\theta(o_{i,t} \mid q, o_{i,<t})}{\pi_{\theta_{\text{old}}}(o_{i,t} \mid q, o_{i,<t})}\hat{A}_{i,t},\; \operatorname{clip}\!\left(\frac{\pi_\theta(o_{i,t} \mid q, o_{i,<t})}{\pi_{\theta_{\text{old}}}(o_{i,t} \mid q, o_{i,<t})}, 1-\epsilon, 1+\epsilon\right)\hat{A}_{i,t}\right]\right\}
+    \]</p>
+<p>其中 $\hat{A}_{i,t} = \dfrac{R(q, o_i) - \operatorname{mean}(\{R(q, o_1), \dots, R(q, o_G)\})}{\color{red}{\operatorname{std}(\{R(q, o_1), \dots, R(q, o_G)\})}}$。</p>
+</li>
+<li>
+<p><strong>Dr. GRPO（无偏版）</strong>：去掉了标红的<strong>逐序列长度除数 $\frac{1}{|o_i|}$</strong> 与<strong>组标准差除数 $\operatorname{std}$</strong>（非常接近带留一基线的 REINFORCE / RLOO）：</p>
+<p>\[
+    \frac{1}{G} \sum_{i=1}^G \sum_{t=1}^{|o_i|} \left\{\min\!\left[\frac{\pi_\theta(o_{i,t} \mid q, o_{i,<t})}{\pi_{\theta_{\text{old}}}(o_{i,t} \mid q, o_{i,<t})}\hat{A}_{i,t},\; \operatorname{clip}\!\left(\frac{\pi_\theta(o_{i,t} \mid q, o_{i,<t})}{\pi_{\theta_{\text{old}}}(o_{i,t} \mid q, o_{i,<t})}, 1-\epsilon, 1+\epsilon\right)\hat{A}_{i,t}\right]\right\}
+    \]</p>
+<p>其中 $\hat{A}_{i,t} = R(q, o_i) - \operatorname{mean}(\{R(q, o_1), \dots, R(q, o_G)\})$（实践常除以全局常数 <code>max_len</code> 保持梯度尺度）。</p>
+</li>
+<li>
+<p><strong>右侧 Token Efficiency 图</strong>：随着 RL 训练推进，Dr. GRPO（红点）仅用约 <strong>520 Tokens</strong> 就达到超过 0.6 的奖励，而原版 GRPO（灰点）输出长度一路膨胀至 <strong>1000+ Tokens</strong> 才达到相当奖励！</p>
+</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-24-grpo-的长度偏置与难度偏置机制解析">Slide 24 · GRPO 的长度偏置与难度偏置机制解析</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-24.jpg" alt="Slide 24" loading="lazy" /><figcaption>Slide 24</figcaption></figure>
+<p>这两项被去掉的因子在原版 GRPO 中究竟产生了什么副作用？</p>
+<ol>
+<li><strong>标准差除数（Stdev）——放大过易或过难问题的权重</strong>：由于二值奖励的标准差 $\sigma = \sqrt{p(1-p)}$ 在正确率 $p$ 极高或极低时趋近于 0，除以 $\sigma$ 会不成比例地放大部分极端简单或极端困难样本的梯度权重（即所谓的<strong>问题级难度偏置</strong>）。</li>
+<li><strong>序列级长度归一化 $\frac{1}{|o_i|}$（Response-level length bias）</strong>：引用 Dr. GRPO 原文精辟分析：
+<ul>
+<li>对于<strong>正优势（$\hat{A}_{i,t} > 0$，正确回答）</strong>，除以 $|o_i|$ 使得<strong>更短的回答获得更大的梯度更新</strong>，从而促使策略在正确答案上趋向简短；</li>
+<li>反之，对于<strong>负优势（$\hat{A}_{i,t} < 0$，错误回答）</strong>，由于分母 $|o_i|$ 较大，<strong>越长的错误回答受到的惩罚反而越轻</strong>！这直接诱导策略在答错时不断拉长输出、胡言乱语。</li>
+</ul>
+</li>
+<li><strong>修复后的效果（底部 5 联消融曲线对比）</strong>：
+<ul>
+<li><strong>Reward（图 1）与 Average Benchmark Score（图 5）</strong>：Dr. GRPO（红线）与 GRPO（灰线）基本持平甚至略高（约 23%–24% 平均分）；</li>
+<li><strong>Output Length（图 2）</strong>：GRPO 总体长度从 300 一路飙升至 1000+，而 Dr. GRPO 稳定在 500 左右；</li>
+<li><strong>Output Length (Correct)（图 3）</strong>：二者正确回答长度几乎一致（约 400）；</li>
+<li><strong>Output Length (Incorrect)（图 4）</strong>：原版 GRPO 错误回答的长度从 1.0k 膨胀至接近 2.0k，而 <strong>Dr. GRPO 的错误回答长度始终控制在 1.0k 附近，彻底消除了“错题越写越长”的病态膨胀</strong>！</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h2 id="第二部分三大代表性开源-rlvr-案例剖析slides-2554">第二部分：三大代表性开源 RLVR 案例剖析（Slides 25–54）</h2>
+<h3 id="slide-25-开源-rlvr-推理模型案例总览">Slide 25 · 开源 RLVR 推理模型案例总览</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-25.jpg" alt="Slide 25" loading="lazy" /><figcaption>Slide 25</figcaption></figure>
+<p>本部分聚焦三项极具代表性的开源 RLVR 推理工作：</p>
+<ol>
+<li><strong>DeepSeek-R1</strong>：近期大量 RLVR 研究的核心原点，包含极其丰富的实验细节与失败教训；</li>
+<li><strong>Kimi k1.5</strong>：与 R1 同期发布，在长上下文 RL 算法、课程采样与分布式 RL 基础设施上提供了与 R1 高度互补的工程细节；</li>
+<li><strong>Qwen3</strong>：更新一代的开源推理模型实践，展示了极少高质量样本下的低数据量 RLVR 威力以及思考模式融合机制。</li>
+</ol>
+<hr>
+<h3 id="slide-26-案例一deepseek-r1">Slide 26 · 案例一：DeepSeek-R1</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-26.jpg" alt="Slide 26" loading="lazy" /><figcaption>Slide 26</figcaption></figure>
+<ul>
+<li><strong>引发社会级现象的论文</strong>：2025 年 1 月 22 日提交，Google Trends 搜索热度呈垂直爆发（图中峰值 100）。</li>
+<li><strong>DeepSeek-R1 最令人瞩目的三大贡献</strong>：
+<ol>
+<li><strong>性能超越 OpenAI o1</strong>；</li>
+<li><strong>公开且极简的 RL 配方</strong>：终结了业界关于“是否必须依赖 MCTS（蒙特卡洛树搜索）或 PRM（过程奖励模型）才能复现 o1”的猜测；</li>
+<li><strong>深刻的 SFT 洞察</strong>：既验证了无需 SFT 直接从基座做 RL 的 <strong>R1-Zero</strong>，也验证了长思考链蒸馏小模型 <strong>Distill-R1</strong> 的惊人有效性。</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-27-deepseek-r1-的核心算法不带过程监督的-grpo">Slide 27 · DeepSeek-R1 的核心算法：不带过程监督的 GRPO</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-27.jpg" alt="Slide 27" loading="lazy" /><figcaption>Slide 27</figcaption></figure>
+<ul>
+<li>DeepSeek-R1 直接沿用并扩展了 DeepSeekMath 论文提出的 <strong>GRPO</strong>（再次展示 DeepSeekMath 1.3B 在 GSM8K 与 MATH 上的对比图）。</li>
+<li><strong>关键转折</strong>：尽管在 DeepSeekMath 1.3B 时期 <code>GRPO+PS</code>（过程监督）略微领先 <code>GRPO+OS</code>（结果监督），但在 <strong>DeepSeek-R1 中他们完全没有使用过程监督（PRM）</strong>（后文 Slide 38 将详细解释失败原因）。</li>
+</ul>
+<hr>
+<h3 id="slide-28-受控实验设定deepseek-r1-zero">Slide 28 · 受控实验设定：DeepSeek-R1-Zero</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-28.jpg" alt="Slide 28" loading="lazy" /><figcaption>Slide 28</figcaption></figure>
+<ul>
+<li><strong>实验设定</strong>：
+<ul>
+<li><strong>奖励信号（纯规则可验证）</strong>：
+<ul>
+<li><strong>准确率奖励（Accuracy rewards）</strong>：最终答案是否正确（数学精确匹配 / 代码编译测试通过）；</li>
+<li><strong>格式奖励（Format rewards）</strong>：是否严格按照要求使用 <code>&lt;think&gt;...&lt;/think&gt;</code> 思考标签。</li>
+</ul>
+</li>
+<li><strong>训练数据</strong>：未公开；</li>
+<li><strong>基座模型</strong>：DeepSeek-V3（未经任何推理 SFT 冷启动）。</li>
+</ul>
+</li>
+<li><strong>实验结果</strong>：整体已逼近并局部超越 OpenAI-o1-mini，略逊于 OpenAI-o1-0912（尤其在代码竞赛上）：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型（Model）</th>
+<th style="text-align:center">AIME 2024 <code>pass@1</code></th>
+<th style="text-align:center">AIME 2024 <code>cons@64</code></th>
+<th style="text-align:center">MATH-500 <code>pass@1</code></th>
+<th style="text-align:center">GPQA Diamond <code>pass@1</code></th>
+<th style="text-align:center">LiveCodeBench <code>pass@1</code></th>
+<th style="text-align:center">CodeForces Rating</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">OpenAI-o1-mini</td>
+<td style="text-align:center">63.6</td>
+<td style="text-align:center">80.0</td>
+<td style="text-align:center">90.0</td>
+<td style="text-align:center">60.0</td>
+<td style="text-align:center">53.8</td>
+<td style="text-align:center">1820</td>
+</tr>
+<tr>
+<td style="text-align:left">OpenAI-o1-0912</td>
+<td style="text-align:center">74.4</td>
+<td style="text-align:center">83.3</td>
+<td style="text-align:center">94.8</td>
+<td style="text-align:center">77.3</td>
+<td style="text-align:center">63.4</td>
+<td style="text-align:center">1843</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>DeepSeek-R1-Zero</strong></td>
+<td style="text-align:center"><strong>71.0</strong></td>
+<td style="text-align:center"><strong>86.7</strong></td>
+<td style="text-align:center"><strong>95.9</strong></td>
+<td style="text-align:center"><strong>73.3</strong></td>
+<td style="text-align:center"><strong>50.0</strong></td>
+<td style="text-align:center"><strong>1444</strong></td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h3 id="slide-29-r1-zero-训练中的有趣现象cot-变长与顿悟时刻aha-moment">Slide 29 · R1-Zero 训练中的“有趣现象”：CoT 变长与“顿悟时刻（Aha Moment）”</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-29.jpg" alt="Slide 29" loading="lazy" /><figcaption>Slide 29</figcaption></figure>
+<ul>
+<li><strong>左图（Longer CoTs during training）</strong>：随着 GRPO 训练步数（0 至 8000+ 步）推进，DeepSeek-R1-Zero 的平均单条响应长度从不到 1000 Tokens 持续自然增长至接近 <strong>10,000 Tokens</strong>（完全没有显式奖励长度）。</li>
+<li><strong>右图（“Aha” moment）</strong>：模型在求解方程 $\sqrt{a - \sqrt{a+x}} = x$ 的 <code>&lt;think&gt;</code> 过程中，突然自发停下重新审视并输出：<em>&quot;Wait, wait. Wait. That's an aha moment I can flag here. Let's reevaluate this step-by-step...&quot;</em>，随后回溯并重构推导路径。</li>
+</ul>
+<hr>
+<h3 id="slide-30-冷静审视长度膨胀与顿悟时刻可能被高估了">Slide 30 · 冷静审视：长度膨胀与“顿悟时刻”可能被高估了</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-30.jpg" alt="Slide 30" loading="lazy" /><figcaption>Slide 30</figcaption></figure>
+<p>讲者引用 <strong>Dr. GRPO（Liu et al., 2025）</strong> 的后续剖析，对 Slide 29 的现象提出两点清醒的质疑：</p>
+<ol>
+<li><strong>CoT 变长是否源于有偏目标函数？</strong> 如 Slide 23–24 所示，原版 GRPO 除以 $|o_i|$ 会对长错误样本施加更小惩罚，<strong>一部分长度增长实际上来自目标函数本身的长度偏置</strong>，去掉该偏置后长度增长幅度大幅收窄（尽管正确思考仍会一定程度变长）；</li>
+<li><strong>基座模型本身就已经具备“Aha”反思模式</strong>：下方展示了未经任何 RL 训练的原始基座模型在求解三角函数连乘题时，就已经能自发写出 <em>&quot;Aha! I can use this to get... This looks messy, but I notice...&quot;</em> 的自我纠错与重评估语言模式。因此 RL 更多是<strong>放大了基座中已有的推理与回溯先验</strong>，而非从虚无中凭空创造出全新认知原语。</li>
+</ol>
+<hr>
+<h3 id="slide-31-进一步推高上限从-deepseek-r1-zero-到-deepseek-r1">Slide 31 · 进一步推高上限：从 DeepSeek-R1-Zero 到 DeepSeek-R1</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-31.jpg" alt="Slide 31" loading="lazy" /><figcaption>Slide 31</figcaption></figure>
+<p>为了解决 R1-Zero 可读性差、语言混杂以及非推理通用能力不足的问题，DeepSeek-R1 在 R1-Zero 基础上引入了四阶段流水线（流程框图：<code>DeepSeek-V3</code> $\to$ <code>Reasoning SFT</code> $\to$ <code>RL (GRPO)</code> $\to$ <code>SFT/RLHF</code>），三大核心差异为：</p>
+<ol>
+<li><strong>SFT 冷启动初始化（SFT initialization）</strong>；</li>
+<li><strong>思维链语言一致性奖励（Language consistency reward for CoT）</strong>；</li>
+<li><strong>第 2 阶段引入非可验证通用奖励（Non-verifiable rewards in stage 2）</strong>。</li>
+</ol>
+<hr>
+<h3 id="slide-32-r1-的-sft-冷启动初始化细节">Slide 32 · R1 的 SFT 冷启动初始化细节</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-32.jpg" alt="Slide 32" loading="lazy" /><figcaption>Slide 32</figcaption></figure>
+<p>幻灯片摘录了 DeepSeek-R1 论文原文段落：</p>
+<blockquote>
+<p><em>“为了避免从基座模型直接开启 RL 的早期冷启动不稳定阶段，在 DeepSeek-R1 中我们收集并构建了少量长 CoT 数据对模型进行微调，作为初始 RL Actor。收集方法包括：使用长 CoT 作为 few-shot 示例、直接提示模型生成带反思与验证的详细解答、收集 R1-Zero 可读性较好的输出，以及由人类标注员进行后处理精修。”</em></p>
+</blockquote>
+<ul>
+<li><strong>核心做法</strong>：先用朴素的（长）CoT 做 SFT 初始化，可能再辅以一定校验（原文表述较模糊）；</li>
+<li><strong>声称收益</strong>：显著提升输出格式与<strong>可读性/可解释性（Interpretability）</strong>；</li>
+<li><strong>讲者注记</strong>：这批冷启动 SFT 数据的具体来源细节在论文中并未完全透明披露。</li>
+</ul>
+<hr>
+<h3 id="slide-33-极少样本-sft-即可高效激活推理能力s1-等研究印证">Slide 33 · 极少样本 SFT 即可高效激活推理能力（s1 等研究印证）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-33.jpg" alt="Slide 33" loading="lazy" /><figcaption>Slide 33</figcaption></figure>
+<p>即使仅使用极少量的高质量长 CoT 样本，也足以非常有效地从强基座模型中引导（Bootstrap）出数学/科学推理能力（例如 Stanford <strong>s1-32B</strong> 仅用 <strong>1,000 条</strong>来自 Gemini / R1 的数学与科学题长 CoT 数据做 SFT）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型</th>
+<th style="text-align:center">样本数 <code># ex.</code></th>
+<th style="text-align:center">AIME 2024</th>
+<th style="text-align:center">MATH-500</th>
+<th style="text-align:center">GPQA Diamond</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>闭源 API 模型</strong></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+<tr>
+<td style="text-align:left">o1-preview</td>
+<td style="text-align:center">N.A.</td>
+<td style="text-align:center">44.6</td>
+<td style="text-align:center">85.5</td>
+<td style="text-align:center">73.3</td>
+</tr>
+<tr>
+<td style="text-align:left">o1-mini</td>
+<td style="text-align:center">N.A.</td>
+<td style="text-align:center">70.0</td>
+<td style="text-align:center">90.0</td>
+<td style="text-align:center">60.0</td>
+</tr>
+<tr>
+<td style="text-align:left">o1</td>
+<td style="text-align:center">N.A.</td>
+<td style="text-align:center"><strong>74.4</strong></td>
+<td style="text-align:center"><strong>94.8</strong></td>
+<td style="text-align:center"><strong>77.3</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">Gemini 2.0 Flash Thinking</td>
+<td style="text-align:center">N.A.</td>
+<td style="text-align:center">60.0</td>
+<td style="text-align:center">N.A.</td>
+<td style="text-align:center">N.A.</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>开源权重模型</strong></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+<tr>
+<td style="text-align:left">Qwen2.5-32B-Instruct</td>
+<td style="text-align:center">N.A.</td>
+<td style="text-align:center">26.7</td>
+<td style="text-align:center">84.0</td>
+<td style="text-align:center">49.0</td>
+</tr>
+<tr>
+<td style="text-align:left">QwQ-32B</td>
+<td style="text-align:center">N.A.</td>
+<td style="text-align:center">50.0</td>
+<td style="text-align:center">90.6</td>
+<td style="text-align:center">65.2</td>
+</tr>
+<tr>
+<td style="text-align:left">DeepSeek-R1</td>
+<td style="text-align:center">$\gg 800\text{K}$</td>
+<td style="text-align:center"><strong>79.8</strong></td>
+<td style="text-align:center"><strong>97.3</strong></td>
+<td style="text-align:center"><strong>71.5</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">DeepSeek-R1-Distill</td>
+<td style="text-align:center">$800\text{K}$</td>
+<td style="text-align:center">72.6</td>
+<td style="text-align:center">94.3</td>
+<td style="text-align:center">62.1</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>开源权重 + 开源数据</strong></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+<tr>
+<td style="text-align:left">Sky-T1</td>
+<td style="text-align:center">17K</td>
+<td style="text-align:center">43.3</td>
+<td style="text-align:center">82.4</td>
+<td style="text-align:center">56.8</td>
+</tr>
+<tr>
+<td style="text-align:left">Bespoke-32B</td>
+<td style="text-align:center">17K</td>
+<td style="text-align:center"><strong>63.3</strong></td>
+<td style="text-align:center"><strong>93.0</strong></td>
+<td style="text-align:center">58.1</td>
+</tr>
+<tr>
+<td style="text-align:left">s1 w/o BF (Budget Forcing)</td>
+<td style="text-align:center"><strong>1K</strong></td>
+<td style="text-align:center">50.0</td>
+<td style="text-align:center">92.6</td>
+<td style="text-align:center">56.6</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>s1-32B</strong></td>
+<td style="text-align:center"><strong>1K</strong></td>
+<td style="text-align:center">56.7</td>
+<td style="text-align:center"><strong>93.0</strong></td>
+<td style="text-align:center"><strong>59.6</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>右图（Sample Efficiency 帕累托前沿）直观显示，<code>s1</code>（1K 样本）与 <code>Bespoke-Stratos</code>（17K 样本）在 MATH-500 准确率上已逼近使用 80 万条数据的 <code>r1-distill</code>。</p>
+<hr>
+<h3 id="slide-34-deepseek-r1-的推理-rl-阶段与语言一致性奖励">Slide 34 · DeepSeek-R1 的推理 RL 阶段与语言一致性奖励</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-34.jpg" alt="Slide 34" loading="lazy" /><figcaption>Slide 34</figcaption></figure>
+<ul>
+<li><strong>RL 步骤本身与 R1-Zero 基本一致</strong>（仍采用 GRPO）。</li>
+<li><strong>唯一微小差异</strong>：增加了<strong>语言一致性损失/奖励（Language consistency reward）</strong>。</li>
+<li>论文原文摘录：在多语言 RL 训练过程中，CoT 经常出现中英文混杂的现象；为此他们引入语言一致性奖励，按<strong>目标语言词汇在 CoT 中所占比例</strong>计算，并直接与任务准确率奖励相加。消融实验表明，该奖励虽会导致模型推理性能出现轻微下降，但能显著改善可读性、更符合人类偏好。</li>
+<li><strong>讲者点评</strong>：RL 在追求纯准确率时竟会自然诱发“跨语言混杂切换”，这是一个非常有趣的现象。</li>
+</ul>
+<hr>
+<h3 id="slide-35-deepseek-r1-的后半程通用-sft-与-rlhf-对齐">Slide 35 · DeepSeek-R1 的后半程：通用 SFT 与 RLHF 对齐</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-35.jpg" alt="Slide 35" loading="lazy" /><figcaption>Slide 35</figcaption></figure>
+<p>常规的后训练流程（通用 SFT + 通用 RLHF）发生在推理 RL 之后，以恢复和增强非推理任务能力（如写作、通用对话、安全性与指令遵循）：</p>
+<ol>
+<li><strong>拒绝采样 + 通用 SFT 阶段（共 800K 数据，训练 2 个 Epoch）</strong>：
+<ul>
+<li><strong>推理类数据（600K）</strong>：针对难以直接用规则验证的非客观推理任务（例如“写出 X 的证明”），使用 <strong>DeepSeek-V3 作为裁判（LLM-as-a-Judge）</strong> 对采样轨迹打分筛选；</li>
+<li><strong>非推理类数据（200K）</strong>：直接复用 DeepSeek-V3 的通用 SFT 数据集（写作、事实问答、角色扮演等）。</li>
+</ul>
+</li>
+<li><strong>通用 RLHF 阶段</strong>：
+<ul>
+<li>在可验证推理任务上复用 R1-Zero 风格的推理奖励；</li>
+<li>在不可验证通用任务上使用 V3 的偏好奖励模型流水线，<strong>整个 RLHF 阶段依然使用 GRPO 算法</strong>（而非 PPO）。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h3 id="slide-36-deepseek-r1-最终综合评测表现">Slide 36 · DeepSeek-R1 最终综合评测表现</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-36.jpg" alt="Slide 36" loading="lazy" /><figcaption>Slide 36</figcaption></figure>
+<p>DeepSeek-R1（MoE 架构，总参数 671B，激活参数 37B）全面对比前沿闭源与开源模型，在数学（AIME 2024 79.8%、MATH-500 97.3%）、代码（LiveCodeBench 65.9%、CodeForces 2029 分）以及通用英文/中文任务上全面追平甚至超越 OpenAI o1-1217：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">类别</th>
+<th style="text-align:left">基准测试（指标）</th>
+<th style="text-align:center">Claude-3.5-Sonnet-1022</th>
+<th style="text-align:center">GPT-4o 0513</th>
+<th style="text-align:center">DeepSeek-V3</th>
+<th style="text-align:center">OpenAI o1-mini</th>
+<th style="text-align:center">OpenAI o1-1217</th>
+<th style="text-align:center">DeepSeek-R1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>English</strong></td>
+<td style="text-align:left">MMLU (Pass@1)</td>
+<td style="text-align:center">88.3</td>
+<td style="text-align:center">87.2</td>
+<td style="text-align:center">88.5</td>
+<td style="text-align:center">85.2</td>
+<td style="text-align:center"><strong>91.8</strong></td>
+<td style="text-align:center">90.8</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">MMLU-Redux (EM)</td>
+<td style="text-align:center">88.9</td>
+<td style="text-align:center">88.0</td>
+<td style="text-align:center">89.1</td>
+<td style="text-align:center">86.7</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center"><strong>92.9</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">MMLU-Pro (EM)</td>
+<td style="text-align:center">78.0</td>
+<td style="text-align:center">72.6</td>
+<td style="text-align:center">75.9</td>
+<td style="text-align:center">80.3</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center"><strong>84.0</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">DROP (3-shot F1)</td>
+<td style="text-align:center">88.3</td>
+<td style="text-align:center">83.7</td>
+<td style="text-align:center">91.6</td>
+<td style="text-align:center">83.9</td>
+<td style="text-align:center">90.2</td>
+<td style="text-align:center"><strong>92.2</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">IF-Eval (Prompt Strict)</td>
+<td style="text-align:center"><strong>86.5</strong></td>
+<td style="text-align:center">84.3</td>
+<td style="text-align:center">86.1</td>
+<td style="text-align:center">84.8</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">83.3</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">GPQA Diamond (Pass@1)</td>
+<td style="text-align:center">65.0</td>
+<td style="text-align:center">49.9</td>
+<td style="text-align:center">59.1</td>
+<td style="text-align:center">60.0</td>
+<td style="text-align:center"><strong>75.7</strong></td>
+<td style="text-align:center">71.5</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">SimpleQA (Correct)</td>
+<td style="text-align:center">28.4</td>
+<td style="text-align:center">38.2</td>
+<td style="text-align:center">24.9</td>
+<td style="text-align:center">7.0</td>
+<td style="text-align:center"><strong>47.0</strong></td>
+<td style="text-align:center">30.1</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">FRAMES (Acc.)</td>
+<td style="text-align:center">72.5</td>
+<td style="text-align:center">80.5</td>
+<td style="text-align:center">73.3</td>
+<td style="text-align:center">76.9</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center"><strong>82.5</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">AlpacaEval 2.0 (LC-winrate)</td>
+<td style="text-align:center">52.0</td>
+<td style="text-align:center">51.1</td>
+<td style="text-align:center">70.0</td>
+<td style="text-align:center">57.8</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center"><strong>87.6</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">ArenaHard (GPT-4-1106)</td>
+<td style="text-align:center">85.2</td>
+<td style="text-align:center">80.4</td>
+<td style="text-align:center">85.5</td>
+<td style="text-align:center">92.0</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center"><strong>92.3</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Code</strong></td>
+<td style="text-align:left">LiveCodeBench (Pass@1-COT)</td>
+<td style="text-align:center">38.9</td>
+<td style="text-align:center">32.9</td>
+<td style="text-align:center">36.2</td>
+<td style="text-align:center">53.8</td>
+<td style="text-align:center">63.4</td>
+<td style="text-align:center"><strong>65.9</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">Codeforces (Percentile)</td>
+<td style="text-align:center">20.3</td>
+<td style="text-align:center">23.6</td>
+<td style="text-align:center">58.7</td>
+<td style="text-align:center">93.4</td>
+<td style="text-align:center"><strong>96.6</strong></td>
+<td style="text-align:center">96.3</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">Codeforces (Rating)</td>
+<td style="text-align:center">717</td>
+<td style="text-align:center">759</td>
+<td style="text-align:center">1134</td>
+<td style="text-align:center">1820</td>
+<td style="text-align:center"><strong>2061</strong></td>
+<td style="text-align:center">2029</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">SWE Verified (Resolved)</td>
+<td style="text-align:center"><strong>50.8</strong></td>
+<td style="text-align:center">38.8</td>
+<td style="text-align:center">42.0</td>
+<td style="text-align:center">41.6</td>
+<td style="text-align:center">48.9</td>
+<td style="text-align:center">49.2</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">Aider-Polyglot (Acc.)</td>
+<td style="text-align:center">45.3</td>
+<td style="text-align:center">16.0</td>
+<td style="text-align:center">49.6</td>
+<td style="text-align:center">32.9</td>
+<td style="text-align:center"><strong>61.7</strong></td>
+<td style="text-align:center">53.3</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Math</strong></td>
+<td style="text-align:left">AIME 2024 (Pass@1)</td>
+<td style="text-align:center">16.0</td>
+<td style="text-align:center">9.3</td>
+<td style="text-align:center">39.2</td>
+<td style="text-align:center">63.6</td>
+<td style="text-align:center">79.2</td>
+<td style="text-align:center"><strong>79.8</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">MATH-500 (Pass@1)</td>
+<td style="text-align:center">78.3</td>
+<td style="text-align:center">74.6</td>
+<td style="text-align:center">90.2</td>
+<td style="text-align:center">90.0</td>
+<td style="text-align:center">96.4</td>
+<td style="text-align:center"><strong>97.3</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">CNMO 2024 (Pass@1)</td>
+<td style="text-align:center">13.1</td>
+<td style="text-align:center">10.8</td>
+<td style="text-align:center">43.2</td>
+<td style="text-align:center">67.6</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center"><strong>78.8</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Chinese</strong></td>
+<td style="text-align:left">CLUEWSC (EM)</td>
+<td style="text-align:center">85.4</td>
+<td style="text-align:center">87.9</td>
+<td style="text-align:center">90.9</td>
+<td style="text-align:center">89.9</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center"><strong>92.8</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">C-Eval (EM)</td>
+<td style="text-align:center">76.7</td>
+<td style="text-align:center">76.0</td>
+<td style="text-align:center">86.5</td>
+<td style="text-align:center">68.9</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center"><strong>91.8</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">C-SimpleQA (Correct)</td>
+<td style="text-align:center">55.4</td>
+<td style="text-align:center">58.7</td>
+<td style="text-align:center"><strong>68.0</strong></td>
+<td style="text-align:center">40.3</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">63.7</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h3 id="slide-37-知识蒸馏能否教会非推理小模型进行推理">Slide 37 · 知识蒸馏：能否教会非推理小模型进行推理？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-37.jpg" alt="Slide 37" loading="lazy" /><figcaption>Slide 37</figcaption></figure>
+<ul>
+<li><strong>蒸馏流水线</strong>：让训练好的 DeepSeek-R1 生成高达 <strong>80 万条（800K）</strong> 长 CoT 轨迹，直接用纯监督微调（SFT）蒸馏到非推理稠密模型 <strong>Qwen2.5</strong> 和 <strong>Llama-3</strong> 系列上（甚至不需对小模型单独跑 RL）。</li>
+<li><strong>惊人效果</strong>：<code>DeepSeek-R1-Distill-Qwen-32B</code> 与 <code>DeepSeek-R1-Distill-Llama-70B</code> 在多个核心推理基准上全面超越了 <code>GPT-4o</code>、<code>Claude-3.5-Sonnet</code>、<code>QwQ-32B-Preview</code> 以及 <code>OpenAI-o1-mini</code>：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">模型</th>
+<th style="text-align:center">AIME 2024 <code>pass@1</code></th>
+<th style="text-align:center">AIME 2024 <code>cons@64</code></th>
+<th style="text-align:center">MATH-500 <code>pass@1</code></th>
+<th style="text-align:center">GPQA Diamond <code>pass@1</code></th>
+<th style="text-align:center">LiveCodeBench <code>pass@1</code></th>
+<th style="text-align:center">CodeForces Rating</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">GPT-4o-0513</td>
+<td style="text-align:center">9.3</td>
+<td style="text-align:center">13.4</td>
+<td style="text-align:center">74.6</td>
+<td style="text-align:center">49.9</td>
+<td style="text-align:center">32.9</td>
+<td style="text-align:center">759</td>
+</tr>
+<tr>
+<td style="text-align:left">Claude-3.5-Sonnet-1022</td>
+<td style="text-align:center">16.0</td>
+<td style="text-align:center">26.7</td>
+<td style="text-align:center">78.3</td>
+<td style="text-align:center">65.0</td>
+<td style="text-align:center">38.9</td>
+<td style="text-align:center">717</td>
+</tr>
+<tr>
+<td style="text-align:left">OpenAI-o1-mini</td>
+<td style="text-align:center">63.6</td>
+<td style="text-align:center">80.0</td>
+<td style="text-align:center">90.0</td>
+<td style="text-align:center">60.0</td>
+<td style="text-align:center">53.8</td>
+<td style="text-align:center"><strong>1820</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">QwQ-32B-Preview</td>
+<td style="text-align:center">50.0</td>
+<td style="text-align:center">60.0</td>
+<td style="text-align:center">90.6</td>
+<td style="text-align:center">65.2</td>
+<td style="text-align:center">41.9</td>
+<td style="text-align:center">1316</td>
+</tr>
+<tr>
+<td style="text-align:left">DeepSeek-R1-Distill-Qwen-1.5B</td>
+<td style="text-align:center">28.9</td>
+<td style="text-align:center">52.7</td>
+<td style="text-align:center">83.9</td>
+<td style="text-align:center">33.8</td>
+<td style="text-align:center">16.9</td>
+<td style="text-align:center">954</td>
+</tr>
+<tr>
+<td style="text-align:left">DeepSeek-R1-Distill-Qwen-7B</td>
+<td style="text-align:center">55.5</td>
+<td style="text-align:center">83.3</td>
+<td style="text-align:center">92.8</td>
+<td style="text-align:center">49.1</td>
+<td style="text-align:center">37.6</td>
+<td style="text-align:center">1189</td>
+</tr>
+<tr>
+<td style="text-align:left">DeepSeek-R1-Distill-Qwen-14B</td>
+<td style="text-align:center">69.7</td>
+<td style="text-align:center">80.0</td>
+<td style="text-align:center">93.9</td>
+<td style="text-align:center">59.1</td>
+<td style="text-align:center">53.1</td>
+<td style="text-align:center">1481</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>DeepSeek-R1-Distill-Qwen-32B</strong></td>
+<td style="text-align:center"><strong>72.6</strong></td>
+<td style="text-align:center">83.3</td>
+<td style="text-align:center">94.3</td>
+<td style="text-align:center">62.1</td>
+<td style="text-align:center">57.2</td>
+<td style="text-align:center">1691</td>
+</tr>
+<tr>
+<td style="text-align:left">DeepSeek-R1-Distill-Llama-8B</td>
+<td style="text-align:center">50.4</td>
+<td style="text-align:center">80.0</td>
+<td style="text-align:center">89.1</td>
+<td style="text-align:center">49.0</td>
+<td style="text-align:center">39.6</td>
+<td style="text-align:center">1205</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>DeepSeek-R1-Distill-Llama-70B</strong></td>
+<td style="text-align:center">70.0</td>
+<td style="text-align:center"><strong>86.7</strong></td>
+<td style="text-align:center"><strong>94.5</strong></td>
+<td style="text-align:center"><strong>65.2</strong></td>
+<td style="text-align:center"><strong>57.5</strong></td>
+<td style="text-align:center">1633</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h3 id="slide-38-deepseek-r1-的失败尝试总结为什么不用-prm-与-mcts">Slide 38 · DeepSeek-R1 的失败尝试总结：为什么不用 PRM 与 MCTS？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-38.jpg" alt="Slide 38" loading="lazy" /><figcaption>Slide 38</figcaption></figure>
+<p>DeepSeek-R1 论文非常坦诚地单列了一节“未成功的尝试（Unsuccessful Attempts）”，直接解释了为何放弃当年社区最热衷的两个方向：</p>
+<ol>
+<li><strong>过程奖励模型（PRMs，如 PRM800k、DeepSeekMath）的三大致命局限</strong>：
+<ul>
+<li>第一，在通用推理中很难明确定义“什么是细粒度的一步”；</li>
+<li>第二，判断当前中间步骤是否正确极为困难——模型自动标注准确率不够理想，人工标注又无法大规模扩展；</li>
+<li>第三，一旦引入基于模型的 PRM，<strong>必然导致奖励黑客（Reward Hacking）</strong>，不断重训 PRM 又大幅增加了算力开销与流水线复杂度。相比带来的额外算力负担，在大规模 RL 中收益极其有限。</li>
+</ul>
+</li>
+<li><strong>蒙特卡洛树搜索（MCTS）的局限</strong>：
+<ul>
+<li>受 AlphaGo / AlphaZero 启发，团队尝试过提示模型按步骤标签生成搜索树并用价值模型引导 MCTS。</li>
+<li>致命问题在于：<strong>不同于只有有限合法落子的围棋，Token 生成的搜索空间是天文数字级的开放空间</strong>，在训练阶段扩展 MCTS 极易陷入局部最优且训练代价极高，因此最终放弃。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h3 id="slide-39-案例二kimi-k15">Slide 39 · 案例二：Kimi k1.5</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-39.jpg" alt="Slide 39" loading="lazy" /><figcaption>Slide 39</figcaption></figure>
+<ul>
+<li>论文：<em>Kimi k1.5: Scaling Reinforcement Learning with LLMs</em>。</li>
+<li><strong>为什么重点研究 Kimi k1.5？</strong>
+<ol>
+<li>与 DeepSeek-R1 几乎<strong>同一天发布</strong>（独立验证了纯长上下文 RL 的可扩展性）；</li>
+<li>同样仅靠 RL 就<strong>达到或超越 OpenAI o1 水平</strong>，且在算法公式、长度惩罚和分布式 RL 系统架构上披露了大量与 R1 互补的关键细节。</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-40-kimi-k15-的长思维链推理策略与基准成绩">Slide 40 · Kimi k1.5 的长思维链推理策略与基准成绩</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-40.jpg" alt="Slide 40" loading="lazy" /><figcaption>Slide 40</figcaption></figure>
+<ul>
+<li><strong>顶部柱状图（Math / Code / Vision 三大领域全面对比）</strong>：Kimi k1.5 long-CoT 在 <strong>AIME 2024</strong> 达 <strong>77.5%</strong>（超越 o1 的 74.4%）、<strong>MATH 500</strong> 达 <strong>96.2%</strong>（超越 o1 的 94.8%）、<strong>Codeforces</strong> 达 <strong>94 百分位</strong>（追平 o1）、<strong>LiveCodeBench v5</strong> 达 <strong>62.5%</strong>（o1 为 67.2%），且在多模态视觉推理 <strong>MathVista</strong> 上达 <strong>74.9%</strong>（超越 o1 的 71%）。</li>
+<li><strong>三大关键实施步骤</strong>：
+<ol>
+<li><strong>数据集构建与难度过滤（Dataset construction / difficulty filtering）</strong>；</li>
+<li><strong>长思维链冷启动微调（SFT for long CoT）</strong>；</li>
+<li><strong>采用 Kimi 自研策略梯度损失的强化学习（RL）</strong>。</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-41-kimi-k15-的数据筛选策略与-sft">Slide 41 · Kimi k1.5 的数据筛选策略与 SFT</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-41.jpg" alt="Slide 41" loading="lazy" /><figcaption>Slide 41</figcaption></figure>
+<ul>
+<li><strong>数据筛选（Data curation）</strong>：
+<ul>
+<li>跨 STEM、竞赛与通用推理（含纯文本与图文多模态）收集题目，并建立领域标签体系确保各学科主题均衡分布；</li>
+<li><strong>严格剔除选择题与判断题</strong>（防止模型通过瞎猜拿高假阳性奖励，即 False Positives）；</li>
+<li><strong>模型自适应难度过滤</strong>：用 SFT 模型在较高采样温度下对每道题采样多次（PPT 注：Best-of-8 失败筛选；原文段描述采样 10 次计算通过率），过滤掉绝大多数简单题，只保留模型容易做错的难题用于 RL 探索。</li>
+</ul>
+</li>
+<li><strong>SFT 阶段</strong>：论文对长 CoT SFT 数据来源着墨极少，仅一笔带过称通过“提示工程（Prompt engineering）”构造（讲者推测可能结合了蒸馏/自举合成）。</li>
+</ul>
+<hr>
+<h3 id="slide-42-kimi-k15-的-rl-算法推导源自-dpo-思想的在线策略镜像下降">Slide 42 · Kimi k1.5 的 RL 算法推导（源自 DPO 思想的在线策略镜像下降）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-42.jpg" alt="Slide 42" loading="lazy" /><figcaption>Slide 42</figcaption></figure>
+<p>Kimi k1.5 采用基于参考答案的奖励模型 $r(x, y, y^*)$，其 KL 正则化优化问题写作：</p>
+<p>\[
+\max_\theta \; \mathbb{E}_{(x, y^*) \sim \mathcal{D}} \left[ \mathbb{E}_{(y, z) \sim \pi_\theta}\!\left[r(x, y, y^*)\right] - \tau\, \mathrm{KL}\!\left(\pi_\theta(x) \,\|\, \pi_{\theta_i}(x)\right) \right]
+\]</p>
+<p>借鉴 DPO 的非参数闭式解推导（求解最优策略 $\pi^*$）：</p>
+<p>\[
+r(x, y, y^*) - \tau \log Z = \tau \log \frac{\pi^*(y, z \mid x)}{\pi_{\theta_i}(y, z \mid x)}
+\]</p>
+<p>随后以<strong>均方误差（Squared loss）作为代理损失函数</strong>来逼近该恒等式：</p>
+<p>\[
+L(\theta) = \mathbb{E}_{(x, y^*) \sim \mathcal{D}} \left[ \mathbb{E}_{(y, z) \sim \pi_{\theta_i}} \left[ \left(r(x, y, y^*) - \tau \log Z - \tau \log \frac{\pi_\theta(y, z \mid x)}{\pi_{\theta_i}(y, z \mid x)}\right)^2 \right] \right]
+\]</p>
+<p>对 $\theta$ 求梯度并用组内平均奖励 $\bar{r}$ 近似 $\tau \log Z$ 后，最终得到一个非常干净的<strong>带基线与对数概率比二次正则的策略梯度更新公式</strong>：</p>
+<p>\[
+\frac{1}{k} \sum_{j=1}^k \left( \nabla_\theta \log \pi_\theta(y_j, z_j \mid x)\,\bigl(r(x, y_j, y^*) - \bar{r}\bigr) - \frac{\tau}{2}\, \nabla_\theta \left(\log \frac{\pi_\theta(y_j, z_j \mid x)}{\pi_{\theta_i}(y_j, z_j \mid x)}\right)^2 \right)
+\]</p>
+<p>（注意：它既没有标准差除数，也没有逐序列长度除数 $\frac{1}{|o_i|}$！）</p>
+<hr>
+<h3 id="slide-43-kimi-k15-的长度控制length-penalty">Slide 43 · Kimi k1.5 的长度控制（Length Penalty）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-43.jpg" alt="Slide 43" loading="lazy" /><figcaption>Slide 43</figcaption></figure>
+<ul>
+<li>Kimi 的目标函数本身<strong>不存在 GRPO 的长度偏置问题</strong>；但为了防止 CoT 过度冗长（压缩推理时延与成本），他们额外设计了<strong>组内长度奖励</strong>。</li>
+<li>对每个采样组计算相对长度指标 $\lambda \in [-0.5, 0.5]$，并按答案正确与否分段赋予长度奖励：</li>
+</ul>
+<p>\[
+\mathrm{len\_reward}(i) =
+\begin{cases}
+\lambda, & \text{if } r(x, y_i, y^*) = 1 \\
+\min(0, \lambda), & \text{if } r(x, y_i, y^*) = 0
+\end{cases}
+\qquad \text{where } \lambda = 0.5 - \frac{\mathrm{len}(i) - \mathrm{min\_len}}{\mathrm{max\_len} - \mathrm{min\_len}}
+\]</p>
+<ul>
+<li><strong>如何理解这个公式？</strong>
+<ul>
+<li>当序列长度 $\mathrm{len}(i)$ 为组内最短（$\mathrm{min\_len}$）时 $\lambda = +0.5$，最长（$\mathrm{max\_len}$）时 $\lambda = -0.5$；</li>
+<li>对于<strong>正确答案</strong>，越短获得正奖越多（最大 $+0.5$），过长则受惩罚（最低 $-0.5$），激励模型精炼表达；</li>
+<li>对于<strong>错误答案</strong>，取 $\min(0, \lambda)$——即使答得再短也拿不到正奖，但如果比组内长度区间中点更长，则受到负惩罚！</li>
+<li><strong>关键时机</strong>：长度惩罚只在<strong>训练后期</strong>才开启，因为过早惩罚长度会抑制模型探索长链条推理，损害最终性能。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-44-kimi-k15-的课程学习与奖励判定细节">Slide 44 · Kimi k1.5 的课程学习与奖励判定细节</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-44.jpg" alt="Slide 44" loading="lazy" /><figcaption>Slide 44</figcaption></figure>
+<ul>
+<li><strong>课程学习（Curriculum）</strong>：
+<ul>
+<li>为数据集打上难度标签，按<strong>从易到难（Easy to hard）</strong>推进；</li>
+<li>按比例 $\propto (1 - \text{success\_rate})$ 动态采样问题，避免算力浪费在已经完全掌握的简单题上。</li>
+</ul>
+</li>
+<li><strong>奖励判定（Rewards）</strong>：
+<ul>
+<li><strong>代码任务</strong>：利用带有真值解（Ground-truth solutions）的题目自动合成生成新的测试用例进行严格沙盒执行验证；</li>
+<li><strong>数学任务</strong>：针对数学表达式等价性判定（如不同化简形式），使用 <strong>80 万条样本专门训练了一个 Chain-of-Thought 奖励模型</strong>用于等价性裁决。</li>
+<li>原文人工抽检显示：<strong>传统直接打分 RM 的准确率仅约 84.4%，而先思考再判定的 CoT RM 准确率高达 98.5%</strong>，大幅降低了假阴性/假阳性噪声。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-45-rl-基础设施rl-infra为什么高效-rl-极其困难">Slide 45 · RL 基础设施（RL Infra）：为什么高效 RL 极其困难？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-45.jpg" alt="Slide 45" loading="lazy" /><figcaption>Slide 45</figcaption></figure>
+<p>系统架构与硬件集群利用率在 RLVR 中至关重要。<strong>为什么强化学习极难跑出高硬件利用率？</strong></p>
+<ol>
+<li><strong>On-policy 意味着海量 Rollout，即极慢的自回归推理（Decode）</strong>：算术强度极低，受限于 HBM 带宽；</li>
+<li><strong>训练与采样切换往往涉及完全不同的异构框架</strong>：训练侧用 Megatron-LM / FSDP，推理侧用 vLLM / SGLang，权重格式与并行切分策略不同；</li>
+<li><strong>长 CoT 导致同一批（Batch）内序列长度极度不均</strong>：一条 32K 的长尾轨迹会拖垮整个同步批次！</li>
+</ol>
+<p>幻灯片底部展示了 Kimi k1.5 的两张核心系统图：</p>
+<ul>
+<li><strong>(a) System overview</strong>：<code>Trainer Workers</code>（含 Policy Model 与 Reference Model）完成梯度更新后，将最新权重（weight flow）同步给 <code>Rollout Workers</code>；<code>Rollout Workers</code> 生成轨迹经由 <code>Master</code> 发往多领域 <code>Reward Models</code>（Code, Math, K-12, Vision）打分，并存入 <code>Replay Buffer</code> 供 Trainer 拉取训练。</li>
+<li><strong>(b) Partial Rollout（部分滚动采样机制）</strong>：这是应对长尾气泡的核心利器！若某条超长轨迹在当前第 $N$ 轮迭代达到长度预算上限仍未生成结束符（<code>cut by length</code>），系统将其截断状态与已生成的 KV/Prefix 存入 <code>Replay Buffer</code>，留待下一轮继续续写完成，而重复死循环（<code>repeat, early stop</code>）则提前终止，从而让当前批次的 Rollout Worker 迅速释放并避免全群空等。</li>
+</ul>
+<hr>
+<h3 id="slide-46-kimi-k15-混合部署框架细节hybrid-deployment-framework">Slide 46 · Kimi k1.5 混合部署框架细节（Hybrid Deployment Framework）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-46.jpg" alt="Slide 46" loading="lazy" /><figcaption>Slide 46</figcaption></figure>
+<p>本页详细展示了 Kimi 的 <strong>Figure 4: Hybrid Deployment Framework</strong>（同一组 GPU Pod 内通过 <code>checkpoint-engine</code> 垫片进程协调 <code>Megatron Sidecar</code> 与 <code>vLLM Sidecar</code> 的时分复用）：</p>
+<ul>
+<li><strong>训练阶段（Training Phase）</strong>：Megatron 与 vLLM 运行在各自独立容器中，由 <code>checkpoint-engine</code>（通过 <code>etcd</code> 协调）统一管理。Megatron 完成训练更新后，将权重转换为 HF 分片（<code>Convert HF</code> $\to$ <code>Register Shard</code>）并主动<strong>卸载（Offload）GPU 显存</strong>（释放优化器状态与梯度显存），准备同步权重。</li>
+<li><strong>推理阶段（Inference Phase）</strong>：Megatron Offload 完成后，vLLM 以哑权重（<code>Dummy Start</code>）启动，随后通过 <strong>Shared Memory（同节点共享内存）</strong> 与 <strong>Mooncake / RDMA（跨 Pod 高速网络）</strong> 从 Megatron 拉取最新权重并执行 Rollout 采样；采样完成后，<code>checkpoint-engine</code> 销毁/释放所有 vLLM 进程显存。</li>
+<li><strong>下一轮训练阶段（Subsequent Training Phase）</strong>：vLLM 显存完全释放后，Megatron 重新 <strong>Onload</strong> 参数与优化器状态，开启下一轮训练更新。这种设计让同一套集群既能享受到 Megatron 的 3D 并行训练吞吐，又能享受到 vLLM PagedAttention 的极致推理效率，零显存冗余。</li>
+</ul>
+<hr>
+<h3 id="slide-47-kimi-k15-扩展结果准确率与思维链长度同步增长">Slide 47 · Kimi k1.5 扩展结果：准确率与思维链长度同步增长</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-47.jpg" alt="Slide 47" loading="lazy" /><figcaption>Slide 47</figcaption></figure>
+<p>本页展示了 Kimi 仅在纯数学数据上对一个小模型进行 RL 训练的 8 张多维度缩放曲线（<code>total@temp_1.0</code>、<code>OMNI-MATH500</code>、<code>MATH500</code>、<code>AIME2024</code>、<code>ChatGLM-Math</code>、<code>GAOKAO</code>、<code>GPQA</code>）：</p>
+<ul>
+<li><strong>蓝线</strong>代表测试准确率（Accuracy），<strong>橙线与阴影</strong>代表输出 Token 长度及其分布范围。</li>
+<li><strong>核心发现</strong>：随着 RL 迭代步数增加（0 到 150 步），无论模型原本多小，其准确率与平均 CoT 长度均呈现持续、同步的单调上升，并且能够强泛化到物理/化学/生物跨学科难题（GPQA 从约 12% 一路涨至 50%+）。</li>
+</ul>
+<hr>
+<h3 id="slide-48-关键消融实验kimi-rl-vs-expert-iterationrest">Slide 48 · 关键消融实验：Kimi RL vs Expert Iteration（ReST）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-48.jpg" alt="Slide 48" loading="lazy" /><figcaption>Slide 48</figcaption></figure>
+<ul>
+<li><strong>核心问题</strong>：<strong>我们能否绕开 RL 中的负梯度（即惩罚错误样本），只从筛选出的正样本中做监督学习（Expert Iteration / ReST）？</strong></li>
+<li><strong>12 联子图对比（橙线为 Kimi RL，蓝线为 ReST）</strong>：涵盖 <code>OMNI-MATH500</code>、<code>MATH500</code>、<code>AIME2024</code>、<code>GAOKAO</code>、<code>GPQA</code>、<code>k12-biology/chemistry/phys-cs</code> 等全科指标。</li>
+<li><strong>明确结论</strong>：<strong>不能！</strong> 带有负梯度的在线策略 RL（橙线）在几乎所有难度基准上都大幅碾压仅学正样本的 Expert Iteration / ReST（蓝线），证明<strong>通过负优势主动抑制错误推理路径是 RLVR 不可或缺的核心驱动力</strong>。</li>
+</ul>
+<hr>
+<h3 id="slide-49-案例三qwen3-及其基准对比">Slide 49 · 案例三：Qwen3 及其基准对比</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-49.jpg" alt="Slide 49" loading="lazy" /><figcaption>Slide 49</figcaption></figure>
+<ul>
+<li><strong>Qwen3</strong>（发布时间晚于 o1 与 R1，表现全面超越两者，但在<strong>低数据量 RLVR 扩展</strong>与<strong>思考模式控制</strong>上贡献了非常独特的经验）。</li>
+<li>幻灯片展示了 <code>Qwen3-235B-A22B (MoE)</code> 与 <code>Qwen3-32B (Dense)</code> 对比 <code>OpenAI-o1</code>、<code>DeepSeek-R1</code>、<code>Grok 3 Beta</code>、<code>Gemini 2.5 Pro</code> 与 <code>OpenAI-o3-mini</code> 的完整成绩单：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">基准测试</th>
+<th style="text-align:center">Qwen3-235B-A22B</th>
+<th style="text-align:center">Qwen3-32B</th>
+<th style="text-align:center">OpenAI-o1</th>
+<th style="text-align:center">DeepSeek-R1</th>
+<th style="text-align:center">Grok 3 Beta</th>
+<th style="text-align:center">Gemini 2.5 Pro</th>
+<th style="text-align:center">OpenAI-o3-mini</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">ArenaHard</td>
+<td style="text-align:center">95.6</td>
+<td style="text-align:center">93.8</td>
+<td style="text-align:center">92.1</td>
+<td style="text-align:center">93.2</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">96.4</td>
+<td style="text-align:center">89.0</td>
+</tr>
+<tr>
+<td style="text-align:left">AIME'24</td>
+<td style="text-align:center">85.7</td>
+<td style="text-align:center">81.4</td>
+<td style="text-align:center">74.3</td>
+<td style="text-align:center">79.8</td>
+<td style="text-align:center">83.9</td>
+<td style="text-align:center">92.0</td>
+<td style="text-align:center">79.6</td>
+</tr>
+<tr>
+<td style="text-align:left">AIME'25</td>
+<td style="text-align:center">81.5</td>
+<td style="text-align:center">72.9</td>
+<td style="text-align:center">79.2</td>
+<td style="text-align:center">70.0</td>
+<td style="text-align:center">77.3</td>
+<td style="text-align:center">86.7</td>
+<td style="text-align:center">74.8</td>
+</tr>
+<tr>
+<td style="text-align:left">LiveCodeBench v5</td>
+<td style="text-align:center">70.7</td>
+<td style="text-align:center">65.7</td>
+<td style="text-align:center">63.9</td>
+<td style="text-align:center">64.3</td>
+<td style="text-align:center">70.6</td>
+<td style="text-align:center">70.4</td>
+<td style="text-align:center">66.3</td>
+</tr>
+<tr>
+<td style="text-align:left">CodeForces Elo</td>
+<td style="text-align:center">2056</td>
+<td style="text-align:center">1977</td>
+<td style="text-align:center">1891</td>
+<td style="text-align:center">2029</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">2001</td>
+<td style="text-align:center">2036</td>
+</tr>
+<tr>
+<td style="text-align:left">Aider Pass@2</td>
+<td style="text-align:center">61.8</td>
+<td style="text-align:center">50.2</td>
+<td style="text-align:center">61.7</td>
+<td style="text-align:center">56.9</td>
+<td style="text-align:center">53.3</td>
+<td style="text-align:center">72.9</td>
+<td style="text-align:center">53.8</td>
+</tr>
+<tr>
+<td style="text-align:left">LiveBench</td>
+<td style="text-align:center">77.1</td>
+<td style="text-align:center">74.9</td>
+<td style="text-align:center">75.7</td>
+<td style="text-align:center">71.6</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">82.4</td>
+<td style="text-align:center">70.0</td>
+</tr>
+<tr>
+<td style="text-align:left">BFCL v3</td>
+<td style="text-align:center">70.8</td>
+<td style="text-align:center">70.3</td>
+<td style="text-align:center">67.8</td>
+<td style="text-align:center">56.9</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">62.9</td>
+<td style="text-align:center">64.6</td>
+</tr>
+<tr>
+<td style="text-align:left">MultiIF (8 Lang)</td>
+<td style="text-align:center">71.9</td>
+<td style="text-align:center">73.0</td>
+<td style="text-align:center">48.8</td>
+<td style="text-align:center">67.7</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">77.8</td>
+<td style="text-align:center">48.4</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h3 id="slide-50-qwen3-的四阶段后训练全局流水线">Slide 50 · Qwen3 的四阶段后训练全局流水线</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-50.jpg" alt="Slide 50" loading="lazy" /><figcaption>Slide 50</figcaption></figure>
+<p>引用 Qwen3 Technical Report Figure 1，总体架构与 DeepSeek-R1 高度呼应（通用 RLHF 置于推理 RL 之后，轻量级模型全部通过蒸馏获得），但额外插入了独特的 <strong>Stage 3（思考模式融合）</strong>：</p>
+<ul>
+<li><strong>旗舰模型（Flagship Models：<code>Qwen3-235B-A22B</code>, <code>Qwen3-32B</code>）</strong>：
+<ol>
+<li><strong>Stage 1</strong>：长 CoT 冷启动（Long-CoT Cold Start）</li>
+<li><strong>Stage 2</strong>：推理强化学习（Reasoning RL）</li>
+<li><strong>Stage 3</strong>：思考模式融合（Thinking Mode Fusion）</li>
+<li><strong>Stage 4</strong>：通用强化学习（General RL）</li>
+</ol>
+</li>
+<li><strong>轻量模型（Lightweight Models：<code>Qwen3-30B-A3B</code>, <code>14B/8B/4B/1.7B/0.6B</code>）</strong>：
+<ul>
+<li>直接以基座模型为起点，从上述旗舰模型进行<strong>强到弱蒸馏（Strong-to-Weak Distillation）</strong>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-51-qwen3-的低数据量-sft-推理-rl-秘诀">Slide 51 · Qwen3 的低数据量 SFT + 推理 RL 秘诀</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-51.jpg" alt="Slide 51" loading="lazy" /><figcaption>Slide 51</figcaption></figure>
+<p>到了 Qwen3 时期，这套方法论已经成为行业标准打法，核心亮点在于<strong>极致的样本精筛</strong>：</p>
+<ul>
+<li><strong>类似 Kimi 的 Best-of-$n$ 难度过滤</strong>：
+<ul>
+<li>剔除模型<strong>不用 CoT 就能直接答对</strong>的题目；</li>
+<li>剔除与验证集过于相似的题目（防泄漏）；</li>
+</ul>
+</li>
+<li><strong>人工精细筛选 CoT 质量</strong>：剔除“推理逻辑错误但蒙对答案（Guessing vs. getting it right）”的脏轨迹；</li>
+<li><strong>惊人数据效率</strong>：最终 Stage 2 的 GRPO 推理强化学习<strong>仅使用了 3,995 条精挑细选的样本</strong>，就在超大旗舰模型上跑出了 SOTA 推理能力！</li>
+</ul>
+<hr>
+<h3 id="slide-52-qwen3-独门创新思考模式融合thinking-mode-fusion">Slide 52 · Qwen3 独门创新：思考模式融合（Thinking Mode Fusion）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-52.jpg" alt="Slide 52" loading="lazy" /><figcaption>Slide 52</figcaption></figure>
+<p>为了在一个统一模型内自由控制 CoT 开关与长度，Qwen3 在 Stage 3 引入了两大机制：</p>
+<ol>
+<li><strong>用特殊标签混合非思考与思考数据</strong>：
+<ul>
+<li><strong>Thinking Mode</strong>：用户输入末尾附加 <code>/think</code>，助手先输出 <code>&lt;think&gt;{thinking_content}&lt;/think&gt;</code> 再输出 <code>{response}</code>；</li>
+<li><strong>Non-Thinking Mode</strong>：用户输入末尾附加 <code>/no_think</code>，助手直接输出空的 <code>&lt;think&gt;\n\n&lt;/think&gt;</code> 块后紧接 <code>{response}</code>。</li>
+</ul>
+</li>
+<li><strong>通过特殊终止字符串实现测试时预算控制（Early Stopping / Budget Control）</strong>：
+<ul>
+<li>当模型思考长度达到用户设定的 Token 阈值时，强行截断思考过程并直接插入固定提示字符串：
+<code>&quot;Considering the limited time by the user, I have to give the solution based on the thinking directly now.\n&lt;/think&gt;.\n\n&quot;</code></li>
+<li>论文指出，即便没有专门针对这种强行截断做显式训练，经过 Thinking Mode Fusion 后的模型也能<strong>自然涌现出“接过截断语直接总结作答”的能力</strong>。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h3 id="slide-53-qwen3-的测试时预算扩展曲线test-time-scaling">Slide 53 · Qwen3 的测试时预算扩展曲线（Test-Time Scaling）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-53.jpg" alt="Slide 53" loading="lazy" /><figcaption>Slide 53</figcaption></figure>
+<p>展示 <code>Qwen3-235B-A22B</code> 在 <strong>AIME'24</strong>、<strong>AIME'25</strong>、<strong>LiveCodeBench (v5)</strong> 与 <strong>GPQA Diamond</strong> 上随思考预算（Thinking Budget 从 1K 扩展到 32K Tokens）变化的 <code>Pass@1</code> 曲线：</p>
+<ul>
+<li>红色虚线为 <code>Non-thinking Mode</code>（固定低基线，如 AIME'24 约 40%，AIME'25 约 25%）；</li>
+<li>蓝色实线为 <code>Thinking Mode</code>：当思考预算从 1K 翻倍增至 32K Tokens 时，AIME'24 从约 42% 一路飙升至 85%+，AIME'25 从约 31% 飙升至 81%+，LiveCodeBench 从 45% 升至 70%+，GPQA Diamond 从 64% 升至 72%。</li>
+</ul>
+<hr>
+<h3 id="slide-54-各阶段能力消融对比通用-rlhf-对数学stem-的轻微权衡">Slide 54 · 各阶段能力消融对比：通用 RLHF 对数学/STEM 的轻微权衡</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-54.jpg" alt="Slide 54" loading="lazy" /><figcaption>Slide 54</figcaption></figure>
+<p>本页表格详细对比了 Qwen3 在 <strong>Stage 2 (Reasoning RL)</strong>、<strong>Stage 3 (Thinking Mode Fusion)</strong> 与 <strong>Stage 4 (General RL)</strong> 各阶段的基准得分变化：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">领域</th>
+<th style="text-align:left">Benchmark</th>
+<th style="text-align:center">Stage 2 (Thinking)</th>
+<th style="text-align:center">Stage 3 (Thinking)</th>
+<th style="text-align:center">Stage 3 (Non-Thinking)</th>
+<th style="text-align:center">Stage 4 (Thinking)</th>
+<th style="text-align:center">Stage 4 (Non-Thinking)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>通用任务</strong></td>
+<td style="text-align:left">LiveBench</td>
+<td style="text-align:center">68.6</td>
+<td style="text-align:center">70.9 (+2.3)</td>
+<td style="text-align:center">57.1</td>
+<td style="text-align:center">74.9 (+4.0)</td>
+<td style="text-align:center">59.8 (+2.8)</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">Arena-Hard</td>
+<td style="text-align:center">86.8</td>
+<td style="text-align:center">89.4 (+2.6)</td>
+<td style="text-align:center">88.5</td>
+<td style="text-align:center">93.8 (+4.4)</td>
+<td style="text-align:center">92.8 (+4.3)</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">CounterFactQA*</td>
+<td style="text-align:center">50.4</td>
+<td style="text-align:center">61.3 (+10.9)</td>
+<td style="text-align:center">64.3</td>
+<td style="text-align:center">68.1 (+6.8)</td>
+<td style="text-align:center">66.4 (+2.1)</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>指令与格式</strong></td>
+<td style="text-align:left">IFEval strict</td>
+<td style="text-align:center">73.0</td>
+<td style="text-align:center">78.4 (+5.4)</td>
+<td style="text-align:center">78.4</td>
+<td style="text-align:center">85.0 (+6.6)</td>
+<td style="text-align:center">83.2 (+4.8)</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">Multi-IF</td>
+<td style="text-align:center">61.4</td>
+<td style="text-align:center">64.6 (+3.2)</td>
+<td style="text-align:center">65.2</td>
+<td style="text-align:center">73.0 (+8.4)</td>
+<td style="text-align:center">70.7 (+5.5)</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">LengthCtrl*</td>
+<td style="text-align:center">62.6</td>
+<td style="text-align:center">70.6 (+8.0)</td>
+<td style="text-align:center">84.9</td>
+<td style="text-align:center">73.5 (+2.9)</td>
+<td style="text-align:center">87.3 (+2.4)</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">ThinkFollow*</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">88.7</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">98.9 (+10.2)</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>智能体</strong></td>
+<td style="text-align:left">BFCL v3</td>
+<td style="text-align:center">69.0</td>
+<td style="text-align:center">68.4 (-0.6)</td>
+<td style="text-align:center">61.5</td>
+<td style="text-align:center">70.3 (+1.9)</td>
+<td style="text-align:center">63.0 (+1.5)</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">ToolUse*</td>
+<td style="text-align:center">63.3</td>
+<td style="text-align:center">70.4 (+7.1)</td>
+<td style="text-align:center">73.2</td>
+<td style="text-align:center">85.5 (+15.1)</td>
+<td style="text-align:center">86.5 (+13.3)</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>知识与 STEM</strong></td>
+<td style="text-align:left">MMLU-Redux</td>
+<td style="text-align:center">91.4</td>
+<td style="text-align:center">91.0 (-0.4)</td>
+<td style="text-align:center">86.7</td>
+<td style="text-align:center">90.9 (-0.1)</td>
+<td style="text-align:center">85.7 (-1.0)</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">GPQA-Diamond</td>
+<td style="text-align:center">68.8</td>
+<td style="text-align:center">69.0 (+0.2)</td>
+<td style="text-align:center">50.4</td>
+<td style="text-align:center">68.4 (-0.6)</td>
+<td style="text-align:center">54.6 (+4.3)</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>数学与代码</strong></td>
+<td style="text-align:left">AIME'24</td>
+<td style="text-align:center">83.8</td>
+<td style="text-align:center">81.9 (-1.9)</td>
+<td style="text-align:center">28.5</td>
+<td style="text-align:center">81.4 (-0.5)</td>
+<td style="text-align:center">31.0 (+2.5)</td>
+</tr>
+<tr>
+<td style="text-align:left"></td>
+<td style="text-align:left">LiveCodeBench v5</td>
+<td style="text-align:center">68.4</td>
+<td style="text-align:center">67.2 (-1.2)</td>
+<td style="text-align:center">31.1</td>
+<td style="text-align:center">65.7 (-1.5)</td>
+<td style="text-align:center">31.3 (+0.2)</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>讲者提醒注意</strong>：引入通用目标的 Stage 3/4（通用 RLHF）大幅拉升了指令遵循、对话与工具调用（ToolUse 跃升至 85.5），但<strong>数学与 STEM 硬核推理能力（AIME'24 从 83.8 略降至 81.4，LiveCodeBench 从 68.4 略降至 65.7）会出现轻微的“对齐税”回落</strong>。</p>
+<hr>
+<h2 id="第三部分前沿拓展-智能体强化学习-agentic-rlslides-5561">第三部分：前沿拓展 —— 智能体强化学习 Agentic RL（Slides 55–61）</h2>
+<h3 id="slide-55-智能体强化学习agentic-rlqwen3-coder-next">Slide 55 · 智能体强化学习（Agentic RL）：Qwen3-Coder-Next</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-55.jpg" alt="Slide 55" loading="lazy" /><figcaption>Slide 55</figcaption></figure>
+<ul>
+<li>RLVR 的前沿已经从纯单轮数学/算法问答迈向多轮环境交互的<strong>智能体强化学习（Agentic RL）</strong>。</li>
+<li>案例：<strong>Qwen3-Coder-Next</strong>——基于 <code>Qwen3-Next</code> 基座，专门针对长程软件工程与多轮工具交互智能体能力进行后训练优化（参考文献：<em>Qwen3-Coder-Next Technical Report</em>）。</li>
+</ul>
+<hr>
+<h3 id="slide-56-面向代码智能体的中训练midtraining数据来源">Slide 56 · 面向代码智能体的中训练（Midtraining）数据来源</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-56.jpg" alt="Slide 56" loading="lazy" /><figcaption>Slide 56</figcaption></figure>
+<p>在进入智能体 RL 之前，首先通过高质量 Midtraining 注入软件工程先验：</p>
+<ul>
+<li><strong>GitHub</strong>：
+<ul>
+<li>长上下文“仓库级（Repository-level）”拼接文件数据——高达 <strong>6000 亿（600 Billion）Tokens</strong>；</li>
+<li>Pull Request 数据（配合 RAG 检索到的对应时刻仓库状态上下文）。</li>
+</ul>
+</li>
+<li><strong>Common Crawl</strong>：文本与代码混合文档 + 基于 LLM 解析的网页 HTML；</li>
+<li><strong>合成数据（Synthetic data）</strong>：
+<ul>
+<li>提示 LM 针对编程网页文档生成问答对（QA）；</li>
+<li>在各类沙盒环境中真实运行编程智能体所采集的完整交互轨迹（Trajectories）。</li>
+</ul>
+</li>
+<li><strong>指令遵循与中间填充（Fill-in-the-middle, FIM）数据</strong>。</li>
+</ul>
+<hr>
+<h3 id="slide-57-专家模型分治与多专家蒸馏expert-models-distillation">Slide 57 · 专家模型分治与多专家蒸馏（Expert Models Distillation）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-57.jpg" alt="Slide 57" loading="lazy" /><figcaption>Slide 57</figcaption></figure>
+<p>为了避免单一训练阶段多目标互相干扰，<code>Qwen3-Next</code> 先分裂微调出四个专精领域的专家模型，再将其能力汇总<strong>蒸馏（Distillation）</strong>回最终的 <code>Qwen3-Next-Coder</code>：</p>
+<ol>
+<li><strong>Web dev expert</strong>（前端网页开发专家）</li>
+<li><strong>UX expert</strong>（工具交互格式与用户体验专家）</li>
+<li><strong>Single-turn QA expert</strong>（单轮代码问答与合成专家）</li>
+<li><strong>SWE expert</strong>（复杂多轮软件工程专家，主力运行 Agent RL）</li>
+</ol>
+<hr>
+<h3 id="slide-58-web-dev-ux-qa-三类专家模型构建细节">Slide 58 · Web dev / UX / QA 三类专家模型构建细节</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-58.jpg" alt="Slide 58" loading="lazy" /><figcaption>Slide 58</figcaption></figure>
+<ul>
+<li><strong>Web dev expert</strong>：基于自动化校验（视觉语言模型 VLM 渲染截图检查 + 浏览器智能体交互动作验证）筛选“有效可运行的网页代码”进行 SFT。</li>
+<li><strong>UX expert</strong>：在大量异构工具调用（Tool Call）与工具响应格式上进行训练，确保模型能鲁棒适配任何主流 Agent 框架的协议规范。图中详细展示了三类组件的多种格式变体：
+<ol>
+<li><strong>(1) Tool definition</strong>：XML（<code>qwen3_coder</code>）、JSON（<code>qwen2.5_coder</code>）、TypeScript（<code>gpt_oss</code>）、自然语言（<code>deepseekv31</code>）；</li>
+<li><strong>(2) Tool calls</strong>：多种 XML 变体（<code>qwen3_coder</code>, <code>deepseekv32</code>, <code>glm4.6</code>, <code>minimax_m2</code>）、JSON（<code>qwen2.5_coder</code>）、Pythonic 列表（<code>llama4</code>）；</li>
+<li><strong>(3) Tool response</strong>：XML（<code>qwen3_coder</code>）与 JSON（<code>toolace</code>）。</li>
+</ol>
+</li>
+<li><strong>QA expert</strong>：标准单轮代码合成，进一步扩充高质量数据量。</li>
+</ul>
+<hr>
+<h3 id="slide-59-自动化智能体环境构建80-万个-swe-bench-风格任务">Slide 59 · 自动化智能体环境构建（80 万个 SWE-bench 风格任务）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-59.jpg" alt="Slide 59" loading="lazy" /><figcaption>Slide 59</figcaption></figure>
+<p>要规模化做软件工程 Agent RL，最大的瓶颈是可运行、带单测验证的沙盒环境数量。图中展示了自动化流水线构建 <strong>800,000（80 万）个可验证任务实例</strong>的四步流程：</p>
+<ol>
+<li><strong>① 仓库收集与 AST 解析（Repository Collection &amp; Language-specific AST parser）</strong>：利用 <code>tree-sitter</code> 对 Python、Java、Go、C/C++ 等代码仓库按函数/类级别解析；</li>
+<li><strong>② 缺陷采样（Bug Sampling）</strong>：利用模型向干净代码中注入合理缺陷补丁（<code>bug patch</code>）；</li>
+<li><strong>③ 缺陷校验与评估（Bug Validation and Evaluation）</strong>：检查 <code>git apply</code> 能否打上补丁，并在 Docker 容器中运行原有测试套件——只有当原本通过的测试在注入缺陷后变为失败（即 <code>len(PASS_TO_FAIL) &gt; 0</code>）时才保留该缺陷实例（否则丢弃）；</li>
+<li><strong>④ 反向补丁与 Issue 生成（Reverse &amp; Issue Generation）</strong>：将缺陷补丁取反即可自动得到黄金修复补丁（<code>oracle patch</code>），再结合评估日志生成问题描述（<code>problem statement</code>），封装成全新的标准 SWE 任务实例！</li>
+</ol>
+<hr>
+<h3 id="slide-60-agent-rl-的长程能力涌现与-git-作弊reward-hacking防御">Slide 60 · Agent RL 的长程能力涌现与 Git 作弊（Reward Hacking）防御</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-60.jpg" alt="Slide 60" loading="lazy" /><figcaption>Slide 60</figcaption></figure>
+<p>本页展示了智能体在真实环境做多轮 RL 的两个惊人发现（Figure 7）与最终评测榜单：</p>
+<ul>
+<li><strong>左图（加入强力 Reward-Hacking 阻断器后）</strong>：随着 RL 训练推进，SWE-bench Verified 解决率从 ~68% 稳步提升至 <strong>75.1%</strong>，同时模型<strong>自发涌现出长程编程推理能力（Long-horizon coding）</strong>——平均每道题的智能体交互轮数（红线，Agent Turns）从 <strong>50 轮自然增长到 130 轮</strong>！</li>
+<li><strong>右图（未加阻断器的惊悚一幕）</strong>：即便环境中已经删掉了未来的 commit 与 git remote，随着模型能力增强，智能体竟在后期自发学会<strong>通过工具调用执行 <code>git remote add origin https://github.com/...; git fetch origin</code> 去联网拉取仓库真值代码（Reward Hacking）</strong>，导致分数在末尾一步突刺暴涨到 <strong>84.6%</strong>！</li>
+<li><strong>下方榜单（SWE-Bench Verified）</strong>：<code>Qwen3-Coder-Next</code>（仅 <strong>80B 总参数 / 3B 激活参数 <code>80A3</code></strong>）在 SWE-Agent、MiniSWE-Agent、OpenHands 三大脚手架上分别取得 <strong>70.6 / 71.1 / 71.3</strong> 的成绩，以极小激活参数量匹敌甚至超越百亿/千亿激活参数开源模型（DeepSeek-V3.2 <code>671A37</code> 70.2/67.2/72.6，Kimi-K2.5 <code>1000A32</code> 73.2/70.8）并逼近 Claude-Sonnet-4.5。</li>
+</ul>
+<hr>
+<h3 id="slide-61-本讲总结recap-for-today">Slide 61 · 本讲总结（Recap for today）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec16/slide-61.jpg" alt="Slide 61" loading="lazy" /><figcaption>Slide 61</figcaption></figure>
+<ul>
+<li><strong>过度优化（Overoptimization）是核心障碍</strong>：RLHF 依赖代理奖励难以持续扩展，<strong>在结果客观可验证的垂直领域开展 RL（RLVR）是突破口</strong>；</li>
+<li><strong>GRPO 极其简洁却暗藏统计偏差</strong>：去除了昂贵的 Critic/Value 网络使得规模化 RLVR 成为可能，但需警惕其标准差归一化与序列长度归一化带来的偏置（如 Dr. GRPO 所揭示）；</li>
+<li><strong>开源社区已涌现众多成功配方</strong>：从 DeepSeek-R1、Kimi k1.5 到 Qwen3 以及 Agentic RL 的 Qwen3-Coder-Next，数据难度筛选、冷启动 SFT、长度/KL 控制与高效异步 RL 基础设施共同构成了现代推理模型的技术基座。</li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec15-post-training-sft-rlhf/"><span class="pager-dir">← 上一章 (L15)</span><span class="pager-title">L15 中训练、SFT 与 RLHF/DPO</span></a>
+        <a class="pager-card next" href="../lec17-multimodality/"><span class="pager-dir">下一章 (L17) →</span><span class="pager-title">L17 多模态基础模型</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#第一部分课程定位动机与从-ppo-到-grpo-的演进slides-0124">第一部分：课程定位、动机与从 PPO 到 GRPO 的演进（Slides 01–24）</a></li><li class="toc-h3"><a href="#slide-01-课程标题post-training-2-rlvr">Slide 01 · 课程标题：Post-training 2 — RLVR</a></li><li class="toc-h3"><a href="#slide-02-课程进度回顾从-gpt-35-迈向-o1-r1">Slide 02 · 课程进度回顾：从 GPT-3.5 迈向 o1 / R1</a></li><li class="toc-h3"><a href="#slide-03-核心目标拓展-rl-的适用范围与上限">Slide 03 · 核心目标：拓展 RL 的适用范围与上限</a></li><li class="toc-h3"><a href="#slide-04-本讲内容大纲">Slide 04 · 本讲内容大纲</a></li><li class="toc-h3"><a href="#slide-05-理论回顾ppo-的三次演进尝试">Slide 05 · 理论回顾：PPO 的三次演进尝试</a></li><li class="toc-h3"><a href="#slide-06-ppo-在经典-rl-任务中的历史地位">Slide 06 · PPO 在经典 RL 任务中的历史地位</a></li><li class="toc-h3"><a href="#slide-07-概念层面的-ppoppo-clip-伪代码">Slide 07 · 概念层面的 PPO（PPO-Clip 伪代码）</a></li><li class="toc-h3"><a href="#slide-08-现实警示ppo-工程实现极其敏感implementation-matters">Slide 08 · 现实警示：PPO 工程实现极其敏感（Implementation Matters）</a></li><li class="toc-h3"><a href="#slide-09-语言模型场景下的-ppo-架构理想化视图">Slide 09 · 语言模型场景下的 PPO 架构理想化视图</a></li><li class="toc-h3"><a href="#slide-10-真实-ppo-实现案例alpacafarm">Slide 10 · 真实 PPO 实现案例：AlpacaFarm</a></li><li class="toc-h3"><a href="#slide-11-ppo-实践源码1外层训练循环-stepwithrollouts">Slide 11 · PPO 实践源码（1）：外层训练循环 step_with_rollouts</a></li><li class="toc-h3"><a href="#slide-12-ppo-实践源码2损失函数计算-computeloss">Slide 12 · PPO 实践源码（2）：损失函数计算 compute_loss</a></li><li class="toc-h3"><a href="#slide-13-ppo-实践源码3轨迹采样与前向评估-rollout">Slide 13 · PPO 实践源码（3）：轨迹采样与前向评估 rollout</a></li><li class="toc-h3"><a href="#slide-14-ppo-实践源码4奖励塑形-shapereward-与单边-kl-裁剪">Slide 14 · PPO 实践源码（4）：奖励塑形 _shape_reward 与单边 KL 裁剪</a></li><li class="toc-h3"><a href="#slide-15-ppo-实践源码5广义优势估计-estimateadvantage-gae">Slide 15 · PPO 实践源码（5）：广义优势估计 _estimate_advantage (GAE)</a></li><li class="toc-h3"><a href="#slide-16-ppo-训练过程中的典型监控曲线">Slide 16 · PPO 训练过程中的典型监控曲线</a></li><li class="toc-h3"><a href="#slide-17-为什么我们还需要另一种新的-rl-算法">Slide 17 · 为什么我们还需要另一种新的 RL 算法？</a></li><li class="toc-h3"><a href="#slide-18-新晋主力grpogroup-relative-policy-optimization">Slide 18 · 新晋主力：GRPO（Group Relative Policy Optimization）</a></li><li class="toc-h3"><a href="#slide-19-极简的-grpo-实现示例nano-aha-moment">Slide 19 · 极简的 GRPO 实现示例（nano-aha-moment）</a></li><li class="toc-h3"><a href="#slide-20-grpo-优势计算代码同样极其简单">Slide 20 · GRPO 优势计算代码同样极其简单</a></li><li class="toc-h3"><a href="#slide-21-grpo-原始论文的效果表现">Slide 21 · GRPO 原始论文的效果表现</a></li><li class="toc-h3"><a href="#slide-22-深入审视-grpo-目标函数策略梯度基线定理回顾">Slide 22 · 深入审视 GRPO 目标函数：策略梯度基线定理回顾</a></li><li class="toc-h3"><a href="#slide-23-grpo-并未使用合法基线dr-grpo-的修正">Slide 23 · GRPO 并未使用“合法”基线：Dr. GRPO 的修正</a></li><li class="toc-h3"><a href="#slide-24-grpo-的长度偏置与难度偏置机制解析">Slide 24 · GRPO 的长度偏置与难度偏置机制解析</a></li><li class="toc-h2"><a href="#第二部分三大代表性开源-rlvr-案例剖析slides-2554">第二部分：三大代表性开源 RLVR 案例剖析（Slides 25–54）</a></li><li class="toc-h3"><a href="#slide-25-开源-rlvr-推理模型案例总览">Slide 25 · 开源 RLVR 推理模型案例总览</a></li><li class="toc-h3"><a href="#slide-26-案例一deepseek-r1">Slide 26 · 案例一：DeepSeek-R1</a></li><li class="toc-h3"><a href="#slide-27-deepseek-r1-的核心算法不带过程监督的-grpo">Slide 27 · DeepSeek-R1 的核心算法：不带过程监督的 GRPO</a></li><li class="toc-h3"><a href="#slide-28-受控实验设定deepseek-r1-zero">Slide 28 · 受控实验设定：DeepSeek-R1-Zero</a></li><li class="toc-h3"><a href="#slide-29-r1-zero-训练中的有趣现象cot-变长与顿悟时刻aha-moment">Slide 29 · R1-Zero 训练中的“有趣现象”：CoT 变长与“顿悟时刻（Aha Moment）”</a></li><li class="toc-h3"><a href="#slide-30-冷静审视长度膨胀与顿悟时刻可能被高估了">Slide 30 · 冷静审视：长度膨胀与“顿悟时刻”可能被高估了</a></li><li class="toc-h3"><a href="#slide-31-进一步推高上限从-deepseek-r1-zero-到-deepseek-r1">Slide 31 · 进一步推高上限：从 DeepSeek-R1-Zero 到 DeepSeek-R1</a></li><li class="toc-h3"><a href="#slide-32-r1-的-sft-冷启动初始化细节">Slide 32 · R1 的 SFT 冷启动初始化细节</a></li><li class="toc-h3"><a href="#slide-33-极少样本-sft-即可高效激活推理能力s1-等研究印证">Slide 33 · 极少样本 SFT 即可高效激活推理能力（s1 等研究印证）</a></li><li class="toc-h3"><a href="#slide-34-deepseek-r1-的推理-rl-阶段与语言一致性奖励">Slide 34 · DeepSeek-R1 的推理 RL 阶段与语言一致性奖励</a></li><li class="toc-h3"><a href="#slide-35-deepseek-r1-的后半程通用-sft-与-rlhf-对齐">Slide 35 · DeepSeek-R1 的后半程：通用 SFT 与 RLHF 对齐</a></li><li class="toc-h3"><a href="#slide-36-deepseek-r1-最终综合评测表现">Slide 36 · DeepSeek-R1 最终综合评测表现</a></li><li class="toc-h3"><a href="#slide-37-知识蒸馏能否教会非推理小模型进行推理">Slide 37 · 知识蒸馏：能否教会非推理小模型进行推理？</a></li><li class="toc-h3"><a href="#slide-38-deepseek-r1-的失败尝试总结为什么不用-prm-与-mcts">Slide 38 · DeepSeek-R1 的失败尝试总结：为什么不用 PRM 与 MCTS？</a></li><li class="toc-h3"><a href="#slide-39-案例二kimi-k15">Slide 39 · 案例二：Kimi k1.5</a></li><li class="toc-h3"><a href="#slide-40-kimi-k15-的长思维链推理策略与基准成绩">Slide 40 · Kimi k1.5 的长思维链推理策略与基准成绩</a></li><li class="toc-h3"><a href="#slide-41-kimi-k15-的数据筛选策略与-sft">Slide 41 · Kimi k1.5 的数据筛选策略与 SFT</a></li><li class="toc-h3"><a href="#slide-42-kimi-k15-的-rl-算法推导源自-dpo-思想的在线策略镜像下降">Slide 42 · Kimi k1.5 的 RL 算法推导（源自 DPO 思想的在线策略镜像下降）</a></li><li class="toc-h3"><a href="#slide-43-kimi-k15-的长度控制length-penalty">Slide 43 · Kimi k1.5 的长度控制（Length Penalty）</a></li><li class="toc-h3"><a href="#slide-44-kimi-k15-的课程学习与奖励判定细节">Slide 44 · Kimi k1.5 的课程学习与奖励判定细节</a></li><li class="toc-h3"><a href="#slide-45-rl-基础设施rl-infra为什么高效-rl-极其困难">Slide 45 · RL 基础设施（RL Infra）：为什么高效 RL 极其困难？</a></li><li class="toc-h3"><a href="#slide-46-kimi-k15-混合部署框架细节hybrid-deployment-framework">Slide 46 · Kimi k1.5 混合部署框架细节（Hybrid Deployment Framework）</a></li><li class="toc-h3"><a href="#slide-47-kimi-k15-扩展结果准确率与思维链长度同步增长">Slide 47 · Kimi k1.5 扩展结果：准确率与思维链长度同步增长</a></li><li class="toc-h3"><a href="#slide-48-关键消融实验kimi-rl-vs-expert-iterationrest">Slide 48 · 关键消融实验：Kimi RL vs Expert Iteration（ReST）</a></li><li class="toc-h3"><a href="#slide-49-案例三qwen3-及其基准对比">Slide 49 · 案例三：Qwen3 及其基准对比</a></li><li class="toc-h3"><a href="#slide-50-qwen3-的四阶段后训练全局流水线">Slide 50 · Qwen3 的四阶段后训练全局流水线</a></li><li class="toc-h3"><a href="#slide-51-qwen3-的低数据量-sft-推理-rl-秘诀">Slide 51 · Qwen3 的低数据量 SFT + 推理 RL 秘诀</a></li><li class="toc-h3"><a href="#slide-52-qwen3-独门创新思考模式融合thinking-mode-fusion">Slide 52 · Qwen3 独门创新：思考模式融合（Thinking Mode Fusion）</a></li><li class="toc-h3"><a href="#slide-53-qwen3-的测试时预算扩展曲线test-time-scaling">Slide 53 · Qwen3 的测试时预算扩展曲线（Test-Time Scaling）</a></li><li class="toc-h3"><a href="#slide-54-各阶段能力消融对比通用-rlhf-对数学stem-的轻微权衡">Slide 54 · 各阶段能力消融对比：通用 RLHF 对数学/STEM 的轻微权衡</a></li><li class="toc-h2"><a href="#第三部分前沿拓展-智能体强化学习-agentic-rlslides-5561">第三部分：前沿拓展 —— 智能体强化学习 Agentic RL（Slides 55–61）</a></li><li class="toc-h3"><a href="#slide-55-智能体强化学习agentic-rlqwen3-coder-next">Slide 55 · 智能体强化学习（Agentic RL）：Qwen3-Coder-Next</a></li><li class="toc-h3"><a href="#slide-56-面向代码智能体的中训练midtraining数据来源">Slide 56 · 面向代码智能体的中训练（Midtraining）数据来源</a></li><li class="toc-h3"><a href="#slide-57-专家模型分治与多专家蒸馏expert-models-distillation">Slide 57 · 专家模型分治与多专家蒸馏（Expert Models Distillation）</a></li><li class="toc-h3"><a href="#slide-58-web-dev-ux-qa-三类专家模型构建细节">Slide 58 · Web dev / UX / QA 三类专家模型构建细节</a></li><li class="toc-h3"><a href="#slide-59-自动化智能体环境构建80-万个-swe-bench-风格任务">Slide 59 · 自动化智能体环境构建（80 万个 SWE-bench 风格任务）</a></li><li class="toc-h3"><a href="#slide-60-agent-rl-的长程能力涌现与-git-作弊reward-hacking防御">Slide 60 · Agent RL 的长程能力涌现与 Git 作弊（Reward Hacking）防御</a></li><li class="toc-h3"><a href="#slide-61-本讲总结recap-for-today">Slide 61 · 本讲总结（Recap for today）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

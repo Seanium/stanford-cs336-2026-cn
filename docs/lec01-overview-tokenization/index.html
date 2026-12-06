@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 1: 课程动机、LLM 生态全景与字节级 BPE 分词 · 完整讲义版 · CS336 Spring 2026</title>
+  <meta name="description" content="Percy Liang · lecture_01.py：苦涩教训、前沿模型谱系与从零实现 Byte-level BPE" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>完整讲义版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/lec01-overview-tokenization/" class="">交互精学版</a>
+        <a href="./" class="active">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://github.com/stanford-cs336/lectures/blob/main/lecture_01.py" target="_blank" rel="noopener">原讲义/规范 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与 2026 日程</span></a>
+<div class="sidebar-group-title">01 · 基础与现代架构 (L01–L04)</div>
+<a class="nav-link active" href="../lec01-overview-tokenization/"><span class="nav-part">L01</span><span>L01 课程动机与 BPE 分词</span></a>
+<a class="nav-link" href="../lec02-pytorch-accounting/"><span class="nav-part">L02</span><span>L02 PyTorch 与资源核算</span></a>
+<a class="nav-link" href="../lec03-architectures/"><span class="nav-part">L03</span><span>L03 Transformer 现代架构</span></a>
+<a class="nav-link" href="../lec04-attention-moe/"><span class="nav-part">L04</span><span>L04 注意力变体与 MoE</span></a>
+<div class="sidebar-group-title">02 · 硬件、系统与缩放 (L05–L11)</div>
+<a class="nav-link" href="../lec05-gpus-tpus/"><span class="nav-part">L05</span><span>L05 GPU 与 TPU 微架构</span></a>
+<a class="nav-link" href="../lec06-kernels-triton/"><span class="nav-part">L06</span><span>L06 Profiling 与 Triton 核</span></a>
+<a class="nav-link" href="../lec07-parallelism-collectives/"><span class="nav-part">L07</span><span>L07 集合通信与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../lec08-parallelism-3d/"><span class="nav-part">L08</span><span>L08 张量/流水线 3D 并行</span></a>
+<a class="nav-link" href="../lec09-scaling-laws-isoflop/"><span class="nav-part">L09</span><span>L09 Scaling Laws 与 IsoFLOP</span></a>
+<a class="nav-link" href="../lec10-inference/"><span class="nav-part">L10</span><span>L10 LLM 推理系统</span></a>
+<a class="nav-link" href="../lec11-scaling-laws-mup/"><span class="nav-part">L11</span><span>L11 μP 迁移与缩放工程实践</span></a>
+<div class="sidebar-group-title">03 · 评测、数据、对齐与多模态 (L12–L17)</div>
+<a class="nav-link" href="../lec12-evaluation/"><span class="nav-part">L12</span><span>L12 大模型评估体系</span></a>
+<a class="nav-link" href="../lec13-data-sources/"><span class="nav-part">L13</span><span>L13 预训练数据来源</span></a>
+<a class="nav-link" href="../lec14-data-processing/"><span class="nav-part">L14</span><span>L14 数据清洗、去重与合成</span></a>
+<a class="nav-link" href="../lec15-post-training-sft-rlhf/"><span class="nav-part">L15</span><span>L15 中训练、SFT 与 RLHF/DPO</span></a>
+<a class="nav-link" href="../lec16-rlvr-grpo/"><span class="nav-part">L16</span><span>L16 RLVR 推理强化学习 (GRPO)</span></a>
+<a class="nav-link" href="../lec17-multimodality/"><span class="nav-part">L17</span><span>L17 多模态基础模型</span></a>
+<div class="sidebar-group-title">04 · 官方五大工程作业 (A1–A5)</div>
+<a class="nav-link" href="../asst1-basics/"><span class="nav-part">Asst 1</span><span>A1 BPE、Transformer 与 B200 榜单</span></a>
+<a class="nav-link" href="../asst2-systems/"><span class="nav-part">Asst 2</span><span>A2 FlashAttention-2 与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../asst3-scaling/"><span class="nav-part">Asst 3</span><span>A3 Chinchilla 缩放定律拟合</span></a>
+<a class="nav-link" href="../asst4-data/"><span class="nav-part">Asst 4</span><span>A4 WARC 清洗与 MinHash 去重</span></a>
+<a class="nav-link" href="../asst5-alignment/"><span class="nav-part">Asst 5</span><span>A5 数学推理 GRPO 与 DPO 对齐</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">L01 · 完整讲义版</div>
+        <h1 class="chapter-title">Lecture 1: 课程动机、LLM 生态全景与字节级 BPE 分词</h1>
+        <p class="chapter-subtitle">Percy Liang · lecture_01.py：苦涩教训、前沿模型谱系与从零实现 Byte-level BPE</p>
+        <div class="chapter-meta">
+          <span>原资料：<a href="https://github.com/stanford-cs336/lectures/blob/main/lecture_01.py" target="_blank" rel="noopener">L01 官方源码/讲义 ↗</a></span>
+          <span>·</span>
+          <a href="../guide/lec01-overview-tokenization/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲由 Percy Liang 主讲，对应官方代码讲义 <a href="https://github.com/stanford-cs336/lectures/blob/main/lecture_01.py"><code>lecture_01.py</code></a>，内容涵盖 <strong>Stanford CS336 (Spring 2026) 课程动机与大语言模型全景图</strong>、<strong>五大核心模块与课程大纲</strong>，以及第一单元的首个技术主题——<strong>文本分词（Tokenization）与字节级 BPE（Byte-level BPE）的从零实现</strong>。</p>
+<hr>
+<h2 id="课程介绍与设计哲学welcome">课程介绍与设计哲学（Welcome）</h2>
+<figure class="book-figure"><img src="../assets/images/course-staff.png" alt="CS336 Spring 2026 教学团队合影" loading="lazy" /><figcaption>CS336 Spring 2026 教学团队合影</figcaption></figure>
+<p>欢迎来到 <strong>CS336: Language Models From Scratch（从零构建大语言模型，Spring 2026）</strong>——这是本课程的第 3 届开设。第 2 届（Spring 2025）的课程录像已在 <a href="https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_">YouTube 播放列表</a> 公开。</p>
+<p>2026 春季学期的核心更新包括：</p>
+<ul>
+<li><strong>延续“从零实现（from scratch）”哲学</strong>：不依赖高层黑盒封装，从底层组件亲手构建并训练语言模型。</li>
+<li><strong>聚焦单位时间价值最高的概念</strong>：抓住主干脉络，避免陷入细枝末节而“只见树木不见森林（don't lose the forest for the trees）”。</li>
+<li><strong>增加现代语言模型核心组件覆盖</strong>：进一步强化对混合专家模型（Mixture of Experts, MoE）、长上下文（long-context）以及智能体（agents）等前沿要素的讲解。</li>
+</ul>
+<hr>
+<h2 id="为什么开设这门课why-this-course-exists">为什么开设这门课（Why This Course Exists）</h2>
+<h3 id="抽象层上移与渗漏抽象危机">抽象层上移与“渗漏抽象”危机</h3>
+<p>过去十年间，研究者的日常工作方式发生了剧变，逐渐与底层技术脱节（disconnected）：</p>
+<ul>
+<li><strong>2016 年</strong>：研究者从零编写并训练自己的模型。</li>
+<li><strong>2018 年</strong>：研究者下载预训练模型（如 BERT）并进行微调（fine-tuning）。</li>
+<li><strong>今天</strong>：研究者往往直接调用闭源 API（如 GPT、Claude、Gemini）进行提示词工程（prompting）。</li>
+</ul>
+<p>抽象层级的提升虽然显著提高了开发效率，但在深度学习与大模型领域存在两大根本问题：</p>
+<ol>
+<li><strong>抽象是高度“渗漏”的（leaky abstractions）</strong>：与编程语言或操作系统不同，大模型的算法行为、数值稳定性与硬件吞吐耦合极深，上层接口无法屏蔽底层硬件与优化动态。</li>
+<li><strong>基础研究仍需“拆解全栈（tearing up the stack）”</strong>：真正推动边界的创新往往需要横跨算子、架构、并行与数据工程的联合设计。</li>
+</ol>
+<p>因此，<strong>只有对技术全栈有完整深入的理解，才能开展真正的基础研究</strong>。本课程的哲学正是：<strong>通过亲手构建来理解（understanding via building）</strong>。</p>
+<h3 id="语言模型的工业化与尺度鸿沟">语言模型的工业化与尺度鸿沟</h3>
+<p>然而，“从零构建”在今天面临一个现实难题——前沿大模型的工业化与极高门槛：</p>
+<p><img src="https://upload.wikimedia.org/wikipedia/commons/c/cc/Industrialisation.jpg" alt="工业化浪潮示意图"></p>
+<ul>
+<li><strong>2023 年</strong>：据报道，GPT-4 的训练成本高达约 <strong>1 亿美元（$100M）</strong>（<a href="https://www.wired.com/story/openai-ceo-sam-altman-the-age-of-giant-ai-models-is-already-over/">Wired 报道</a>）。</li>
+<li><strong>2025 年</strong>：xAI 建成了拥有 <strong>23 万张 GPU（230K GPUs）</strong> 的超大规模集群用于训练 Grok（<a href="https://x.com/elonmusk/status/1947701807389515912">Elon Musk 推文</a>）。</li>
+</ul>
+<p>与此同时，前沿闭源模型往往不公开任何构建细节。正如 <a href="https://arxiv.org/pdf/2303.08774.pdf">GPT-4 技术报告（2023）</a> 中所直言：出于竞争格局与安全考量，报告不包含模型架构、参数规模、硬件、训练算力、数据集构造或训练方法的任何进一步细节。</p>
+<figure class="book-figure"><img src="../assets/images/gpt4-no-details.png" alt="GPT-4 技术报告声明不披露架构、算力与数据细节" loading="lazy" /><figcaption>GPT-4 技术报告声明不披露架构、算力与数据细节</figcaption></figure>
+<p>尽管我们无法在课堂上复现千亿美元级的集群，只能训练小规模语言模型（如 $<1\text{B}$ 参数），但小模型并非总是能代表超大模型的行为。课堂上列举了两个典型反例：</p>
+<ol>
+<li><strong>计算开销分布随规模发生结构性迁移</strong>：随着模型尺度扩大，注意力机制（Attention）与多层感知机（MLP）所占的 FLOPs 比例显著变化（<a href="https://x.com/stephenroller/status/1579993017234382849">Stephen Roller 推文</a>）。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/roller-flops.png" alt="不同模型规模下 Attention 与 MLP 的 FLOPs 占比变化曲线" loading="lazy" /><figcaption>不同模型规模下 Attention 与 MLP 的 FLOPs 占比变化曲线</figcaption></figure>
+<ol start="2">
+<li><strong>能力随规模呈现涌现现象（Emergence）</strong>：某些下游任务能力在小模型上近乎随机猜测，只有在跨过特定算力/参数阈值后才突然跃升（<a href="https://arxiv.org/pdf/2206.07682">Wei et al., 2022</a>）。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/wei-emergence-plot.png" alt="语言模型随参数规模扩大展现出的能力涌现曲线" loading="lazy" /><figcaption>语言模型随参数规模扩大展现出的能力涌现曲线</figcaption></figure>
+<h3 id="哪些知识能迁移到前沿大模型">哪些知识能迁移到前沿大模型？</h3>
+<p>面对尺度鸿沟，我们可以将语言模型知识拆解为三类：</p>
+<ul>
+<li><strong>机制（Mechanics）</strong>：系统如何运作（例如 Transformer 的精确计算流程、模型并行的通信拓扑）。</li>
+<li><strong>工程思维（Mindset）</strong>：如何将硬件算力与带宽压榨到极致，如何严肃对待缩放定律（Scaling）。</li>
+<li><strong>经验直觉（Intuitions）</strong>：哪些数据配比与建模改动会带来更好的准确率。</li>
+</ul>
+<p><strong>课程可迁移性</strong>：我们可以在课堂上完整传授 <strong>机制</strong> 与 <strong>工程思维</strong>（这两者跨越尺度的迁移性极强）；而 <strong>经验直觉</strong> 仅能部分传授，因为小模型上成立的局部直觉未必适用于万亿参数级别。</p>
+<p>此外，部分设计决策至今尚无完备理论解释，纯属大规模实验的产物。例如 Noam Shazeer 在提出 SwiGLU 的论文（<a href="https://arxiv.org/pdf/2002.05202.pdf">GLU Variants Improve Transformer, 2020</a>）中那句著名的结语：</p>
+<figure class="book-figure"><img src="../assets/images/divine-benevolence.png" alt="Noam Shazeer 论文中“将其归因于神圣的仁慈（divine benevolence）”的经典段落" loading="lazy" /><figcaption>Noam Shazeer 论文中“将其归因于神圣的仁慈（divine benevolence）”的经典段落</figcaption></figure>
+<h3 id="苦涩的教训the-bitter-lesson的正确解读">“苦涩的教训（The Bitter Lesson）”的正确解读</h3>
+<ul>
+<li><strong>错误解读</strong>：规模（Scale）决定一切，算法（Algorithms）无关紧要。</li>
+<li><strong>正确解读</strong>：<strong>能够随规模有效扩展的算法（algorithms that scale）才真正重要</strong>。</li>
+</ul>
+<p>其核心等式可概括为：</p>
+<p>\[
+\text{Accuracy} = \text{Efficiency} \times \text{Resources}
+\]</p>
+<p>事实上，<strong>规模越大，效率（Efficiency）越重要</strong>——在百亿级算力投资下，任何低效设计都会被急剧放大为不可承受的算力浪费。已有研究（<a href="https://arxiv.org/abs/2005.04305">arXiv:2005.04305</a>）表明，2012 至 2019 年间 ImageNet 领域仅算法效率就提升了 <strong>44 倍</strong>。</p>
+<p>因此，本课程的根本问题设定是：<strong>在给定的计算（compute）与数据（data）预算下，如何构建出性能最优的模型？</strong> 换言之，核心目标就是<strong>最大化效率（maximize efficiency）</strong>。</p>
+<hr>
+<h2 id="当前语言模型生态全景current-lm-landscape">当前语言模型生态全景（Current LM Landscape）</h2>
+<h3 id="前神经网络时代2010s-之前">前神经网络时代（2010s 之前）</h3>
+<ul>
+<li><strong>信息论奠基</strong>：Claude Shannon 提出语言模型用于度量英文文本的熵（<a href="https://www.princeton.edu/~wbialek/rome/refs/shannon_51.pdf">Prediction and Entropy of Printed English, 1950</a>）。</li>
+<li><strong>N-gram 统计语言模型</strong>：在机器翻译与语音识别系统中广泛应用，Google 曾训练覆盖 2T tokens 的 5-gram 模型（<a href="https://aclanthology.org/D07-1090.pdf">Brants et al., 2007</a>）。</li>
+</ul>
+<h3 id="神经网络核心组件奠基2010s">神经网络核心组件奠基（2010s）</h3>
+<ul>
+<li><strong>LSTM</strong>（<a href="https://www.bioinf.jku.at/publications/older/2604.pdf">Hochreiter &amp; Schmidhuber, 1997</a>）：长短期记忆网络，解决循环网络的梯度消失问题。</li>
+<li><strong>首个神经概率语言模型</strong>（<a href="https://www.jmlr.org/papers/volume3/bengio03a/bengio03a.pdf">Bengio et al., 2003</a>）：使用前馈神经网络基于前 $n$ 个词预测下一词。</li>
+<li><strong>Sequence-to-Sequence（Seq2Seq）</strong>（<a href="https://arxiv.org/pdf/1409.3215.pdf">Google, 2014</a>）：编码整句为向量再解码翻译。</li>
+<li><strong>Adam 优化器</strong>（<a href="https://arxiv.org/pdf/1412.6980.pdf">Kingma &amp; Ba, 2014</a>）：融合动量与 RMSProp 的自适应优化算法。</li>
+<li><strong>注意力机制（Attention）</strong>（<a href="https://arxiv.org/pdf/1409.0473.pdf">Bahdanau et al., 2015</a>）：打破定长瓶颈向量限制的软对齐机制。</li>
+<li><strong>Transformer 架构</strong>（<a href="https://arxiv.org/pdf/1706.03762.pdf">Vaswani et al., 2017</a>）：彻底摒弃循环结构，基于自注意力实现高并行度序列建模。</li>
+<li><strong>混合专家（Mixture of Experts, MoE）</strong>（<a href="https://arxiv.org/pdf/1701.06538.pdf">Shazeer et al., 2017</a>）：条件计算以扩展参数容量而不线性增加 FLOPs。</li>
+<li><strong>模型并行（Model Parallelism）</strong>：<a href="https://arxiv.org/pdf/1811.06965.pdf">GPipe (2018)</a> 流水线并行、<a href="https://arxiv.org/abs/1910.02054">ZeRO (2019)</a> 零冗余优化器状态切分、<a href="https://arxiv.org/pdf/1909.08053.pdf">Megatron-LM (2019)</a> 张量并行。</li>
+</ul>
+<h3 id="早期基础模型2010s-末期">早期基础模型（2010s 末期）</h3>
+<ul>
+<li><strong>ELMo</strong>（<a href="https://arxiv.org/abs/1802.05365">2018</a>）：基于 LSTM 预训练双向上下文表示，微调提升下游任务。</li>
+<li><strong>BERT</strong>（<a href="https://arxiv.org/abs/1810.04805">2018</a>）：基于 Transformer 编码器掩码预训练与下游微调范式。</li>
+<li><strong>Google T5 (11B)</strong>（<a href="https://arxiv.org/pdf/1910.10683.pdf">2019</a>）：提出 Colossal Cleaned Common Crawl (C4) 数据集，将所有 NLP 任务统一为 text-to-text 范式。</li>
+</ul>
+<h3 id="拥抱缩放定律embracing-scaling">拥抱缩放定律（Embracing Scaling）</h3>
+<ul>
+<li><strong>OpenAI GPT-2 (1.5B)</strong>（<a href="https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf">2019</a>）：生成连贯长文本，首次展现出零样本（zero-shot）多任务学习迹象。</li>
+<li><strong>Scaling Laws</strong>（<a href="https://arxiv.org/pdf/2001.08361.pdf">Kaplan et al., 2020</a>）：揭示模型损失与参数量、数据量、算力之间的幂律关系，为大规模投入提供可预测性。</li>
+<li><strong>OpenAI GPT-3 (175B)</strong>（<a href="https://arxiv.org/pdf/2005.14165.pdf">2020</a>）：基于 300B tokens 训练，展现出强大的上下文学习（in-context learning）能力。</li>
+<li><strong>Google PaLM (540B)</strong>（<a href="https://arxiv.org/pdf/2204.02311.pdf">2022</a>）：在 6,144 块 TPUv4 上取得 46.2% MFU，但训练 token 相对参数量偏少（undertrained）。</li>
+<li><strong>DeepMind Chinchilla (70B)</strong>（<a href="https://arxiv.org/pdf/2203.15556.pdf">2022</a>）：修正了 Kaplan 结论，提出在固定算力下模型参数与训练数据应同比例放大的计算最优缩放定律（compute-optimal scaling laws）。</li>
+</ul>
+<h3 id="开源与开放权重模型谱系open-models">开源与开放权重模型谱系（Open Models）</h3>
+<p><strong>早期复现 GPT-3 的尝试</strong>：</p>
+<ul>
+<li><strong>EleutherAI</strong>：构建开放数据集 <strong>The Pile</strong>（825GB 文本，22 个子集，<a href="https://arxiv.org/pdf/2101.00027.pdf">2020</a>）并训练开源模型 <strong>GPT-J (6.7B)</strong>（<a href="https://arankomatsuzaki.wordpress.com/2021/06/04/gpt-j/">2021</a>）。</li>
+<li><strong>Meta OPT (175B)</strong>（<a href="https://arxiv.org/pdf/2205.01068.pdf">2022</a>）：GPT-3 级复现（992 张 A100 80GB 训练两个月），公开记录了大量大规模集群硬件故障与训练稳定性难题。</li>
+<li><strong>Hugging Face / BigScience BLOOM (176B)</strong>（<a href="https://arxiv.org/abs/2211.05100">2022</a>）：基于多语种 ROOTS 语料，重点探索合乎伦理的数据源构建与多语言训练。</li>
+</ul>
+<p><strong>可信的开放权重模型（Open-Weight：开放权重 + 技术论文）</strong>：</p>
+<ul>
+<li><strong>Meta Llama 系列</strong>：<a href="https://arxiv.org/pdf/2302.13971.pdf">Llama (2023)</a>、<a href="https://arxiv.org/pdf/2307.09288.pdf">Llama 2 (2023)</a>、<a href="https://arxiv.org/abs/2407.21783">Llama 3 (2024, 405B / 15T tokens)</a>。</li>
+<li><strong>Mistral 系列</strong>：<a href="https://arxiv.org/pdf/2310.06825.pdf">Mistral 7B (2023)</a>、<a href="https://arxiv.org/pdf/2401.04088.pdf">Mixtral MoE (2024)</a>。</li>
+<li><strong>DeepSeek 系列</strong>：<a href="https://arxiv.org/pdf/2401.02954.pdf">DeepSeek-67B (2024)</a>、<a href="https://arxiv.org/abs/2405.04434">DeepSeek-V2 (2024, MLA)</a>、<a href="https://arxiv.org/pdf/2412.19437.pdf">DeepSeek-V3 (2024)</a>、<a href="https://arxiv.org/pdf/2501.12948.pdf">DeepSeek-R1 (2025)</a>、<a href="https://arxiv.org/abs/2512.02556">DeepSeek-V3.2 (2025)</a>。</li>
+<li><strong>Alibaba Qwen 系列</strong>：<a href="https://arxiv.org/abs/2412.15115">Qwen 2.5 (2024)</a>、<a href="https://arxiv.org/abs/2505.09388">Qwen 3 (2025)</a>。</li>
+<li><strong>Moonshot Kimi 系列</strong>：<a href="https://arxiv.org/pdf/2501.12599.pdf">Kimi k1.5 (2025)</a>、<a href="https://arxiv.org/abs/2602.02276">Kimi K2.5 (2026)</a>。</li>
+<li><strong>智谱（Z.ai）GLM 系列</strong>：<a href="https://arxiv.org/abs/2508.06471">GLM-4.5 (2025)</a>、<a href="https://arxiv.org/abs/2602.15763">GLM-5 (2026)</a>。</li>
+<li><strong>MiniMax 系列</strong>：<a href="https://www.minimax.io/news/minimax-m25">MiniMax M2.5 (2026)</a>。</li>
+<li><strong>Xiaomi MIMO 系列</strong>：<a href="https://mimo.xiaomi.com/mimo-v2-pro">Xiaomi MIMO v2 (2026)</a>。</li>
+</ul>
+<p>这些开放权重模型的性能已逼近甚至比肩前沿闭源模型（GPT、Claude、Gemini 等）。</p>
+<p><strong>全栈开源模型（Open-Source：开放权重 + 论文 + 训练代码 + 数据配方）</strong>：</p>
+<ul>
+<li><strong>AI2 OLMo 系列</strong>：<a href="https://arxiv.org/pdf/2402.00838.pdf">OLMo 7B (2024)</a>、<a href="https://arxiv.org/abs/2501.00656">OLMo 2 (2025)</a>、<a href="https://arxiv.org/abs/2512.13961">OLMo 3 (2025)</a>。</li>
+<li><strong>NVIDIA Nemotron 系列</strong>：<a href="https://arxiv.org/pdf/2402.16819.pdf">Nemotron-4 15B (2024)</a>、<a href="https://arxiv.org/abs/2512.20856">Nemotron 3 (2025)</a>。</li>
+<li><strong>Marin 系列（完全开放研发过程）</strong>：<a href="https://marin.readthedocs.io/en/latest/reports/marin-8b-retro/">Marin 8B Retro (2025)</a>、<a href="https://marin.readthedocs.io/en/latest/reports/marin-32b-retro/">Marin 32B Retro (2025)</a>。</li>
+</ul>
+<p>开放生态对建立学术信任与推动底层创新至关重要（<a href="https://arxiv.org/abs/2403.07918">arXiv:2403.07918</a>），正是开源与开放权重模型的技术沉淀使得 CS336 能够讲授现代前沿大模型。</p>
+<h3 id="什么是语言模型的范式演变">“什么是语言模型？”的范式演变</h3>
+<ul>
+<li><strong>2018 (BERT)</strong>：需要你拿去微调（fine-tune）的特征提取器。</li>
+<li><strong>2020 (GPT-3)</strong>：需要你用提示词（prompt）驱动的文本补全器。</li>
+<li><strong>2022 (ChatGPT)</strong>：能与你多轮对话（talk to）的助手（参见 <a href="https://huggingface.co/datasets/HuggingFaceTB/smoltalk/viewer/all/train?row=72&amp;conversation-viewer=72">HuggingFaceTB/smoltalk 对话示例</a>）。</li>
+<li><strong>2026 (Agents)</strong>：能够自主规划并调用工具执行任务的智能体（参见 <a href="https://huggingface.co/datasets/nebius/SWE-rebench-openhands-trajectories/viewer/default/train?conversation-viewer=1">SWE-rebench-openhands 轨迹示例</a>）。</li>
+</ul>
+<p>底层数学与系统基础一脉相承（注意力机制、GPU 核函数、优化器），变化的是系统规格要求（超长上下文、智能体多步推理下的极致推理吞吐与延迟效率）。</p>
+<hr>
+<h2 id="可执行讲义格式说明executable-lectures">可执行讲义格式说明（Executable Lectures）</h2>
+<p>本课程的讲义本身就是一个<strong>可执行程序（executable lecture）</strong>，通过运行 Python 脚本渲染讲义文本、图表与实时变量状态（<code>@inspect</code>）：</p>
+<ul>
+<li><strong>讲义即代码，所见即可运行</strong>：</li>
+</ul>
+<pre><code class="hljs language-python">total = <span class="hljs-number">0</span>  <span class="hljs-comment"># @inspect total</span>
+<span class="hljs-keyword">for</span> x <span class="hljs-keyword">in</span> [<span class="hljs-number">1</span>, <span class="hljs-number">2</span>, <span class="hljs-number">3</span>]:  <span class="hljs-comment"># @inspect x</span>
+    total += x  <span class="hljs-comment"># @inspect total</span>
+</code></pre>
+<ul>
+<li><strong>层次化结构导航</strong>：通过函数调用层级自然组织整个课程与单讲的知识树。</li>
+</ul>
+<hr>
+<h2 id="课程管理与学习建议course-logistics">课程管理与学习建议（Course Logistics）</h2>
+<p>所有课程官方信息均发布在 <a href="https://stanford-cs336.github.io/spring2026/">CS336 Spring 2026 课程主页</a>。这是一门 <strong>5 学分（5-unit）</strong> 的高强度工程与研究课程。Spring 2024 匿名评教中的一条著名评价写道：</p>
+<blockquote>
+<p><em>“仅仅第一次作业的工作量，就大约相当于 CS 224n 全部 5 次作业再加上期末大项目的总和。而那还只是第一个作业。”</em></p>
+</blockquote>
+<ul>
+<li><strong>适合选修的人群</strong>：
+<ul>
+<li>对大模型底层究竟如何工作有“强迫症式”钻研执念的人。</li>
+<li>希望锤炼扎实 <strong>Research Engineering（研究工程）</strong> 肌肉的人。</li>
+</ul>
+</li>
+<li><strong>不建议选修的情况</strong>：
+<ul>
+<li>本学期急需推进自身既有科研产出（请先与导师沟通）。</li>
+<li>仅想快速了解多模态、RAG 等最新应用热门技巧（建议选择 Seminar 研讨课）。</li>
+<li>只想在自己的业务/研究领域拿到好结果（直接 prompt 或微调现有模型即可）。</li>
+</ul>
+</li>
+<li><strong>校外跟学方式</strong>：全部讲义与作业已在 GitHub 开源，课程录像通过 <a href="https://cgoe.stanford.edu/">CGOE</a> 录制并向公众发布。</li>
+<li><strong>五大作业体系</strong>：涵盖基础（Basics）、系统（Systems）、缩放定律（Scaling Laws）、数据（Data）与对齐（Alignment）。<strong>不提供脚手架代码（no scaffolding code）</strong>，仅提供单元测试与适配器接口（adapter interfaces）用于验证正确性；先在本地跑通单测，再提交至算力集群进行性能与精度基准测试；部分作业设有公开排行榜（Leaderboard，例如在给定训练预算下最小化验证集困惑度）。</li>
+<li><strong>AI 使用政策</strong>：如今的 Coding Agents 足以直接写完所有作业，但那样你将学不到任何东西；AI 极适合担任答疑助教。课程要求使用官方提供的 <code>AGENTS.md</code>（引导 AI 以启发式教学而非代写方式辅导），详情参见 <a href="https://docs.google.com/document/d/1SZAlExB1qAc9izHt54gwunNpjKE6wXb8Y7yA_e-baK8/edit?tab=t.0">AI Policy Guide</a>。</li>
+<li><strong>算力支持</strong>：感谢 <a href="https://modal.com/">Modal</a> 提供本学期计算集群支持，使用规范参见 <a href="https://docs.google.com/document/d/1cHE0iKVyXLJ3XpIs2XuXTmZ-HMmPk2hIPeCvy-AydMg/edit?tab=t.otis27tacaef">算力接入指南</a>。</li>
+</ul>
+<hr>
+<h2 id="课程五大模块与资源效率主线course-syllabus">课程五大模块与资源效率主线（Course Syllabus）</h2>
+<p>全课程围绕五大模块展开，分别对应 5 次工程作业：</p>
+<ol>
+<li><strong>Basics</strong>（Assignment 1）：分词、模型架构、训练循环。</li>
+<li><strong>Systems</strong>（Assignment 2）：GPU 核函数、分布式并行、推理系统。</li>
+<li><strong>Scaling Laws</strong>（Assignment 3）：缩放定律与超参数迁移。</li>
+<li><strong>Data</strong>（Assignment 4）：评测体系、数据抓取、转换清洗、去重与配比。</li>
+<li><strong>Alignment</strong>（Assignment 5）：RLHF、RL 算法（PPO/DPO/GRPO）与 RL 训练系统。</li>
+</ol>
+<p>贯穿全局的核心主线是<strong>效率（Efficiency）</strong>：给定有限资源（数据 + 硬件算力、显存容量与通信带宽），如何训练出最优模型？</p>
+<ul>
+<li><strong>当下我们处于算力受限（compute-constrained）时代</strong>：
+<ul>
+<li><strong>Systems</strong>：显而易见直接服务于硬件效率。</li>
+<li><strong>Tokenization</strong>：直接处理原始字节虽然数学上优雅，但在当今 Transformer 架构上算力极其低效。</li>
+<li><strong>Model architecture</strong>：大量架构改进（如共享 KV cache、滑动窗口注意力）本质上都是为了削减显存占用或 FLOPs。</li>
+<li><strong>Data filtering</strong>：避免把宝贵的 GPU 算力浪费在低质、无关甚至有毒的噪声数据更新上。</li>
+<li><strong>Scaling laws</strong>：用极小算力在小模型上完成超参数调优，再外推至目标规模。</li>
+</ul>
+</li>
+<li><strong>而明天，我们将步入数据受限（data-constrained）时代……</strong></li>
+</ul>
+<h3 id="模块一基础basics-assignment-1">模块一：基础（Basics · Assignment 1）</h3>
+<p>目标：能够从零训练出一个基础大语言模型，包含 <strong>Tokenization</strong>、<strong>Model Architecture</strong> 与 <strong>Training</strong> 三大部分。</p>
+<h4>1. 分词（Tokenization）</h4>
+<p>模型究竟在什么“原子单位（atoms）”上进行建模？形式化地，<strong>Tokenizer</strong> 负责在原始输入（字节流）与整数序列（tokens）之间建立双向映射。</p>
+<figure class="book-figure"><img src="../assets/images/tokenized-example.png" alt="原始文本字符串通过 Tokenizer 切分并映射为整数 Token ID 序列" loading="lazy" /><figcaption>原始文本字符串通过 Tokenizer 切分并映射为整数 Token ID 序列</figcaption></figure>
+<p>目前最主流的方法是 <strong>Byte-Pair Encoding（BPE）</strong>（<a href="https://arxiv.org/abs/1508.07909">Sennrich et al., 2016</a>），核心直觉是将文本切分为高频共现的片段（chunks）。从效率视角看，BPE 带来两大收益：</p>
+<ul>
+<li><strong>缩短上下文长度</strong>：例如 $1000\text{ bytes} \to \sim 250\text{ tokens}$，直接降低二次方注意力的序列代价。</li>
+<li><strong>自适应计算分配</strong>：将更多建模容量集中分配给信息密度更高的语言片段。</li>
+</ul>
+<p>学术界的理想是<strong>无分词器（tokenizer-free）的端到端字节模型</strong>，如 <a href="https://arxiv.org/abs/2105.13626">ByT5 (2021)</a>、<a href="https://arxiv.org/pdf/2305.07185.pdf">MegaByte (2023)</a>、<a href="https://arxiv.org/abs/2412.09871">BLT (2024)</a>、<a href="https://arxiv.org/abs/2406.19223">T-Free (2024)</a> 与 <a href="https://arxiv.org/abs/2507.07955">H-Net (2025)</a>。这些探索极具前景，但目前尚未在前沿超大规模上全面取代 BPE。</p>
+<h4>2. 模型架构（Model Architecture）</h4>
+<p>起点是原始 Transformer（<a href="https://arxiv.org/pdf/1706.03762.pdf">Vaswani et al., 2017</a>），随后围绕核心部件演化出一系列现代改进：</p>
+<figure class="book-figure"><img src="../assets/images/transformer-architecture.png" alt="经典 Transformer 编码器-解码器架构图" loading="lazy" /><figcaption>经典 Transformer 编码器-解码器架构图</figcaption></figure>
+<ul>
+<li><strong>激活函数</strong>：ReLU $\to$ <strong>SwiGLU</strong>（<a href="https://arxiv.org/pdf/2002.05202.pdf">Shazeer, 2020</a>）。</li>
+<li><strong>位置编码</strong>：正弦位置编码 $\to$ <strong>RoPE（旋转位置编码）</strong>（<a href="https://arxiv.org/pdf/2104.09864.pdf">Su et al., 2021</a>）。</li>
+<li><strong>归一化</strong>：LayerNorm（<a href="https://arxiv.org/pdf/1607.06450.pdf">2016</a>）$\to$ <strong>RMSNorm</strong>（<a href="https://arxiv.org/abs/1910.07467">2019</a>）、<strong>QK-Norm</strong>（<a href="https://arxiv.org/abs/2302.05442">2023</a>）以及 Pre-Norm vs Post-Norm（<a href="https://arxiv.org/pdf/2002.04745.pdf">2020</a>）。</li>
+<li><strong>注意力机制</strong>：全连接自注意力 $\to$ 稀疏/局部注意力（<a href="https://arxiv.org/pdf/1904.10509.pdf">Sparse Transformer, 2019</a>）、<strong>分组查询注意力（GQA）</strong>（<a href="https://arxiv.org/pdf/2305.13245.pdf">2023</a>）、<strong>多头潜在注意力（MLA）</strong>（<a href="https://arxiv.org/abs/2405.04434">DeepSeek-V2, 2024</a>）。</li>
+<li><strong>线性注意力 / 状态空间模型</strong>：<a href="https://arxiv.org/abs/2006.16236">Linear Attention (2020)</a>、<a href="https://arxiv.org/abs/2405.21060">Mamba-2 (2024)</a>、<a href="https://arxiv.org/abs/2412.06464">Gated DeltaNet (2024)</a>、<a href="https://arxiv.org/abs/2603.15569">Mamba-3 (2026)</a>。</li>
+<li><strong>前馈网络（MLP）</strong>：稠密 MLP $\to$ <strong>混合专家（MoE）</strong>（<a href="https://arxiv.org/pdf/1701.06538.pdf">2017</a>、<a href="https://arxiv.org/abs/2101.03961">Switch Transformers, 2021</a>）。</li>
+<li><strong>模型形状配比</strong>：隐藏维度 $d_{\text{model}}$、层数 $L$、注意力头数与专家数量。</li>
+</ul>
+<h4>3. 训练（Training）</h4>
+<p>如何高效稳定地优化模型参数：</p>
+<ul>
+<li><strong>损失函数</strong>：标准交叉熵损失、多 Token 预测（MTP，<a href="https://arxiv.org/abs/2404.19737">2024</a>、<a href="https://arxiv.org/pdf/2412.19437.pdf">DeepSeek-V3</a>）。</li>
+<li><strong>优化器</strong>：Adam（<a href="https://arxiv.org/pdf/1412.6980.pdf">2014</a>）、AdamW（<a href="https://arxiv.org/pdf/1711.05101.pdf">2017</a>）、SOAP（<a href="https://arxiv.org/abs/2409.11321">2024</a>）、Muon（<a href="https://kellerjordan.github.io/posts/muon/">2024</a>）。</li>
+<li><strong>初始化尺度</strong>：Xavier Init（<a href="https://proceedings.mlr.press/v9/glorot10a/glorot10a.pdf">2010</a>）、最大更新参数化 $\mu\text{P}$（<a href="https://arxiv.org/abs/2203.03466">2022</a>）。</li>
+<li><strong>学习率调度</strong>：Cosine 退火（<a href="https://arxiv.org/pdf/1608.03983.pdf">2017</a>）、WSD（Warmup-Stable-Decay，<a href="https://arxiv.org/pdf/2404.06395.pdf">2024</a>）。</li>
+<li><strong>正则化与批量大小</strong>：Dropout、Weight Decay、临界批量大小（Critical Batch Size，<a href="https://arxiv.org/pdf/1812.06162.pdf">2018</a>）。</li>
+<li><strong>MoE 负载均衡</strong>：无辅助损失均衡（Aux-free load balancing，<a href="https://arxiv.org/abs/2408.15664">2024</a>、DeepSeek-V3）。</li>
+</ul>
+<h4>Assignment 1（Basics）内容概览</h4>
+<ul>
+<li>参考链接：<a href="https://github.com/stanford-cs336/assignment1-basics">GitHub 仓库</a> / <a href="https://github.com/stanford-cs336/assignment1-basics/blob/main/cs336_spring2026_assignment1_basics.pdf">作业规范 PDF</a></li>
+<li>实现完整 BPE 分词器、Transformer、交叉熵损失、AdamW 优化器与训练主循环。</li>
+<li>完成理论资源核算（Resource Accounting），并在 TinyStories 与 OpenWebText 上训练模型。</li>
+<li><strong>排行榜竞赛</strong>：在单卡 NVIDIA B200 上训练 <strong>45 分钟</strong>，最小化 OpenWebText 验证集困惑度（参见 <a href="https://github.com/stanford-cs336/spring2025-assignment1-basics-leaderboard">Spring 2025 榜单</a>）。</li>
+</ul>
+<p><strong>核心设计原则</strong>：一切架构与训练决策都是在平衡三大要素——<strong>表达能力（Expressivity）</strong>、<strong>数值稳定性（Stability，将参数与梯度范数保持在“金发姑娘区间”）</strong>与 <strong>硬件效率（Efficiency，训练与推理速度）</strong>。</p>
+<hr>
+<h3 id="模块二系统systems-assignment-2">模块二：系统（Systems · Assignment 2）</h3>
+<p>目标：将 GPU 或 TPU 硬件性能压榨到极限，涵盖 <strong>基础算力账本</strong>、<strong>GPU 核函数</strong>、<strong>分布式并行</strong> 与 <strong>推理系统</strong>。</p>
+<ul>
+<li><strong>资源核算（Resource Accounting）</strong>：定量刻画模型的显存与算力特征。例如训练一个 70B 参数模型处理 1T tokens 的总算力约为：</li>
+</ul>
+<pre><code class="hljs language-python">total_flops = <span class="hljs-number">6</span> * <span class="hljs-number">70e9</span> * <span class="hljs-number">1e12</span>  <span class="hljs-comment"># 4.2e23 FLOPs @inspect total_flops</span>
+</code></pre>
+<figure class="book-figure"><img src="../assets/images/compute-memory.png" alt="GPU 计算单元（SMs）与高带宽显存（HBM）之间的数据搬运示意图" loading="lazy" /><figcaption>GPU 计算单元（SMs）与高带宽显存（HBM）之间的数据搬运示意图</figcaption></figure>
+<p>模型参数必须从显存（HBM）搬运到计算核心（SMs）。以 NVIDIA B200 为例，其 BF16 峰值算力达 <strong>2.25 PFLOP/s</strong>，HBM 内存带宽达 <strong>8 TB/s</strong>。通过 Roofline 分析判断算子处于算力受限（compute-bound）还是访存受限（memory-bound），并利用 <code>nsight</code> 进行剖析。</p>
+<p><img src="https://docs.nvidia.com/dgx/dgxb200-user-guide/_images/dgx-b200-system-topology.png" alt="NVIDIA DGX B200 系统硬件拓扑图"></p>
+<ul>
+<li><strong>核函数（Kernels）</strong>：GPU 上执行的函数。PyTorch 每个原语会启动标准核函数；手写自定义核函数（CUDA / <strong>Triton</strong> / CUTLASS / ThunderKittens）核心原则是<strong>最大化减少 HBM 数据搬运</strong>——将“读 HBM $\to$ 算 A $\to$ 写 HBM $\to$ 读 HBM $\to$ 算 B $\to$ 写 HBM”融合为“读 HBM $\to$ 算 A 和 B $\to$ 写 HBM”。关键技术包括算子融合、分块（Tiling，如 FlashAttention）、规避 Warp 分化、合并访存（memory coalescing）、消除 Shared Memory Bank 冲突、提高占用率（occupancy）及异步块传输（bulk-async memory transfers）。</li>
+<li><strong>分布式并行（Parallelism）</strong>：面对 1024 张 GPU 集群，跨卡通信比单卡 HBM 更慢，仍遵循“最小化数据移动”原则，借助集合通信原语（gather、reduce、all-reduce）切分参数、激活、梯度与优化器状态，组合数据并行（DP）、张量并行（TP）、流水线并行（PP）、序列并行（SP）与专家并行（EP）。</li>
+<li><strong>推理（Inference）</strong>：推理不仅是产品部署的核心，也是强化学习采样、测试时计算（test-time compute）与评测的基础。推理分为两个截然不同的阶段：<strong>Prefill（预填充，算力受限，类比训练前向）</strong>与 <strong>Decode（逐词解码，访存受限）</strong>。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/prefill-decode.png" alt="推理阶段的 Prefill（算力受限）与 Decode（访存受限）双阶段结构" loading="lazy" /><figcaption>推理阶段的 Prefill（算力受限）与 Decode（访存受限）双阶段结构</figcaption></figure>
+<p>加速 Decode 的三大路径：更轻量的模型（剪枝、量化、蒸馏）、<strong>投机采样（Speculative Decoding，用小草稿模型生成多个候选词再由大模型并行验证，数学上保证严格无损解码）</strong>、系统级优化（融合算子、Continuous Batching）。</p>
+<ul>
+<li><strong>Assignment 2（Systems）</strong>：<a href="https://github.com/stanford-cs336/assignment2-systems">GitHub</a> / <a href="https://github.com/stanford-cs336/assignment2-systems/blob/spring2025/cs336_spring2025_assignment2_systems.pdf">PDF</a>——用 Triton 实现融合 RMSNorm（及 FlashAttention-2）核函数、实现分布式数据并行训练与优化器状态切分，并完成基准剖析。推荐参考书：<a href="https://jax-ml.github.io/scaling-book/">How to Scale Your Model</a>。</li>
+</ul>
+<hr>
+<h3 id="模块三缩放定律scaling-laws-assignment-3">模块三：缩放定律（Scaling Laws · Assignment 3）</h3>
+<p>设定：假设你有 $10^{25}\text{ FLOPs}$ 算力预算，如何确定最优超参数？全尺度试错成本不可接受。核心观念转变是构建<strong>缩放配方（Scaling Recipe：$\text{FLOPs} \to \text{Hyperparameters}$）</strong>：</p>
+<ol>
+<li>在较小尺度（如最高 $10^{24}\text{ FLOPs}$）运行实验并拟合损失曲线，借助 $\mu\text{P}$ 实现超参数跨尺度迁移（<a href="https://arxiv.org/abs/2203.03466">Yang et al., 2022</a>）。</li>
+<li>将拟合出的缩放定律外推至目标规模（如 $10^{25}\text{ FLOPs}$），<strong>预测性（Predictability）与最优性同等重要</strong>。</li>
+</ol>
+<p>给定算力预算 $C = 6 N D$，应在参数量 $N$ 与训练量 $D$ 之间如何分配？经典计算最优缩放定律（<a href="https://arxiv.org/pdf/2001.08361.pdf">Kaplan et al., 2020</a>、<a href="https://arxiv.org/pdf/2203.15556.pdf">Chinchilla, 2022</a>）通过多组小算力预算下的 <strong>IsoFLOP 曲线</strong>定位最优 $N$ 并外推，得出近似最优配比 <strong>$D \approx 20 N$</strong>（例如 70B 模型对应约 1.4T tokens）；但在真实部署中若计入推理成本，通常会倾向于训练更小、训练更充分（overtrained）的模型。</p>
+<figure class="book-figure"><img src="../assets/images/chinchilla-isoflop.png" alt="Chinchilla 论文中的 IsoFLOP 等算力曲线与参数-数据最优分配外推" loading="lazy" /><figcaption>Chinchilla 论文中的 IsoFLOP 等算力曲线与参数-数据最优分配外推</figcaption></figure>
+<p>课堂展示了 <a href="https://x.com/percyliang/status/2034367256277533100">Marin 团队的实时外推预测案例</a>：在训练启动前预先登记（preregister）缩放预测损失并检验实际训练曲线的吻合度。</p>
+<p><img src="https://pbs.twimg.com/media/HDuErvvbsAAQ5Yt?format=jpg&amp;name=4096x4096" alt="Marin 模型在预训练前根据缩放定律拟合出的损失预测外推图"></p>
+<ul>
+<li><strong>Assignment 3（Scaling Laws）</strong>：<a href="https://github.com/stanford-cs336/assignment3-scaling">GitHub</a> / <a href="https://github.com/stanford-cs336/assignment3-scaling/blob/master/cs336_spring2025_assignment3_scaling.pdf">PDF</a>——在固定 FLOPs 预算下调用课程训练 API 采样小规模实验点，拟合缩放定律并提交外推超参数与损失预测。</li>
+</ul>
+<hr>
+<h3 id="模块四数据工程与评测data-assignment-4">模块四：数据工程与评测（Data · Assignment 4）</h3>
+<p>我们希望模型具备多语言、对话还是智能体编程能力？这完全取决于数据工程与评测体系：</p>
+<ul>
+<li><strong>评测（Evaluation）</strong>：分为<strong>内部评测</strong>（指导研发迭代，要求跨尺度平滑且看重相对排序）与<strong>外部评测</strong>（衡量真实场景的绝对质量，看重生态效度）。代表性评测包括私有未污染文档上的困惑度（Perplexity）以及高阶基准 <strong>GPQA、HLE、SWE-Bench、Terminal-Bench</strong>。</li>
+<li><strong>数据获取（Data Curation）</strong>：数据不会从天上掉下来，主要来自互联网网页抓取、书籍、arXiv 论文与 GitHub 代码等（如图示 The Pile 的 22 个子集构成）。同时涉及版权合理使用争议（<a href="https://arxiv.org/pdf/2303.15715.pdf">arXiv:2303.15715</a>）与商业数据授权（如 Google 采购 Reddit 数据，<a href="https://www.reuters.com/technology/reddit-ai-content-licensing-deal-with-google-sources-say-2024-02-22/">Reuters 报道</a>），且原始数据多为 HTML/PDF/目录结构，必须经过复杂解析。</li>
+</ul>
+<p><img src="https://ar5iv.labs.arxiv.org/html/2101.00027/assets/pile_chart2.png" alt="EleutherAI The Pile 预训练语料库的各数据源占比结构图"></p>
+<ul>
+<li><strong>数据处理流水线（Data Processing）</strong>：
+<ul>
+<li><strong>格式转换（Transformation）</strong>：从 HTML/PDF 中提取干净正文。</li>
+<li><strong>质量与安全过滤（Filtering）</strong>：利用分类器保留高质量语料并剔除有害内容。</li>
+<li><strong>去重（Deduplication）</strong>：借助 Bloom Filter 或 MinHash 节省算力并防止死记硬背。</li>
+<li><strong>数据配比（Data Mixing）</strong>：确定各类数据源的上下采样权重（<a href="https://arxiv.org/abs/2407.01492">RegMix, 2025</a>、<a href="https://arxiv.org/abs/2602.12237">OLMix, 2026</a>）。</li>
+<li><strong>改写与合成数据（Rewriting / Synthetic Data）</strong>：利用语言模型改写增强真实数据以贴近下游任务分布（<a href="https://arxiv.org/abs/2401.16380">WRAP, 2024</a>）。</li>
+<li><strong>三阶段数据划分</strong>：<strong>预训练数据</strong>（海量多样）、<strong>中训练（Mid-training）数据</strong>（高质量与长上下文）、<strong>后训练（Post-training）数据</strong>（对话与带工具调用的智能体轨迹）。</li>
+</ul>
+</li>
+<li><strong>Assignment 4（Data）</strong>：<a href="https://github.com/stanford-cs336/assignment4-data">GitHub</a> / <a href="https://github.com/stanford-cs336/assignment4-data/blob/spring2025/cs336_spring2025_assignment4_data.pdf">PDF</a>——解析 Common Crawl HTML、训练质量/有害性过滤分类器、实现 MinHash 去重并在固定 token 预算下最小化困惑度。</li>
+</ul>
+<hr>
+<h3 id="模块五对齐与强化学习alignment-assignment-5">模块五：对齐与强化学习（Alignment · Assignment 5）</h3>
+<p>完成全监督下一词预测（full supervision）训练后，可利用<strong>弱监督（weak supervision）</strong>进一步提升模型——核心适用场景是“<strong>评判一个回答的好坏比直接生成它更容易</strong>”。</p>
+<p>基本流程模板：1. 由模型采样生成多个响应；2. 使用人类标注、形式化验证器（verifier）或裁判模型（LM judge）打分；3. 更新模型参数以提升高分响应的概率。核心算法包括：</p>
+<ul>
+<li><strong>PPO</strong>（Proximal Policy Optimization，<a href="https://arxiv.org/pdf/1707.06347.pdf">Schulman et al., 2017</a>、<a href="https://arxiv.org/pdf/2203.02155.pdf">InstructGPT, 2022</a>）</li>
+<li><strong>DPO</strong>（Direct Preference Optimization，直接基于偏好对优化，形式更简洁，<a href="https://arxiv.org/pdf/2305.18290.pdf">Rafailov et al., 2023</a>）</li>
+<li><strong>GRPO</strong>（Group Relative Policy Optimization，移除独立的 Value Critic 模型，<a href="https://arxiv.org/pdf/2402.03300.pdf">DeepSeekMath, 2024</a>）</li>
+</ul>
+<p>核心工程挑战在于：强化学习算法高度不稳定且难以调参；大规模训练需要全新基础设施（异步推理 Rollout 采样），必须在系统吞吐效率与策略在轨性（on-policyness）之间持续权衡。</p>
+<ul>
+<li><strong>Assignment 5（Alignment）</strong>：<a href="https://github.com/stanford-cs336/assignment5-alignment">GitHub</a> / <a href="https://github.com/stanford-cs336/assignment5-alignment/blob/spring2025/cs336_spring2025_assignment5_alignment.pdf">PDF</a>——实现 DPO 与 GRPO 对齐算法。</li>
+</ul>
+<hr>
+<h2 id="第一单元核心技术文本分词tokenization">第一单元核心技术：文本分词（Tokenization）</h2>
+<p>本单元灵感源自 Andrej Karpathy 的经典分词讲座（<a href="https://www.youtube.com/watch?v=zduSFxRajkE">YouTube 视频</a>）。</p>
+<h3 id="1-分词器的抽象接口">1. 分词器的抽象接口</h3>
+<p>原始文本在计算机中通常表示为 Unicode 字符串，例如：</p>
+<pre><code class="hljs language-python">string = <span class="hljs-string">&quot;Hello, 🌍! 你好!&quot;</span>
+</code></pre>
+<p>语言模型则在整数索引序列（tokens，如 <code>[15496, 11, 995, 0]</code>）上定义概率分布。因此我们需要双向映射接口：编码（<code>encode</code>: 字符串 $\to$ 整数列表）与解码（<code>decode</code>: 整数列表 $\to$ 字符串）。<code>lecture_01.py</code> 定义了如下抽象基类：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">Tokenizer</span>(<span class="hljs-title class_ inherited__">ABC</span>):
+    <span class="hljs-string">&quot;&quot;&quot;Abstract interface for a tokenizer.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">encode</span>(<span class="hljs-params">self, string: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+        <span class="hljs-keyword">raise</span> NotImplementedError
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">decode</span>(<span class="hljs-params">self, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">str</span>:
+        <span class="hljs-keyword">raise</span> NotImplementedError
+</code></pre>
+<h3 id="2-现代分词器行为观察与压缩率指标">2. 现代分词器行为观察与压缩率指标</h3>
+<p>可以通过交互式可视化工具 <a href="https://tiktokenizer.vercel.app/?encoder=gpt2">Tiktokenizer</a> 直观观察主流分词器（如 GPT-2 的 <code>r50k_base</code>、GPT-4 的 <code>cl100k_base</code> 与 GPT-4o / GPT-5 的 <code>o200k_base</code>）的切分现象，尤其在英文、多语言文本（中文/Emoji）与代码缩进上的显著差异：</p>
+<ol>
+<li><strong>词首空格与词绑定在一起</strong>：例如 <code>&quot; world&quot;</code> 作为一个独立 token，而非单独切出空格再切 <code>&quot;world&quot;</code>。</li>
+<li><strong>同一单词在句首与句中编码不同</strong>：例如 <code>&quot;hello hello&quot;</code> 中的第一个 <code>&quot;hello&quot;</code> 与第二个 <code>&quot; hello&quot;</code> 对应不同的 token ID。</li>
+<li><strong>数字按每几位一组切分</strong>：例如长整数常被拆分为 1～3 位数字片段。</li>
+</ol>
+<p>下面使用 OpenAI 的 <code>tiktoken</code> 库加载 <code>o200k_base</code> 词表（讲义中称为 GPT-5 / GPT-4o 词表，共约 20 万词元），验证编解码的无损往返（round-trip）特性，并计算<strong>压缩率（Compression Ratio）</strong>：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">get_compression_ratio</span>(<span class="hljs-params">string: <span class="hljs-built_in">str</span>, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">float</span>:
+    <span class="hljs-string">&quot;&quot;&quot;Given `string` that has been tokenized into `indices`, return the number of UTF-8 bytes per token.&quot;&quot;&quot;</span>
+    num_bytes = <span class="hljs-built_in">len</span>(<span class="hljs-built_in">bytes</span>(string, encoding=<span class="hljs-string">&quot;utf-8&quot;</span>))
+    num_tokens = <span class="hljs-built_in">len</span>(indices)
+    <span class="hljs-keyword">return</span> num_bytes / num_tokens
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">get_gpt5_tokenizer</span>():
+    <span class="hljs-comment"># Code: https://github.com/openai/tiktoken</span>
+    <span class="hljs-keyword">return</span> tiktoken.get_encoding(<span class="hljs-string">&quot;o200k_base&quot;</span>)
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">output_tokenizer</span>(<span class="hljs-params">tokenizer, path: <span class="hljs-built_in">str</span></span>):
+    <span class="hljs-string">&quot;&quot;&quot;Write out the vocabulary of `tokenizer` to `path`, one per line.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> os.path.exists(path):
+        vocab = [b.decode(<span class="hljs-string">&quot;utf-8&quot;</span>, errors=<span class="hljs-string">&quot;replace&quot;</span>) <span class="hljs-keyword">for</span> b <span class="hljs-keyword">in</span> tokenizer.token_byte_values()]
+        <span class="hljs-keyword">with</span> <span class="hljs-built_in">open</span>(path, <span class="hljs-string">&quot;w&quot;</span>) <span class="hljs-keyword">as</span> f:
+            <span class="hljs-keyword">for</span> token <span class="hljs-keyword">in</span> vocab:
+                f.write(token + <span class="hljs-string">&quot;\n&quot;</span>)
+</code></pre>
+<p>运行测试与词表导出逻辑：</p>
+<pre><code class="hljs language-python">tokenizer = get_gpt5_tokenizer()
+string = <span class="hljs-string">&quot;Hello, 🌍! 你好!&quot;</span>
+
+indices = tokenizer.encode(string)
+reconstructed_string = tokenizer.decode(indices)
+<span class="hljs-keyword">assert</span> string == reconstructed_string
+
+compression_ratio = get_compression_ratio(string, indices)
+vocabulary_size = tokenizer.n_vocab  <span class="hljs-comment"># o200k_base 约 200,019</span>
+output_tokenizer(tokenizer, <span class="hljs-string">&quot;var/gpt5_tokenizer_vocab.txt&quot;</span>)
+</code></pre>
+<p><strong>工程权衡</strong>：压缩率（每个 token 平均编码的 UTF-8 字节数）越高，序列长度越短——鉴于标准自注意力的计算复杂度为序列长度的平方 $O(N^2)$，高压缩率能极大节约训练与推理算力。虽然单靠不断增大<strong>词表大小（vocabulary size）</strong>可以提高压缩率，但过大的词表会导致词表参数量膨胀与罕见 token 参数更新稀疏（sparsity）。</p>
+<h3 id="3-三种朴素分词方案及其固有缺陷">3. 三种朴素分词方案及其固有缺陷</h3>
+<h4>方案 A：字符级分词（Character-based Tokenization）</h4>
+<p>Unicode 字符串是 Unicode 字符序列，每个字符可通过 Python 内置 <code>ord()</code> 转为码点整数，<code>chr()</code> 还原（例如 <code>ord(&quot;a&quot;) == 97</code>，<code>ord(&quot;🌍&quot;) == 127757</code>）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">CharacterTokenizer</span>(<span class="hljs-title class_ inherited__">Tokenizer</span>):
+    <span class="hljs-string">&quot;&quot;&quot;Represent a string as a sequence of Unicode code points.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">encode</span>(<span class="hljs-params">self, string: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+        <span class="hljs-keyword">return</span> <span class="hljs-built_in">list</span>(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">ord</span>, string))
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">decode</span>(<span class="hljs-params">self, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">str</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-string">&quot;&quot;</span>.join(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">chr</span>, indices))
+</code></pre>
+<ul>
+<li><strong>致命缺陷（“两头不讨好”）</strong>：
+<ol>
+<li><strong>词表过于庞大</strong>：Unicode 规范收录约 15 万个字符（<code>max(indices) + 1</code> 下界即高达十余万）。</li>
+<li><strong>极度稀疏与低压缩率</strong>：大量生僻字符（如 <code>&quot;🌍&quot;</code>）出现频率极低导致词嵌入训练极不充分，同时英文文本依然是一个字母一个 token，压缩率低。</li>
+</ol>
+</li>
+</ul>
+<h4>方案 B：字节级分词（Byte-based Tokenization）</h4>
+<p>将 Unicode 字符串按 <a href="https://en.wikipedia.org/wiki/UTF-8">UTF-8</a> 编码为范围在 <code>0..255</code> 的字节序列。例如单字节 ASCII 字符 <code>&quot;a&quot;</code> 编码为 <code>b&quot;a&quot;</code>（<code>[97]</code>），而多字节 Emoji <code>&quot;🌍&quot;</code> 编码为 <code>b&quot;\xf0\x9f\x8c\x8d&quot;</code>（4 个字节）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">ByteTokenizer</span>(<span class="hljs-title class_ inherited__">Tokenizer</span>):
+    <span class="hljs-string">&quot;&quot;&quot;Represent a string as a sequence of bytes.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">encode</span>(<span class="hljs-params">self, string: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+        string_bytes = string.encode(<span class="hljs-string">&quot;utf-8&quot;</span>)
+        indices = <span class="hljs-built_in">list</span>(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">int</span>, string_bytes))
+        <span class="hljs-keyword">return</span> indices
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">decode</span>(<span class="hljs-params">self, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">str</span>:
+        string_bytes = <span class="hljs-built_in">bytes</span>(indices)
+        string = string_bytes.decode(<span class="hljs-string">&quot;utf-8&quot;</span>)
+        <span class="hljs-keyword">return</span> string
+</code></pre>
+<ul>
+<li><strong>优缺点分析</strong>：
+<ul>
+<li><strong>优点</strong>：词表极其紧凑固定，仅需 <code>vocabulary_size = 256</code>，彻底消除未登录词（OOV）。</li>
+<li><strong>致命缺陷</strong>：<strong>压缩率恒等于 $1$</strong>（<code>compression_ratio == 1</code>）。这意味着输入序列长度与字节数完全一致，相比 BPE 序列暴涨约 $4\times$，在 $O(N^2)$ 注意力机制与固定上下文窗口下会造成灾难性的算力浪费。</li>
+</ul>
+</li>
+</ul>
+<h4>方案 C：词级分词（Word-based Tokenization）</h4>
+<p>古典 NLP 的典型做法是按正则规则将文本切分为单词与标点：</p>
+<pre><code class="hljs language-python">string = <span class="hljs-string">&quot;I&#x27;ll say supercalifragilisticexpialidocious!&quot;</span>
+chunks = regex.findall(<span class="hljs-string">r&quot;\w+|.&quot;</span>, string)
+<span class="hljs-comment"># 词表大小 = 训练语料中出现过的不同 chunk 数量</span>
+</code></pre>
+<ul>
+<li><strong>优缺点分析</strong>：
+<ul>
+<li><strong>优点</strong>：每个 token 具有完整语义，压缩率较高。</li>
+<li><strong>致命缺陷</strong>：词表规模随语料无限膨胀且无法固定上限；海量低频词难以学得有效表征；训练集未见新词必须映射为 <code>&lt;UNK&gt;</code> 特殊符号，既破坏无损重构，又会扭曲困惑度（Perplexity）的公平比较。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="4-字节对编码byte-pair-encoding-bpe">4. 字节对编码（Byte-Pair Encoding, BPE）</h3>
+<h4>算法起源与核心直觉</h4>
+<p>BPE 最初由 Philip Gage 于 1994 年作为通用数据压缩算法提出（<a href="http://www.pennelynn.com/Documents/CUJ/HTML/94HTML/19940045.HTM">原文链接</a>），后由 <a href="https://arxiv.org/abs/1508.07909">Sennrich et al. (2016)</a> 引入神经机器翻译，并自 <a href="https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf">GPT-2 (2019)</a> 起成为现代大语言模型的标准范式。</p>
+<p>其核心思想是<strong>在原始语料上数据驱动地“训练”分词器</strong>：</p>
+<ul>
+<li>高频共现的字节序列被不断合并为单个新 token；低频片段则自然退化为更细粒度的子词或单字节序列（彻底杜绝 <code>&lt;UNK&gt;</code>）。</li>
+<li><strong>算法草图</strong>：以全部 256 个单字节作为初始词表，在语料中反复统计当前相邻 token 对的共现频次，将最高频的一对合并为一个新的 token ID 并更新序列，重复执行指定次数（<code>num_merges</code>）。</li>
+</ul>
+<h4>完整基础实现（<code>lecture_01.py</code> 原版代码）</h4>
+<p>以下为讲义中给出并完整保留的 <code>merge</code>、<code>BPETokenizerParams</code>、<code>BPETokenizer</code>、<code>train_bpe</code> 与 <code>count_adjacent_pairs</code> 完整实现：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> dataclasses <span class="hljs-keyword">import</span> dataclass
+<span class="hljs-keyword">from</span> collections <span class="hljs-keyword">import</span> defaultdict
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">merge</span>(<span class="hljs-params">indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>], pair: <span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>], new_index: <span class="hljs-built_in">int</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+    <span class="hljs-string">&quot;&quot;&quot;Return `indices`, but with all instances of `pair` replaced with `new_index`.&quot;&quot;&quot;</span>
+    new_indices = []
+    i = <span class="hljs-number">0</span>
+    <span class="hljs-keyword">while</span> i &lt; <span class="hljs-built_in">len</span>(indices):
+        <span class="hljs-keyword">if</span> i + <span class="hljs-number">1</span> &lt; <span class="hljs-built_in">len</span>(indices) <span class="hljs-keyword">and</span> indices[i] == pair[<span class="hljs-number">0</span>] <span class="hljs-keyword">and</span> indices[i + <span class="hljs-number">1</span>] == pair[<span class="hljs-number">1</span>]:
+            new_indices.append(new_index)
+            i += <span class="hljs-number">2</span>
+        <span class="hljs-keyword">else</span>:
+            new_indices.append(indices[i])
+            i += <span class="hljs-number">1</span>
+    <span class="hljs-keyword">return</span> new_indices
+
+<span class="hljs-meta">@dataclass(<span class="hljs-params">frozen=<span class="hljs-literal">True</span></span>)</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">BPETokenizerParams</span>:
+    <span class="hljs-string">&quot;&quot;&quot;All you need to specify a BPETokenizer.&quot;&quot;&quot;</span>
+    vocab: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">bytes</span>]            <span class="hljs-comment"># index -&gt; bytes</span>
+    merges: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>], <span class="hljs-built_in">int</span>] <span class="hljs-comment"># index1,index2 -&gt; new_index</span>
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">BPETokenizer</span>(<span class="hljs-title class_ inherited__">Tokenizer</span>):
+    <span class="hljs-string">&quot;&quot;&quot;BPE tokenizer given a set of merges and a vocabulary.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, params: BPETokenizerParams</span>):
+        <span class="hljs-variable language_">self</span>.params = params
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">encode</span>(<span class="hljs-params">self, string: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+        indices = <span class="hljs-built_in">list</span>(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">int</span>, string.encode(<span class="hljs-string">&quot;utf-8&quot;</span>)))
+        <span class="hljs-comment"># Note: this is a very slow implementation</span>
+        <span class="hljs-keyword">for</span> pair, new_index <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.params.merges.items():
+            indices = merge(indices, pair, new_index)
+        <span class="hljs-keyword">return</span> indices
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">decode</span>(<span class="hljs-params">self, indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">str</span>:
+        bytes_list = <span class="hljs-built_in">list</span>(<span class="hljs-built_in">map</span>(<span class="hljs-variable language_">self</span>.params.vocab.get, indices))
+        string = <span class="hljs-string">b&quot;&quot;</span>.join(bytes_list).decode(<span class="hljs-string">&quot;utf-8&quot;</span>)
+        <span class="hljs-keyword">return</span> string
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">count_adjacent_pairs</span>(<span class="hljs-params">indices: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>) -&gt; <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>], <span class="hljs-built_in">int</span>]:
+    <span class="hljs-string">&quot;&quot;&quot;Return a dictionary mapping each adjacent pair of tokens in `indices` to the number of times it occurs.&quot;&quot;&quot;</span>
+    counts = defaultdict(<span class="hljs-built_in">int</span>)
+    <span class="hljs-keyword">for</span> index1, index2 <span class="hljs-keyword">in</span> <span class="hljs-built_in">zip</span>(indices, indices[<span class="hljs-number">1</span>:]):
+        counts[(index1, index2)] += <span class="hljs-number">1</span>
+    <span class="hljs-keyword">return</span> counts
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">train_bpe</span>(<span class="hljs-params">string: <span class="hljs-built_in">str</span>, num_merges: <span class="hljs-built_in">int</span></span>) -&gt; BPETokenizerParams:
+    <span class="hljs-comment"># Start with the list of bytes of `string`.</span>
+    indices = <span class="hljs-built_in">list</span>(<span class="hljs-built_in">map</span>(<span class="hljs-built_in">int</span>, string.encode(<span class="hljs-string">&quot;utf-8&quot;</span>)))
+    merges: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>], <span class="hljs-built_in">int</span>] = {}  <span class="hljs-comment"># index1, index2 =&gt; merged index</span>
+    vocab: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">bytes</span>] = {x: <span class="hljs-built_in">bytes</span>([x]) <span class="hljs-keyword">for</span> x <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(<span class="hljs-number">256</span>)}  <span class="hljs-comment"># index -&gt; bytes</span>
+
+    <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_merges):
+        <span class="hljs-comment"># Count the number of occurrences of each pair of tokens</span>
+        counts = count_adjacent_pairs(indices)
+
+        <span class="hljs-comment"># Find the most common pair</span>
+        pair = <span class="hljs-built_in">max</span>(counts, key=counts.get)
+
+        <span class="hljs-comment"># Merge that pair</span>
+        new_index = <span class="hljs-number">256</span> + i
+        merges[pair] = new_index
+        vocab[new_index] = vocab[pair[<span class="hljs-number">0</span>]] + vocab[pair[<span class="hljs-number">1</span>]]
+        indices = merge(indices, pair, new_index)
+
+    compression_ratio = get_compression_ratio(string, indices)
+
+    <span class="hljs-keyword">return</span> BPETokenizerParams(vocab=vocab, merges=merges)
+</code></pre>
+<p>训练与推理验证示例：</p>
+<pre><code class="hljs language-python">string = <span class="hljs-string">&quot;the cat in the hat&quot;</span>
+params = train_bpe(string, num_merges=<span class="hljs-number">3</span>)
+
+tokenizer = BPETokenizer(params)
+test_string = <span class="hljs-string">&quot;the quick brown fox&quot;</span>
+indices = tokenizer.encode(test_string)
+reconstructed_string = tokenizer.decode(indices)
+<span class="hljs-keyword">assert</span> test_string == reconstructed_string
+</code></pre>
+<h4>迈向工业级实现：Assignment 1 的四项关键改进</h4>
+<p>上述教学原型虽完整展示了 BPE 的数学逻辑，但在大规模语料上存在功能与性能瓶颈。在 <strong>Assignment 1</strong> 中，你需要进一步实现以下四项工程改进：</p>
+<ol>
+<li><strong>高效 <code>encode()</code></strong>：当前实现线性遍历词表中所有 <code>merges</code> 规则；工业级实现应只扫描当前序列中实际存在且优先级最高（合并序号最小）的相邻 token 对。</li>
+<li><strong>特殊词元（Special Tokens）识别与保留</strong>：精确切分并保留如 <code>&lt;|endoftext|&gt;</code> 等控制符，避免其内部字节被常规 BPE 拆碎或合并。</li>
+<li><strong>正则预分词（Pre-tokenization）</strong>：先用 GPT-2 正则表达式将文本切分为独立片段，禁止跨边界（如词尾字母与标点符号之间）发生合并，避免生成 <code>&quot;dog.&quot;</code>、<code>&quot;dog!&quot;</code> 等冗余碎片。典型 GPT-2 预分词正则模式为：</li>
+</ol>
+<pre><code class="hljs language-python">GPT2_PAT = <span class="hljs-string">r&quot;&quot;&quot;&#x27;(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+&quot;&quot;&quot;</span>
+</code></pre>
+<ol start="4">
+<li><strong>极致训练性能优化</strong>：通过多进程并行预分词统计词频字典，并在训练循环中使用增量计数更新与优先队列/索引结构替代每轮全语料线性重扫。</li>
+</ol>
+<h3 id="5-本单元总结与下一讲预告">5. 本单元总结与下一讲预告</h3>
+<ul>
+<li><strong>总结</strong>：分词器建立文本字符串与整数 token 序列的双向映射；字符级、纯字节级与词级方案各自存在词表爆炸、序列过长或 OOV 缺陷；BPE 是当前兼顾开放字符集覆盖与高压缩率的有效数据驱动启发式算法。虽然端到端字节模型是长期方向，但任何替代方案都必须满足两点：1) 让模型在抽象片段（文本、视频、DNA 等）上运行；2) 片段粒度必须是<strong>可变且自适应的（variable）</strong>，以便向信息量更密集的部分分配更多计算容量。</li>
+<li><strong>下讲预告</strong>：<strong>Lecture 2 — 资源核算（Resource Accounting）与 PyTorch 基础原语</strong>。</li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../index.html"><span class="pager-dir">← 上一章 (Overview)</span><span class="pager-title">课程总览与 2026 日程</span></a>
+        <a class="pager-card next" href="../lec02-pytorch-accounting/"><span class="pager-dir">下一章 (L02) →</span><span class="pager-title">L02 PyTorch 与资源核算</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#课程介绍与设计哲学welcome">课程介绍与设计哲学（Welcome）</a></li><li class="toc-h2"><a href="#为什么开设这门课why-this-course-exists">为什么开设这门课（Why This Course Exists）</a></li><li class="toc-h3"><a href="#抽象层上移与渗漏抽象危机">抽象层上移与“渗漏抽象”危机</a></li><li class="toc-h3"><a href="#语言模型的工业化与尺度鸿沟">语言模型的工业化与尺度鸿沟</a></li><li class="toc-h3"><a href="#哪些知识能迁移到前沿大模型">哪些知识能迁移到前沿大模型？</a></li><li class="toc-h3"><a href="#苦涩的教训the-bitter-lesson的正确解读">“苦涩的教训（The Bitter Lesson）”的正确解读</a></li><li class="toc-h2"><a href="#当前语言模型生态全景current-lm-landscape">当前语言模型生态全景（Current LM Landscape）</a></li><li class="toc-h3"><a href="#前神经网络时代2010s-之前">前神经网络时代（2010s 之前）</a></li><li class="toc-h3"><a href="#神经网络核心组件奠基2010s">神经网络核心组件奠基（2010s）</a></li><li class="toc-h3"><a href="#早期基础模型2010s-末期">早期基础模型（2010s 末期）</a></li><li class="toc-h3"><a href="#拥抱缩放定律embracing-scaling">拥抱缩放定律（Embracing Scaling）</a></li><li class="toc-h3"><a href="#开源与开放权重模型谱系open-models">开源与开放权重模型谱系（Open Models）</a></li><li class="toc-h3"><a href="#什么是语言模型的范式演变">“什么是语言模型？”的范式演变</a></li><li class="toc-h2"><a href="#可执行讲义格式说明executable-lectures">可执行讲义格式说明（Executable Lectures）</a></li><li class="toc-h2"><a href="#课程管理与学习建议course-logistics">课程管理与学习建议（Course Logistics）</a></li><li class="toc-h2"><a href="#课程五大模块与资源效率主线course-syllabus">课程五大模块与资源效率主线（Course Syllabus）</a></li><li class="toc-h3"><a href="#模块一基础basics-assignment-1">模块一：基础（Basics · Assignment 1）</a></li><li class="toc-h3"><a href="#模块二系统systems-assignment-2">模块二：系统（Systems · Assignment 2）</a></li><li class="toc-h3"><a href="#模块三缩放定律scaling-laws-assignment-3">模块三：缩放定律（Scaling Laws · Assignment 3）</a></li><li class="toc-h3"><a href="#模块四数据工程与评测data-assignment-4">模块四：数据工程与评测（Data · Assignment 4）</a></li><li class="toc-h3"><a href="#模块五对齐与强化学习alignment-assignment-5">模块五：对齐与强化学习（Alignment · Assignment 5）</a></li><li class="toc-h2"><a href="#第一单元核心技术文本分词tokenization">第一单元核心技术：文本分词（Tokenization）</a></li><li class="toc-h3"><a href="#1-分词器的抽象接口">1. 分词器的抽象接口</a></li><li class="toc-h3"><a href="#2-现代分词器行为观察与压缩率指标">2. 现代分词器行为观察与压缩率指标</a></li><li class="toc-h3"><a href="#3-三种朴素分词方案及其固有缺陷">3. 三种朴素分词方案及其固有缺陷</a></li><li class="toc-h3"><a href="#4-字节对编码byte-pair-encoding-bpe">4. 字节对编码（Byte-Pair Encoding, BPE）</a></li><li class="toc-h3"><a href="#5-本单元总结与下一讲预告">5. 本单元总结与下一讲预告</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

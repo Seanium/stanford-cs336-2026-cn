@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Assignment 4: 大规模预训练数据流水线与近似去重 · 交互精学版 · CS336 Spring 2026</title>
+  <meta name="description" content="16 页官方规范全解与 cs336_data 模块分析：WARC HTML 抽取、FastText/NSFW/毒性过滤、精确与 MinHash LSH 去重" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../asst4-data/" class="">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://github.com/stanford-cs336/assignment4-data" target="_blank" rel="noopener">原讲义/规范 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与 2026 日程</span></a>
+<div class="sidebar-group-title">01 · 基础与现代架构 (L01–L04)</div>
+<a class="nav-link" href="../lec01-overview-tokenization/"><span class="nav-part">L01</span><span>L01 课程动机与 BPE 分词</span></a>
+<a class="nav-link" href="../lec02-pytorch-accounting/"><span class="nav-part">L02</span><span>L02 PyTorch 与资源核算</span></a>
+<a class="nav-link" href="../lec03-architectures/"><span class="nav-part">L03</span><span>L03 Transformer 现代架构</span></a>
+<a class="nav-link" href="../lec04-attention-moe/"><span class="nav-part">L04</span><span>L04 注意力变体与 MoE</span></a>
+<div class="sidebar-group-title">02 · 硬件、系统与缩放 (L05–L11)</div>
+<a class="nav-link" href="../lec05-gpus-tpus/"><span class="nav-part">L05</span><span>L05 GPU 与 TPU 微架构</span></a>
+<a class="nav-link" href="../lec06-kernels-triton/"><span class="nav-part">L06</span><span>L06 Profiling 与 Triton 核</span></a>
+<a class="nav-link" href="../lec07-parallelism-collectives/"><span class="nav-part">L07</span><span>L07 集合通信与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../lec08-parallelism-3d/"><span class="nav-part">L08</span><span>L08 张量/流水线 3D 并行</span></a>
+<a class="nav-link" href="../lec09-scaling-laws-isoflop/"><span class="nav-part">L09</span><span>L09 Scaling Laws 与 IsoFLOP</span></a>
+<a class="nav-link" href="../lec10-inference/"><span class="nav-part">L10</span><span>L10 LLM 推理系统</span></a>
+<a class="nav-link" href="../lec11-scaling-laws-mup/"><span class="nav-part">L11</span><span>L11 μP 迁移与缩放工程实践</span></a>
+<div class="sidebar-group-title">03 · 评测、数据、对齐与多模态 (L12–L17)</div>
+<a class="nav-link" href="../lec12-evaluation/"><span class="nav-part">L12</span><span>L12 大模型评估体系</span></a>
+<a class="nav-link" href="../lec13-data-sources/"><span class="nav-part">L13</span><span>L13 预训练数据来源</span></a>
+<a class="nav-link" href="../lec14-data-processing/"><span class="nav-part">L14</span><span>L14 数据清洗、去重与合成</span></a>
+<a class="nav-link" href="../lec15-post-training-sft-rlhf/"><span class="nav-part">L15</span><span>L15 中训练、SFT 与 RLHF/DPO</span></a>
+<a class="nav-link" href="../lec16-rlvr-grpo/"><span class="nav-part">L16</span><span>L16 RLVR 推理强化学习 (GRPO)</span></a>
+<a class="nav-link" href="../lec17-multimodality/"><span class="nav-part">L17</span><span>L17 多模态基础模型</span></a>
+<div class="sidebar-group-title">04 · 官方五大工程作业 (A1–A5)</div>
+<a class="nav-link" href="../asst1-basics/"><span class="nav-part">Asst 1</span><span>A1 BPE、Transformer 与 B200 榜单</span></a>
+<a class="nav-link" href="../asst2-systems/"><span class="nav-part">Asst 2</span><span>A2 FlashAttention-2 与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../asst3-scaling/"><span class="nav-part">Asst 3</span><span>A3 Chinchilla 缩放定律拟合</span></a>
+<a class="nav-link active" href="../asst4-data/"><span class="nav-part">Asst 4</span><span>A4 WARC 清洗与 MinHash 去重</span></a>
+<a class="nav-link" href="../asst5-alignment/"><span class="nav-part">Asst 5</span><span>A5 数学推理 GRPO 与 DPO 对齐</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Asst 4 · 交互精学版</div>
+        <h1 class="chapter-title">Assignment 4: 大规模预训练数据流水线与近似去重</h1>
+        <p class="chapter-subtitle">16 页官方规范全解与 cs336_data 模块分析：WARC HTML 抽取、FastText/NSFW/毒性过滤、精确与 MinHash LSH 去重</p>
+        <div class="chapter-meta">
+          <span>原资料：<a href="https://github.com/stanford-cs336/assignment4-data" target="_blank" rel="noopener">Asst 4 官方源码/讲义 ↗</a></span>
+          <span>·</span>
+          <a href="../../asst4-data/">切换至完整讲义版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本精学指南面向 <strong>Stanford CS336 Assignment 4（Pretraining Data）</strong>，聚焦大规模预训练数据流水线的系统工程原理、概率与哈希数学推导、分类器分布偏差陷阱以及多进程吞吐量调优。</p>
+<hr>
+<h2 id="1-系统定位与全链路架构总览">1. 系统定位与全链路架构总览</h2>
+<p>在 CS336 的整体技术栈中，Assignment 1–3 分别打通了模型架构、GPU 内核并行与 Chinchilla 缩放律；而 Assignment 4 将<strong>模型参数（430M）、训练步数（16,384 步）与采样 Token 总量（$2^{33} \approx 8.6\text{B}$）全部锁定</strong>，将唯一的优化自由度收束在<strong>数据工程</strong>本身。从 Chinchilla 缩放方程 $L(N, D) = E + A/N^\alpha + B/D^\beta$ 的视角看，清洗、去重与高质量筛选等价于直接抬高有效数据密度（增大 $\alpha, \beta$ 指数斜率或降低不可约熵底 $E$），在 8 卡 B200、约 2 小时的固定算力预算下，其对 Paloma C4 100 domains 验证集困惑度的改善幅度远超学习率或优化器微调。</p>
+<h3 id="端到端数据工程流水线ascii-架构图">端到端数据工程流水线（ASCII 架构图）</h3>
+<pre><code class="hljs language-text">+-----------------------------------------------------------------------------------+
+|                      1. 原始读取与正文抽取 (Streaming Ingestion)                   |
+|  CC WARC/WET (.gz) --[fastwarc 流式解压]--&gt; 原始 HTML bytes / WET conversion 记录   |
+|     --&gt; UTF-8 快速解码 (98.2%) / 失败回退 resiliparse.detect_encoding()             |
+|     --&gt; resiliparse.extract_plain_text() 剥离标签与不可见脚本                      |
++-----------------------------------------------------------------------------------+
+                                         |
+                                         v
++-----------------------------------------------------------------------------------+
+|                   2. 语种筛选、隐私脱敏与安全过滤 (Safety &amp; Hygiene)                |
+|  [FastText lid.176.bin] -----&gt; p(&quot;en&quot;) &gt;= 0.7 ? --(No)--&gt; 丢弃                      |
+|         | (Yes)                                                                   |
+|         v                                                                         |
+|  [正则 PII 掩码] ------------&gt; Email / US Phone / IPv4 -&gt; |||...||| 占位符         |
+|         |                                                                         |
+|         v                                                                         |
+|  [Dolma Jigsaw FastText] ----&gt; NSFW / HateSpeech 置信度超阈值 ? --(Yes)--&gt; 丢弃     |
++-----------------------------------------------------------------------------------+
+                                         |
+                                         v
++-----------------------------------------------------------------------------------+
+|                     3. 启发式与学习型质量过滤 (Quality Filtering)                   |
+|  [Gopher 规则] -&gt; 词数 [50, 1e5], 均值词长 [3, 10], 省略号行 &lt;=30%, 字母词 &gt;=80%   |
+|         | (Pass)                                                                  |
+|         v                                                                         |
+|  [自训练 FastText 质量分类器] -&gt; 正样本(Wiki外链/DCLM) vs 负样本(随机CC)            |
+|                               -&gt; 校准概率阈值 (Precision-Recall Pareto 权衡)        |
++-----------------------------------------------------------------------------------+
+                                         |
+                                         v
++-----------------------------------------------------------------------------------+
+|                     4. 多粒度去重 (Exact &amp; Fuzzy Deduplication)                    |
+|  [精确行去重 (2-Pass)] -&gt; Pass1: 64-bit 行哈希全局计数; Pass2: 仅保留 freq == 1 行  |
+|         |                                                                         |
+|         v                                                                         |
+|  [MinHash + LSH 模糊文档去重]                                                      |
+|     NFD 规范化/去重音/小写/去标点 -&gt; 词级 n-gram -&gt; k 路 MinHash 签名 (mmh3)         |
+|     -&gt; b 带 × r 行分桶召回候选对 -&gt; 真实 Jaccard &gt;= τ 校验 -&gt; 连通分量随机留 1 篇     |
++-----------------------------------------------------------------------------------+
+                                         |
+                                         v
++-----------------------------------------------------------------------------------+
+|                    5. 分词序列化与多卡训练 (Tokenization &amp; DDP)                    |
+|  [GPT-2 BPE + &lt;|endoftext|&gt;] -&gt; 多进程 imap (禁用 Rust Rayon 线程嵌套)              |
+|     -&gt; 展平写入 np.uint16 二进制 (.bin, ~17.2 GB 对应 8.6B tokens)                  |
+|     -&gt; np.memmap 零拷贝加载 -&gt; 8× B200 DDP 训练 16,384 步 -&gt; Paloma C4 100 评测     |
++-----------------------------------------------------------------------------------+
+</code></pre>
+<hr>
+<h2 id="2-正文抽取语种识别与-pii-正则陷阱">2. 正文抽取、语种识别与 PII 正则陷阱</h2>
+<h3 id="21-warc-vs-wet-与-resiliparse-解码健壮性">2.1 WARC vs WET 与 Resiliparse 解码健壮性</h3>
+<p>Common Crawl 官方生成的 WET 文件虽然免去了 HTML 解析开销，但采用较早且偏保守的抽取策略，常将 <code>&lt;nav&gt;</code>、<code>&lt;footer&gt;</code>、Cookie 提示、面包屑导航与侧边栏跨站链接一并保留，同时在每个记录头部夹带 <code>WARC-Type: conversion</code> 与 <code>Content-Length</code> 等元数据。因此，工业级流水线（如 FineWeb、DCLM）往往选择从原始 <strong>WARC</strong> 重新抽取。</p>
+<p>在实现 <code>extract_text_from_html_bytes(html_bytes: bytes)</code> 时，需处理以下编码边缘情况：</p>
+<ol>
+<li><strong>UTF-8 快速路径</strong>：由于约 $98.2\%$ 的网页为 UTF-8，直接尝试 <code>html_bytes.decode(&quot;utf-8&quot;)</code> 在绝大部分情况下零额外开销；仅当抛出 <code>UnicodeDecodeError</code> 时回退至 <code>resiliparse.parse.encoding.detect_encoding(html_bytes)</code>。</li>
+<li><strong>容错解码</strong>：<code>detect_encoding()</code> 返回的编码名称在畸形网页上仍可能遇到非法字节序列（如混合了 ISO-8859-1 与 Windows-1252 的字节），因此解码回退时必须使用 <code>errors=&quot;replace&quot;</code>（或先尝试 <code>detect_encoding()</code> 结果再兜底 <code>errors=&quot;replace&quot;</code>），确保批处理长任务不会因单条畸形页面崩溃。</li>
+<li><strong>测试对齐</strong>：<code>tests/test_extract.py</code> 直接比对 <code>resiliparse.extract.html2text.extract_plain_text(html_str)</code> 的默认输出（保留段落空行与列表符号 <code>•</code>），因此在适配器测试路径下不应额外传入会改变空白结构的参数（如自定义 <code>main_content=True</code> 需与测试预期区分）。</li>
+</ol>
+<h3 id="22-fasttext-语种与毒性接口的工程细节">2.2 FastText 语种与毒性接口的工程细节</h3>
+<p>FastText 的 Python 绑定在调用 <code>model.predict(text)</code> 时有三个极易踩坑的契约约束：</p>
+<ul>
+<li><strong>单行输入限制</strong>：FastText 内部按行解析输入文本，若 <code>text</code> 中包含 <code>\n</code> 或 <code>\r</code>，<code>model.predict(text)</code> 会直接抛出 <code>ValueError: predict processes one line at a time</code>。调用前必须执行 <code>text.replace(&quot;\n&quot;, &quot; &quot;).replace(&quot;\r&quot;, &quot; &quot;)</code>。</li>
+<li><strong>标签前缀清洗</strong>：<code>lid.176.bin</code> 返回 <code>'__label__en'</code>、<code>'__label__zh'</code>，而 <code>tests/test_langid.py</code> 严格断言 <code>&quot;en&quot;</code> 与 <code>&quot;zh&quot;</code>；Dolma 模型返回 <code>'__label__nsfw'</code>/<code>'__label__non-nsfw'</code> 或模型内部标签（如部分 Dolma 版本输出 <code>__label__0</code>/<code>__label__1</code> 或直接字符串标签，使用前务必用 <code>model.get_labels()</code> 实测确认映射关系，以精确匹配 <code>test_classify_nsfw</code> 的 <code>&quot;nsfw&quot;</code> / <code>&quot;non-nsfw&quot;</code> 与 <code>test_classify_toxic_speech</code> 的 <code>&quot;toxic&quot;</code> / <code>&quot;non-toxic&quot;</code>）。</li>
+<li><strong>多进程模型加载陷阱</strong>：FastText C++ 模型对象<strong>不可被 <code>pickle</code> 序列化</strong>。在使用 <code>ProcessPoolExecutor</code> 时，切勿在主进程加载模型后作为函数参数传给子进程，而应利用进程池初始化钩子（<code>initializer</code> + 全局变量）在每个 worker 进程启动时加载一次常驻内存（<code>lid.176.bin</code> 约 126 MB，Dolma bigram 模型约 400–600 MB，需注意 <code>max_workers × 模型内存</code> 与容器 RAM 上限的乘积）。</li>
+</ul>
+<h3 id="23-pii-正则表达式的性能与精度边界">2.3 PII 正则表达式的性能与精度边界</h3>
+<p>在千万级网页上执行正则匹配时，糟糕的正则写法会导致<strong>灾难性回溯（ReDoS）</strong>，使单个异常页面卡死整个 Worker 进程数分钟。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">PII 类型</th>
+<th style="text-align:left">常见正则陷阱（False Positives / ReDoS）</th>
+<th style="text-align:left">工程级加固方案</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Email</strong></td>
+<td style="text-align:left">嵌套量词 <code>([a-zA-Z0-9._%+-]+)+@</code> 在长字符串上触发指数级回溯；或错误匹配 `&quot;</td>
+<td style="text-align:left"></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>IPv4</strong></td>
+<td style="text-align:left">朴素 <code>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}</code> 会把版本号 <code>v2.14.300.1</code>、小数或 <code>999.999.999.999</code> 误杀</td>
+<td style="text-align:left">严格限制八位字节范围：`(?:25[0-5]</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>US Phone</strong></td>
+<td style="text-align:left">朴素 <code>\d{10}</code> 会误杀 Unix 时间戳（10 位数字 <code>1741613651</code>）、商品 SKU、ISBN 与银行单号</td>
+<td style="text-align:left">优先匹配显式分隔格式 `(?:+?1[-.\s]?)?(?:(\d{3})</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout"><p><strong>工程洞察 · 过度脱敏引发的下游分布偏移</strong><br/>
+如果将高误报率正则直接跑在全量训练集上，大量软件版本号（如 <code>192.0.2.1</code> 与 <code>1.16.0.1</code> 混淆）、时间戳和数学常数会被替换为 <code>|||IP_ADDRESS|||</code> 或 <code>|||PHONE_NUMBER|||</code>。这不仅破坏技术文档与代码片段的语义连贯性，还会使模型在看到数字序列或“version”上下文时错误预测出字面量脱敏占位符，严重污染生成质量。生产级流程（如 Dolma / FineWeb）通常结合上下文关键词（如周边出现 <code>call</code>、<code>tel</code>、<code>phone</code>）或限制仅在个人联系方式段落启用激进电话掩码。</p>
+</div>
+<hr>
+<h2 id="3-质量分类器的正样本偏差陷阱与阈值校准">3. 质量分类器的正样本偏差陷阱与阈值校准</h2>
+<h3 id="31-gopher-启发式规则的边界细节">3.1 Gopher 启发式规则的边界细节</h3>
+<p>Gopher 四个核心规则看似简单，但实现中若词元切分口径不一致会导致边界测试失败：</p>
+<ul>
+<li><code>nltk.word_tokenize(text)</code> 会将标点符号拆分为独立 Token（如 <code>&quot;text.&quot;</code> $\to$ <code>[&quot;text&quot;, &quot;.&quot;]</code>），而 <code>text.split()</code> 则不会。</li>
+<li>统计“含至少一个字母字符的词占比 $\ge 80\%$”以及“平均词长 $\in [3, 10]$”时，应先明确是否过滤纯符号 Token（<code>test_quality.py</code> 中测试命名 explicitly 为 <code>test_gopher_less_than_50_non_symbol_words</code> 与 <code>test_gopher_average_word_length_less_than_3</code>）。在 <code>test_gopher_less_than_80_percent_words_with_alphabetic_character</code> 中，输入 <code>&quot;the and 123 123 ... word word&quot;</code> 共有 12 个空格分隔词，其中 8 个为纯数字 <code>&quot;123&quot;</code>，字母词占比为 $4/12 = 33.3\% < 80\%$，返回 <code>False</code>。</li>
+<li>注意对空文档或总行数为 $0$、总词数为 $0$ 的输入做好除零保护（直接返回 <code>False</code>）。</li>
+</ul>
+<h3 id="32-正样本偏差陷阱positive-sample-bias-trap">3.2 正样本偏差陷阱（Positive-Sample Bias Trap）</h3>
+<p>Assignment 4 经典方案使用<strong>维基百科外部参考链接</strong>（<code>/shared-data/wiki/enwiki-20260501-extracted_urls.txt.gz</code>）作为正样本、随机 Common Crawl WET 作为负样本训练 FastText 二分类器。虽然这能有效过滤垃圾广告、SEO 内容农场与乱码页，但若不加审视地提高分类阈值，会落入严重的<strong>正样本领域偏差陷阱（Positive-Sample Bias）</strong>：</p>
+<ol>
+<li><strong>文体同质化过拟合</strong>：维基百科 <code>&lt;ref&gt;</code> 外链高度集中于新闻媒体（BBC、NYT、Reuters）、政府公告、学术论文摘要与百科条目。FastText 本质上是基于词袋与 $n$-gram 子词的线性对数几率模型，它会迅速将新闻套话（如 <em>&quot;according to officials&quot;</em>, <em>&quot;published in&quot;</em>, <em>&quot;doi:&quot;</em>）赋予极高正权重。</li>
+<li><strong>误杀高价值非百科语料</strong>：大量对现代 LLM 推理与代码能力至关重要的文本——包括 <strong>GitHub 代码仓库、StackOverflow 调试问答、Reddit/论坛长对话、小说叙事文本与分步数学推导（CoT）</strong>——由于句法结构与新闻/学术论文截然不同，往往被单源维基百科分类器打极低分而惨遭全盘剔除！</li>
+<li><strong>验证基准对齐 vs 泛化能力</strong>：在本作业特定评测目标（<strong>Paloma C4 100 domains</strong>）上，C4 本身偏向高质量英语散文/新闻/博客，因此 Wiki-vs-CC 分类器在作业榜单上表现优异；但在通用基础模型（如 Llama 3、DCLM、Nemotron-CC）预训练中，必须修正正样本来源。</li>
+</ol>
+<h3 id="33-现代工业解法dclm-与-nemotron-cc-的正样本重构">3.3 现代工业解法：DCLM 与 Nemotron-CC 的正样本重构</h3>
+<p>为消除单源 Wiki 正样本偏差，前沿开源语料工程采用了以下两类核心技术：</p>
+<ul>
+<li><strong>DCLM（DataComp-LM）混合正样本</strong>：放弃单一 Wiki/OpenWebText 正样本，改用 <strong>OpenHermes 2.5（高质量多领域合成指令与推理对话）+ ELI5（高赞科普解释问答）</strong> 作为正样本池，训练 2-gram FastText 分类器。由于正样本天然覆盖逻辑推理、编程、科普对话与结构化阐述，模型在保留推理密度极高网页的同时，能大幅降低对非新闻域的误杀。</li>
+<li><strong>Nemotron-CC 的多维度质量分级与合成改写</strong>：使用合成 LLM 标注出的多维教育价值分数蒸馏轻量级分类器；对“中等质量但含专业知识”的网页不直接丢弃，而是通过 LLM 改写为百科式/教科书式或 QA 问答对（Synthetic Rephrasing），从而突破高质量自然网页的 Token 存量天花板。</li>
+<li><strong>阈值标定（Threshold Calibration）</strong>：切勿默认使用 $P(\text{pos}) \ge 0.5$！应按分数将语料划分为多个分位数桶（如 Top 10%、Top 20%、Top 50%），在目标验证集或小规模代理模型上绘制 <strong>数据量–质量帕累托曲线</strong>。在 8.6B Token 的本作业预算下（通常只需几十 GB 纯文本即可满足不重复采样），选择相对严格的分位数阈值（如保留 Top 10%–20% 高分文档，确保总 Token 数仍留有 $1.5\times\sim 2\times$ 余量以防过度重复 epoch）往往能获得最低的 C4 100 验证损失。</li>
+</ul>
+<div class="callout"><p><strong>实战避坑 · 用 Paloma 验证集“调参”时的防泄漏边界</strong><br/>
+作业明确允许查看 Paloma C4 100 domains 验证集分布来指导滤波器设计，但严禁将验证集文本拷入训练集。更进一步，若你直接用 Paloma 验证集文档作为 FastText 分类器的正样本，虽未“复制文本”，但属于隐式的<strong>验证集特征泄漏（Test-Set Feature Leakage）</strong>且违背通用语言模型构建初衷；正道是坚持使用 Wikipedia 外链、OpenWebText 或指令问答集等外部高质量正样本，仅将 Paloma 用于最终验证困惑度对比与分位数阈值消融。</p>
+</div>
+<hr>
+<h2 id="4-去重算法的定量分析与拓扑边界情况">4. 去重算法的定量分析与拓扑边界情况</h2>
+<h3 id="41-精确行级去重exact-line-deduplication的副作用量化">4.1 精确行级去重（Exact Line Deduplication）的副作用量化</h3>
+<p>两遍扫描的精确行级去重实现极为简洁：第一遍用 64-bit 哈希（如 <code>xxhash.xxh64</code> 或 <code>mmh3.hash64</code>）记录每一行的全局出现次数（8 字节键 + 4 字节计数，存储 10 亿个唯一行哈希仅约 12–20 GB 内存，远小于存储原始字符串），第二遍仅保留计数为 <code>1</code> 的行。</p>
+<p>但在真实语料中，<strong>无条件全局删除所有重复出现 $\ge 2$ 次的行会带来显著副作用</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">文本行类型</th>
+<th style="text-align:left">全局去重效果</th>
+<th style="text-align:left">对模型训练的影响</th>
+<th style="text-align:left">工业级缓解策略</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">导航栏/版权声明/Cookie 弹窗 (<code>&quot;Privacy Policy&quot;</code>, <code>&quot;Skip to content&quot;</code>)</td>
+<td style="text-align:left">完美消除，大幅减少模板背诵</td>
+<td style="text-align:left"><strong>正面</strong>：降低冗余，提升每 Token 信息熵</td>
+<td style="text-align:left">保留该机制</td>
+</tr>
+<tr>
+<td style="text-align:left">文档内部结构标题 (<code>&quot;Introduction&quot;</code>, <code>&quot;References&quot;</code>, <code>&quot;Conclusion&quot;</code>, <code>&quot;Ingredients:&quot;</code>)</td>
+<td style="text-align:left">被当成全网重复行全部删光</td>
+<td style="text-align:left"><strong>负面</strong>：段落突然失去小标题，破坏篇章结构一致性</td>
+<td style="text-align:left">仅在文档内部或连续 $k$ 行窗口内去重（如 FineWeb/Dolma 要求连续 3+ 行重复才删）</td>
+</tr>
+<tr>
+<td style="text-align:left">源代码高频短行 (<code>&quot;return True&quot;</code>, <code>&quot;import os&quot;</code>, <code>&quot;} else {&quot;</code>, <code>&quot;break&quot;</code>)</td>
+<td style="text-align:left">代码文件被挖成千疮百孔的“瑞士奶酪”</td>
+<td style="text-align:left"><strong>致命负面</strong>：彻底破坏语法树与缩进结构，导致代码生成崩溃</td>
+<td style="text-align:left">对长度 $< L_{\min}$（如 $< 50$ 字符或 $< 6$ 词）的短行豁免全局删除，或跳过代码域名</td>
+</tr>
+<tr>
+<td style="text-align:left">空行 / Markdown 分隔线</td>
+<td style="text-align:left">全局所有空行被删光，段落粘连</td>
+<td style="text-align:left"><strong>负面</strong>：丢失段落边界信号</td>
+<td style="text-align:left">保留纯空白行，或仅对非空归一化行计数</td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p>注意：在完成 Assignment 4 单元测试 <code>run_exact_line_deduplication</code> 时，<strong>必须严格遵守题目规范</strong>（删除语料中出现超过一次的所有行，包括使全重复文档变为空文件），才能通过 <code>test_exact_line_deduplication</code>；而在构建你自己的 Leaderboard 清洗脚本时，则完全可以加入最小行长阈值或连续行 Span 约束以保护段落连贯性！</p>
+</blockquote>
+<h3 id="42-minhash-近似-jaccard-相似度证明与-lsh-s-曲线推导">4.2 MinHash 近似 Jaccard 相似度证明与 LSH S-曲线推导</h3>
+<h4>1. MinHash 无偏估计定理推导</h4>
+<p>设文档 $S_1, S_2$ 为各自词级 $n$-gram 集合。将全集 $U = S_1 \cup S_2$ 中的所有元素在随机哈希函数 $h_i$ 映射下排序（假设无哈希碰撞，等价于对 $U$ 施加一个均匀随机排列 $\pi$）。设排列后排在最前面的元素为 $x^* = \arg\min_{x \in S_1 \cup S_2} h_i(x)$：</p>
+<ul>
+<li>若 $x^* \in S_1 \cap S_2$，则 $S_1$ 与 $S_2$ 的最小值必均为 $x^*$，即 $\text{minhash}(h_i, S_1) = \text{minhash}(h_i, S_2)$；</li>
+<li>若 $x^* \in S_1 \setminus S_2$（或 $S_2 \setminus S_1$），则其中一者最小值为 $x^*$，另一者必大于 $x^*$，两者不等。</li>
+</ul>
+<p>由于 $h_i$ 为均匀随机映射，$S_1 \cup S_2$ 中任意元素成为全局最小值的概率均等（均为 $1 / |S_1 \cup S_2|$），因此：</p>
+<p>\[\Pr\big[\text{minhash}(h_i, S_1) = \text{minhash}(h_i, S_2)\big] = \Pr\big[x^* \in S_1 \cap S_2\big] = \frac{|S_1 \cap S_2|}{|S_1 \cup S_2|} = J(S_1, S_2)\]</p>
+<p>使用 $k$ 个独立随机种子构造签名向量，每个位置等价于一次独立伯努利试验，其均值 $\hat{J} = \frac{1}{k}\sum_{i=1}^k \mathbb{I}[\mathbf{m}_i(S_1) = \mathbf{m}_i(S_2)]$ 是 $J(S_1, S_2)$ 的<strong>无偏估计</strong>，方差为 $\frac{J(1-J)}{k}$。</p>
+<h4>2. LSH 分带（Banding）S-曲线概率公式</h4>
+<p>将 $k$ 维签名等分为 $b$ 个频带（Bands），每带包含 $r = k/b$ 个元素。给定真实 Jaccard 相似度 $s = J(S_1, S_2)$：</p>
+<ul>
+<li>单个频带内全部 $r$ 个元素同时相等的概率为 $s^r$；</li>
+<li>单个频带<strong>不完全相等</strong>的概率为 $1 - s^r$；</li>
+<li>全部 $b$ 个频带<strong>均不相等</strong>（即未被任何桶召回）的概率为 $(1 - s^r)^b$；</li>
+<li>因此，两篇文档在<strong>至少一个频带</strong>落入同一桶中成为候选对的概率为：</li>
+</ul>
+<p>\[P_{\text{cand}}(s) = 1 - (1 - s^r)^b\]</p>
+<p>该 S 型曲线（S-curve）最陡峭的拐点（阈值转折点）近似满足 $P_{\text{cand}}(t^*) \approx 1 - e^{-1} \approx 0.632$，即 $b \cdot (t^*)^r \approx 1$，解得：</p>
+<p>\[t^* \approx \left(\frac{1}{b}\right)^{1/r}\]</p>
+<p><strong>作业测例数值验证</strong>（对照 <code>tests/test_deduplication.py</code>）：</p>
+<ul>
+<li>在 <code>test_minhash_deduplication_exact_duplicates</code> 中：$k = 100, b = 10 \implies r = 10$，拐点 $t^* \approx (0.1)^{1/10} \approx 0.794$。当两篇文档真实相似度 $s = 0.8$ 时，$P_{\text{cand}}(0.8) = 1 - (1 - 0.8^{10})^{10} \approx 0.674$；若 $s = 0.9$，则 $P_{\text{cand}}(0.9) \approx 0.979$。</li>
+<li>在 <code>test_minhash_deduplication_fuzzy_duplicates</code>（Rails vs React MIT 协议，去除换行与署名差异后真实 5-gram Jaccard 约 $0.85$–$0.90$）中：官方测试特意将参数扩大至 $k = 500, b = 50 \implies r = 10$。此时相同 $r=10$ 下，拐点降至 $t^* \approx (1/50)^{0.1} \approx 0.676$，在 $s = 0.85$ 处的召回概率跃升至 $1 - (1 - 0.85^{10})^{50} \approx 0.99995$，几乎零漏召回！</li>
+</ul>
+<h3 id="43-连通分量connected-components的桥接文档巨簇陷阱">4.3 连通分量（Connected Components）的“桥接文档”巨簇陷阱</h3>
+<p>在 LSH 分桶并验证候选对后，工程上通常用并查集（Union-Find）将所有真实相似边 $(u, v)$ 合并为连通分量，并在每个连通分量内随机保留 1 篇文档。然而，如果 <code>jaccard_threshold</code> 设置过低（例如 $\tau \le 0.5$）或跳过候选对真实 Jaccard 复核直接合并同桶文档，图拓扑上就会爆发灾难性的<strong>传递闭包巨簇效应（Giant Transitive Component / Bridge Document Problem）</strong>：</p>
+<pre><code class="hljs language-text">文档 A (纯主题 X + 30% 页脚模板)
+   │  Jaccard(A, B) = 0.52 &gt;= 0.50 (因共用模板 + 部分词重叠)
+   ▼
+文档 B (&quot;桥接文档&quot;: 混合了大量常见模板的目录/聚合页)
+   │  Jaccard(B, C) = 0.51 &gt;= 0.50 (与另一批模板词重叠)
+   ▼
+文档 C (完全不同的主题 Y + 另一半模板)
+
+结果：虽然 Jaccard(A, C) ≈ 0.05 (几乎完全不相关！)
+      但 Union-Find 将 A, B, C 合并为单一连通分量，随机丢弃其中 2 篇！
+      在十亿级网页图上，单个高度数“桥接页”可吞噬数十万篇完全无关的优质文档！
+</code></pre>
+<p><strong>工程防御机制（3 条铁律）</strong>：</p>
+<ol>
+<li><strong>严格执行真实 $n$-gram Jaccard 复核</strong>：LSH 桶碰撞仅用于生成候选对，<strong>绝不能直接将同桶文档设为等价类</strong>，必须对每个候选对重新计算归一化 $n$-gram 集合的精确 $J(S_u, S_v)$，且仅在 $J \ge \tau$（典型生产阈值为 $\tau \in [0.7, 0.8]$）时才在图中加边。</li>
+<li><strong>限制单节点最大度数或使用 Star Clustering（星形聚类）</strong>：若某“聚合桥接页”与超过 $M$ 篇文档匹配，或候选簇直径超过 $2$ 跳，改用贪心星形聚类（按质量分或长度排序文档，已被覆盖则跳过，仅移除当前中心节点的直接邻域 $\mathcal{N}(u)$）来阻断传递链条。</li>
+<li><strong>NFD 归一化 + 词数过滤前置</strong>：极短文档（如 $< 20$ 个词，5-gram 不到 16 个）极易发生偶发高 Jaccard 重合，应在去重前或通过 Gopher 词数过滤（$\ge 50$ 词）先行拦截。</li>
+</ol>
+<hr>
+<h2 id="5-多进程流水线吞吐调优与存储核算">5. 多进程流水线吞吐调优与存储核算</h2>
+<h3 id="51-2500-个-wet-文件的计算与-io-瓶颈剖析">5.1 2,500 个 WET 文件的计算与 I/O 瓶颈剖析</h3>
+<p>在 Python 中处理数千个 <code>.warc.wet.gz</code> 文件时，决定端到端耗时（通常在数分钟到数十分钟之间，决定全量 CC 外推性能）的四大系统要素如下：</p>
+<ol>
+<li><strong>进程池并发度遵循 cgroup 配额</strong>：
+<ul>
+<li>使用 <code>len(os.sched_getaffinity(0))</code>（PDF 第 13 页推荐写法）而非 <code>os.cpu_count()</code>。在容器/SLURM/Modal 环境中，<code>os.cpu_count()</code> 返回宿主机总核数（如 128 核），而容器配额可能只有 16 核，盲目起 128 个进程会引发严重上下文切换抖动与 FastText 内存 OOM。</li>
+</ul>
+</li>
+<li><strong>流式 C++ 解压与解析</strong>：
+<ul>
+<li>使用 <code>fastwarc.warc.ArchiveIterator</code> 直接流式读取 <code>.warc.wet.gz</code>（底层调用 C++ <code>zlib</code> 逐记录解压），避免 <code>gzip.open(...).read()</code> 将整文件解压进 Python 字符串内存。</li>
+</ul>
+</li>
+<li><strong>快速非加密哈希库</strong>：
+<ul>
+<li>计算每行哈希与 MinHash 签名时，使用基于 C 实现的 <code>mmh3.hash</code> / <code>mmh3.hash64</code>（或 <code>xxhash</code>）替代 Python 内置 <code>hash()</code>（注意 Python 内置 <code>hash()</code> 启用了进程级 <code>PYTHONHASHSEED</code> 随机化，<strong>跨多进程或多次运行结果不一致，绝对不能用于持久化或跨进程去重！</strong>）或较慢的 <code>hashlib.sha256</code>。</li>
+</ul>
+</li>
+<li><strong>分词阶段防止 Rust 线程死锁与核爆炸</strong>：
+<ul>
+<li>HuggingFace <code>AutoTokenizer.from_pretrained(&quot;gpt2&quot;)</code> 底层基于 Rust <code>tokenizers</code> 库，默认会启动全局 Rayon 线程池。当在 <code>multiprocessing.Pool</code> 的 <code>fork</code> 子进程中使用它时，若不设置环境变量：<pre><code class="hljs language-sh"><span class="hljs-built_in">export</span> TOKENIZERS_PARALLELISM=<span class="hljs-literal">false</span>
+</code></pre>
+会导致大量进程各自抢占全部 CPU 核甚至触发 <code>fork</code> 死锁告警，吞吐量断崖式下跌。设置 <code>TOKENIZERS_PARALLELISM=false</code> 后，由 Python 多进程在外层做粗粒度文档级并行（如 <code>chunksize=100</code>），每个进程单线程跑高速 Rust BPE，实测吞吐可达最佳线性扩展。</li>
+</ul>
+</li>
+</ol>
+<h3 id="52-npuint16-二进制格式与内存存储账本">5.2 <code>np.uint16</code> 二进制格式与内存/存储账本</h3>
+<ul>
+<li><strong>为什么可以用 <code>uint16</code>？</strong> GPT-2 BPE 词表大小为 <code>50,257</code>（Token ID 范围 $0 \sim 50256$），而无符号 16 位整数范围为 $0 \sim 65535$，完全覆盖且相比 <code>int64</code> 节省 $4\times$ 存储与磁盘 I/O 带宽。</li>
+<li><strong>注意超大词表风险</strong>：若迁移到 Llama 3（词表 128,256）或 Qwen（词表 151,936），<code>uint16</code> 会直接静默溢出截断，必须改用 <code>np.uint32</code>。</li>
+<li><strong>8.6B 训练 Token 的字节容量</strong>：
+<ul>
+<li><code>train_steps = 16,384</code>、8 卡 DDP、单卡 <code>batch_size = 128</code>、<code>context_length = 512</code>：
+\[\text{Sampled Tokens} = 8 \times 128 \times 512 \times 16{,}384 = 2^{3} \cdot 2^{7} \cdot 2^{9} \cdot 2^{14} = 2^{33} \approx 8.59 \times 10^9\text{ tokens}\]</li>
+<li>如果你的清洗后语料正好有 $2\text{B}\sim 4\text{B}$ Tokens，对应的 <code>np.uint16</code> <code>.bin</code> 文件大小为 <strong>$4\text{ GB}\sim 8\text{ GB}$</strong>；如果保留了 $8.6\text{B}$ Tokens（单轮不重复），<code>.bin</code> 文件大小约为 <strong>$17.2\text{ GB}$</strong>，完全可以放进 <code>scripts/train.py</code> 预设的 <code>EPHEMERAL_DISK_MB = 524,288</code>（524 GB）本地临时高速盘中并由 <code>np.memmap</code> 按页懒加载。</li>
+</ul>
+</li>
+</ul>
+<div class="callout"><p><strong>工程洞察 · 训练 Token 预算下的“数据集大小 vs 质量”权衡</strong><br/>
+在总共采样 <code>8.59B</code> tokens 的训练预算下，并不是保留越多的低质 WET 文档越好。若经过严格过滤 + 去重后剩下 <code>2B</code> 高质量 Tokens，模型相当于将其重复训练约 <code>4.3</code> 个 epoch。在 Muennighoff et al. 的重复数据缩放律下，<strong>4 个 epoch 以内的数据重复几乎没有边际收益衰减</strong>，而剔除占原始语料 70%–85% 的 SEO 垃圾与重复模板能使每一步梯度的信噪比大幅飙升，最终在 Paloma C4 100 domains 上取得远低于“全量无过滤”基线的交叉熵损失。</p>
+</div>
+<hr>
+<h2 id="6-深度推导与自测实战含参考实现精要">6. 深度推导与自测实战（含参考实现精要）</h2>
+<details class="problem-details"><summary>自测题 1：MinHash LSH 概率曲线与参数选型计算</summary><div class="details-body"><p><strong>问题</strong>：假设你正在对 1,000 万篇文档执行 MinHash + LSH 去重，词级 $n$-gram 为 $n=5$，目标精准剔除所有真实 Jaccard 相似度 $s \ge 0.8$ 的文档对，同时尽量减少 $s \le 0.3$ 文档对落入同一桶造成的无效精确计算开销。现有两组固定签名长度 $k = 120$ 的候选方案：</p>
+<ul>
+<li><strong>方案 A</strong>：$b = 12$ bands，$r = 10$ rows/band</li>
+<li><strong>方案 B</strong>：$b = 20$ bands，$r = 6$ rows/band</li>
+</ul>
+<p>请定量计算两组方案在 $s = 0.8$ 处的<strong>召回概率</strong> $P_{\text{cand}}(0.8)$、在 $s = 0.3$ 处的<strong>误召回概率</strong> $P_{\text{cand}}(0.3)$ 以及理论转折点 $t^*$，并分析哪组更适合大规模线上流水线？</p>
+<p><strong>解答与推导</strong>：
+利用公式 $P_{\text{cand}}(s) = 1 - (1 - s^r)^b$ 与拐点近似 $t^* \approx (1/b)^{1/r}$：</p>
+<ol>
+<li>
+<p><strong>方案 A ($b=12, r=10$)</strong>：</p>
+<ul>
+<li>理论拐点：$t^* \approx (1/12)^{1/10} \approx 0.780$，刚好卡在目标阈值 $0.8$ 附近。</li>
+<li>在 $s = 0.8$ 处的召回率：$0.8^{10} \approx 0.10737$，故
+\[P_{\text{cand}}(0.8) = 1 - (1 - 0.10737)^{12} \approx 1 - 0.2557 = 74.4\%\]
+（对 $s=0.9$ 则是 $1 - (1 - 0.9^{10})^{12} \approx 99.3\%$）</li>
+<li>在 $s = 0.3$ 处的误召回率：$0.3^{10} = 5.9 \times 10^{-6}$，故
+\[P_{\text{cand}}(0.3) \approx 12 \times 5.9 \times 10^{-6} \approx 7.1 \times 10^{-5}\]
+几乎零无效候选对！</li>
+</ul>
+</li>
+<li>
+<p><strong>方案 B ($b=20, r=6$)</strong>：</p>
+<ul>
+<li>理论拐点：$t^* \approx (1/20)^{1/6} \approx 0.607$。</li>
+<li>在 $s = 0.8$ 处的召回率：$0.8^6 \approx 0.26214$，故
+\[P_{\text{cand}}(0.8) = 1 - (1 - 0.26214)^{20} \approx 1 - 0.0023 = 99.77\%\]</li>
+<li>在 $s = 0.3$ 处的误召回率：$0.3^6 = 7.29 \times 10^{-4}$，故
+\[P_{\text{cand}}(0.3) = 1 - (1 - 7.29 \times 10^{-4})^{20} \approx 1.45\%\]</li>
+</ul>
+</li>
+<li>
+<p><strong>工程决策</strong>：</p>
+<ul>
+<li>虽然方案 B 对 $s=0.8$ 的召回高达 $99.77\%$，但在 1,000 万文档下，$1.45\%$ 的随机低相似碰桶率意味着桶内二次碰撞急剧膨胀（如果全网分布偏向 $s \approx 0.2 \sim 0.3$，候选对检验开销可能暴增 $200\times$ 甚至触发单桶内存爆炸）。</li>
+<li>若算力充足，最优解是增大总哈希数 $k$（如 FineWeb/RefinedWeb 常用 $k = 128 \sim 200$，甚至作业测试中的 $k=500$），保持较高 $r$（如 $r=10\sim 14$）以将 $P_{\text{cand}}(0.3)$ 压死在 $10^{-5}$ 量级，同时增加 $b$（如 $b=20 \sim 50$）把 $s=0.8$ 处的召回率拉升到 $95\%$ 以上。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 2：cs336_data 核心原语参考实现骨架与易错边界检查清单</summary><div class="details-body"><p>以下给出 <code>cs336_data</code> 关键模块的工程参考实现思路与单元测试极易失败的细节陷阱：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> re
+<span class="hljs-keyword">import</span> unicodedata
+<span class="hljs-keyword">import</span> mmh3
+<span class="hljs-keyword">import</span> nltk
+<span class="hljs-keyword">from</span> resiliparse.extract.html2text <span class="hljs-keyword">import</span> extract_plain_text
+<span class="hljs-keyword">from</span> resiliparse.parse.encoding <span class="hljs-keyword">import</span> detect_encoding
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">extract_text_from_html_bytes</span>(<span class="hljs-params">html_bytes: <span class="hljs-built_in">bytes</span></span>) -&gt; <span class="hljs-built_in">str</span> | <span class="hljs-literal">None</span>:
+    <span class="hljs-keyword">try</span>:
+        html_str = html_bytes.decode(<span class="hljs-string">&quot;utf-8&quot;</span>)
+    <span class="hljs-keyword">except</span> UnicodeDecodeError:
+        enc = detect_encoding(html_bytes) <span class="hljs-keyword">or</span> <span class="hljs-string">&quot;utf-8&quot;</span>
+        html_str = html_bytes.decode(enc, errors=<span class="hljs-string">&quot;replace&quot;</span>)
+    <span class="hljs-keyword">return</span> extract_plain_text(html_str)
+
+
+<span class="hljs-comment"># 精确 IPv4 正则：确保不匹配 999.0.0.1，且左右受单词边界约束</span>
+_IPV4_RE = re.<span class="hljs-built_in">compile</span>(
+    <span class="hljs-string">r&quot;\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}&quot;</span>
+    <span class="hljs-string">r&quot;(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b&quot;</span>
+)
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">mask_ips</span>(<span class="hljs-params">text: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">str</span>, <span class="hljs-built_in">int</span>]:
+    <span class="hljs-keyword">return</span> _IPV4_RE.subn(<span class="hljs-string">&quot;|||IP_ADDRESS|||&quot;</span>, text)
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">gopher_quality_filter</span>(<span class="hljs-params">text: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">bool</span>:
+    lines = text.splitlines()
+    <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> lines:
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">False</span>
+    ellipsis_lines = <span class="hljs-built_in">sum</span>(<span class="hljs-number">1</span> <span class="hljs-keyword">for</span> line <span class="hljs-keyword">in</span> lines <span class="hljs-keyword">if</span> line.rstrip().endswith(<span class="hljs-string">&quot;...&quot;</span>))
+    <span class="hljs-keyword">if</span> ellipsis_lines / <span class="hljs-built_in">len</span>(lines) &gt; <span class="hljs-number">0.3</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">False</span>
+
+    words = nltk.word_tokenize(text)
+    <span class="hljs-keyword">if</span> <span class="hljs-built_in">len</span>(words) &lt; <span class="hljs-number">50</span> <span class="hljs-keyword">or</span> <span class="hljs-built_in">len</span>(words) &gt; <span class="hljs-number">100_000</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">False</span>
+
+    mean_len = <span class="hljs-built_in">sum</span>(<span class="hljs-built_in">len</span>(w) <span class="hljs-keyword">for</span> w <span class="hljs-keyword">in</span> words) / <span class="hljs-built_in">len</span>(words)
+    <span class="hljs-keyword">if</span> mean_len &lt; <span class="hljs-number">3.0</span> <span class="hljs-keyword">or</span> mean_len &gt; <span class="hljs-number">10.0</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">False</span>
+
+    alpha_words = <span class="hljs-built_in">sum</span>(<span class="hljs-number">1</span> <span class="hljs-keyword">for</span> w <span class="hljs-keyword">in</span> words <span class="hljs-keyword">if</span> <span class="hljs-built_in">any</span>(ch.isalpha() <span class="hljs-keyword">for</span> ch <span class="hljs-keyword">in</span> w))
+    <span class="hljs-keyword">if</span> alpha_words / <span class="hljs-built_in">len</span>(words) &lt; <span class="hljs-number">0.8</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">False</span>
+    <span class="hljs-keyword">return</span> <span class="hljs-literal">True</span>
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">normalize_for_minhash</span>(<span class="hljs-params">text: <span class="hljs-built_in">str</span></span>) -&gt; <span class="hljs-built_in">str</span>:
+    <span class="hljs-comment"># 遵循 RefinedWeb 规范：NFD -&gt; 去重音组合符 -&gt; 小写 -&gt; 去标点 -&gt; 归并空白</span>
+    text = unicodedata.normalize(<span class="hljs-string">&quot;NFD&quot;</span>, text)
+    text = <span class="hljs-string">&quot;&quot;</span>.join(ch <span class="hljs-keyword">for</span> ch <span class="hljs-keyword">in</span> text <span class="hljs-keyword">if</span> unicodedata.category(ch) != <span class="hljs-string">&quot;Mn&quot;</span>)
+    text = text.lower()
+    text = re.sub(<span class="hljs-string">r&quot;[^\w\s]&quot;</span>, <span class="hljs-string">&quot; &quot;</span>, text)
+    text = re.sub(<span class="hljs-string">r&quot;\s+&quot;</span>, <span class="hljs-string">&quot; &quot;</span>, text).strip()
+    <span class="hljs-keyword">return</span> text
+</code></pre>
+<p><strong>易错点自检清单</strong>：</p>
+<ol>
+<li><strong>精确行去重换行符保真</strong>：若使用 <code>f.read().splitlines(keepends=True)</code>，注意当输入文件末尾无 <code>\n</code> 时，最后一行没有结尾换行符；若按 <code>f</code> 逐行迭代（<code>for line in f:</code>），每个 <code>line</code> 自带原始行尾，哈希时需统一规范（如 <code>line.rstrip(&quot;\r\n&quot;)</code> 或保留原样），写出时若某行被移除，其余保留行应维持各自原貌，<code>doc1.txt</code>（仅含 1 行全重复文本）输出后文件大小严格为 <code>0</code> 字节。</li>
+<li><strong>MinHash <code>ngrams</code> 为空集保护</strong>：若某篇极短文档规范化后的词数少于 <code>ngrams</code>（无法切出任何 $n$-gram），不要对空集调用 <code>min(...)</code> 抛 <code>ValueError</code>——应将空集合文档直接视为独立文档保留（不参与碰撞桶合并），且注意不同文档间不能因“空签名”被误判合并。</li>
+<li><strong>电话掩码边界</strong>：<code>test_mask_phones_single</code> 测试 <code>(283)-182-3829</code>、<code>2831823829</code> 等格式；若正则首字符包含左括号 <code>(</code>，切勿在 <code>(</code> 前放 <code>\b</code>！因为空格后紧跟 <code>(</code> 之间均为非单词字符（<code>\W</code> 到 <code>\W</code>），<code>\b</code> 在此处<strong>匹配失败</strong>！应改用 <code>(?:^|(?&lt;=\s)|(?&lt;=[^\w]))</code> 等零宽断言。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 3：端到端 2,500 WET 文件处理耗时建模与全量 Common Crawl 外推</summary><div class="details-body"><p><strong>问题</strong>：假设 2,500 个原始 Common Crawl WET 文件（在作业中按 <code>group_size=4</code> 合并为 625 个分片）单文件压缩体积约 $150\text{ MB}$（合计约 $375\text{ GB}$ 压缩数据，解压后约 $1.0\text{ TB}$ 纯文本），在一台 32 vCPU 节点上跑完整个清洗流水线（<code>fastwarc</code> 解析 + 正则 PII 掩码 + 3 个 FastText 模型推理 + Gopher 规则分词）。</p>
+<ol>
+<li>哪一步最可能成为 CPU 瓶颈？如何通过阶段重排优化吞吐量？</li>
+<li>一次完整的最新 Common Crawl 快照通常包含约 $90,000 \sim 100,000$ 个 WET 分片（约 30 亿网页）。若你的 2,500 个文件在 32 核上实测耗时 45 分钟，线性外推处理完整单次 Common Crawl 需要多少核时（CPU-hours）？</li>
+</ol>
+<p><strong>解答与分析</strong>：</p>
+<ol>
+<li>
+<p><strong>CPU 瓶颈诊断与阶段重排（Filter Reordering）</strong>：</p>
+<ul>
+<li><code>nltk.word_tokenize</code>（基于正则表达式的 Punkt/Treebank 分词）以及复杂的电话/邮箱正则往往比 FastText C++ 推理慢一个数量级！</li>
+<li><strong>黄金优化原则——“由快到慢、由强筛到弱筛”串联顺序</strong>：
+<ol>
+<li>先用极快的字符串长度/字符数粗筛（排除明显过短或超长垃圾，耗时纳秒级）；</li>
+<li>跑 Gopher 廉价规则（如 <code>\n</code> 行数与省略号行比例，以及轻量 <code>split()</code> 粗筛词数，再跑 <code>word_tokenize</code>）；</li>
+<li>跑 FastText 语种识别与质量分类器（C++ 内联子词哈希，单篇仅数百微秒，可一口气淘汰 70%+ 低质页面）；</li>
+<li><strong>最后</strong>才对最终留下来的约 10%–20% 幸存高质量文档执行昂贵的 Dolma NSFW/毒性推理、精细 PII 正则掩码与 MinHash 5-gram 签名计算！仅通过阶段重排，端到端吞吐即可直接提升 $3\times \sim 5\times$。</li>
+</ol>
+</li>
+</ul>
+</li>
+<li>
+<p><strong>全量吞吐与核时外推</strong>：</p>
+<ul>
+<li>2,500 个原始 WET 文件占用 $32 \text{ vCPU} \times 0.75\text{ h} = 24\text{ CPU-hours}$。</li>
+<li>放大至全量单次 CC 快照（取 $100{,}000$ 个 WET 文件，即 $40\times$ 体量）：
+\[\text{Total Compute} = 24 \times 40 = 960\text{ CPU-hours}\]</li>
+<li>若在集群上使用 $1{,}000$ 个 vCPU 并行（如 32 台 32 核实例或 Modal 弹性容器），整个全网单月快照可在 <strong>1 小时内</strong>完成单机级过滤（不包含跨分片全局 MinHash 去重所需的分布式 Shuffle 通信时间）。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../asst3-scaling/"><span class="pager-dir">← 上一章 (Asst 3)</span><span class="pager-title">A3 Chinchilla 缩放定律拟合</span></a>
+        <a class="pager-card next" href="../asst5-alignment/"><span class="pager-dir">下一章 (Asst 5) →</span><span class="pager-title">A5 数学推理 GRPO 与 DPO 对齐</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-系统定位与全链路架构总览">1. 系统定位与全链路架构总览</a></li><li class="toc-h3"><a href="#端到端数据工程流水线ascii-架构图">端到端数据工程流水线（ASCII 架构图）</a></li><li class="toc-h2"><a href="#2-正文抽取语种识别与-pii-正则陷阱">2. 正文抽取、语种识别与 PII 正则陷阱</a></li><li class="toc-h3"><a href="#21-warc-vs-wet-与-resiliparse-解码健壮性">2.1 WARC vs WET 与 Resiliparse 解码健壮性</a></li><li class="toc-h3"><a href="#22-fasttext-语种与毒性接口的工程细节">2.2 FastText 语种与毒性接口的工程细节</a></li><li class="toc-h3"><a href="#23-pii-正则表达式的性能与精度边界">2.3 PII 正则表达式的性能与精度边界</a></li><li class="toc-h2"><a href="#3-质量分类器的正样本偏差陷阱与阈值校准">3. 质量分类器的正样本偏差陷阱与阈值校准</a></li><li class="toc-h3"><a href="#31-gopher-启发式规则的边界细节">3.1 Gopher 启发式规则的边界细节</a></li><li class="toc-h3"><a href="#32-正样本偏差陷阱positive-sample-bias-trap">3.2 正样本偏差陷阱（Positive-Sample Bias Trap）</a></li><li class="toc-h3"><a href="#33-现代工业解法dclm-与-nemotron-cc-的正样本重构">3.3 现代工业解法：DCLM 与 Nemotron-CC 的正样本重构</a></li><li class="toc-h2"><a href="#4-去重算法的定量分析与拓扑边界情况">4. 去重算法的定量分析与拓扑边界情况</a></li><li class="toc-h3"><a href="#41-精确行级去重exact-line-deduplication的副作用量化">4.1 精确行级去重（Exact Line Deduplication）的副作用量化</a></li><li class="toc-h3"><a href="#42-minhash-近似-jaccard-相似度证明与-lsh-s-曲线推导">4.2 MinHash 近似 Jaccard 相似度证明与 LSH S-曲线推导</a></li><li class="toc-h3"><a href="#43-连通分量connected-components的桥接文档巨簇陷阱">4.3 连通分量（Connected Components）的“桥接文档”巨簇陷阱</a></li><li class="toc-h2"><a href="#5-多进程流水线吞吐调优与存储核算">5. 多进程流水线吞吐调优与存储核算</a></li><li class="toc-h3"><a href="#51-2500-个-wet-文件的计算与-io-瓶颈剖析">5.1 2,500 个 WET 文件的计算与 I/O 瓶颈剖析</a></li><li class="toc-h3"><a href="#52-npuint16-二进制格式与内存存储账本">5.2 np.uint16 二进制格式与内存/存储账本</a></li><li class="toc-h2"><a href="#6-深度推导与自测实战含参考实现精要">6. 深度推导与自测实战（含参考实现精要）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>

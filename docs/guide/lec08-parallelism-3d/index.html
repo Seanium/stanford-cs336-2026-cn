@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 8: 张量并行、流水线并行（1F1B）与 3D/ND 集群扩展 · 交互精学版 · CS336 Spring 2026</title>
+  <meta name="description" content="Tatsunori Hashimoto · lecture_08.pdf：Megatron-LM TP、GPipe/1F1B 气泡模型、上下文并行与 4D 配比" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CS336 Spring 2026<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../lec08-parallelism-3d/" class="">完整讲义版</a>
+      </nav>
+      <a class="icon-btn" href="https://github.com/stanford-cs336/lectures/blob/main/lecture_08.pdf" target="_blank" rel="noopener">原讲义/规范 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs336-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与 2026 日程</span></a>
+<div class="sidebar-group-title">01 · 基础与现代架构 (L01–L04)</div>
+<a class="nav-link" href="../lec01-overview-tokenization/"><span class="nav-part">L01</span><span>L01 课程动机与 BPE 分词</span></a>
+<a class="nav-link" href="../lec02-pytorch-accounting/"><span class="nav-part">L02</span><span>L02 PyTorch 与资源核算</span></a>
+<a class="nav-link" href="../lec03-architectures/"><span class="nav-part">L03</span><span>L03 Transformer 现代架构</span></a>
+<a class="nav-link" href="../lec04-attention-moe/"><span class="nav-part">L04</span><span>L04 注意力变体与 MoE</span></a>
+<div class="sidebar-group-title">02 · 硬件、系统与缩放 (L05–L11)</div>
+<a class="nav-link" href="../lec05-gpus-tpus/"><span class="nav-part">L05</span><span>L05 GPU 与 TPU 微架构</span></a>
+<a class="nav-link" href="../lec06-kernels-triton/"><span class="nav-part">L06</span><span>L06 Profiling 与 Triton 核</span></a>
+<a class="nav-link" href="../lec07-parallelism-collectives/"><span class="nav-part">L07</span><span>L07 集合通信与 DDP/ZeRO</span></a>
+<a class="nav-link active" href="../lec08-parallelism-3d/"><span class="nav-part">L08</span><span>L08 张量/流水线 3D 并行</span></a>
+<a class="nav-link" href="../lec09-scaling-laws-isoflop/"><span class="nav-part">L09</span><span>L09 Scaling Laws 与 IsoFLOP</span></a>
+<a class="nav-link" href="../lec10-inference/"><span class="nav-part">L10</span><span>L10 LLM 推理系统</span></a>
+<a class="nav-link" href="../lec11-scaling-laws-mup/"><span class="nav-part">L11</span><span>L11 μP 迁移与缩放工程实践</span></a>
+<div class="sidebar-group-title">03 · 评测、数据、对齐与多模态 (L12–L17)</div>
+<a class="nav-link" href="../lec12-evaluation/"><span class="nav-part">L12</span><span>L12 大模型评估体系</span></a>
+<a class="nav-link" href="../lec13-data-sources/"><span class="nav-part">L13</span><span>L13 预训练数据来源</span></a>
+<a class="nav-link" href="../lec14-data-processing/"><span class="nav-part">L14</span><span>L14 数据清洗、去重与合成</span></a>
+<a class="nav-link" href="../lec15-post-training-sft-rlhf/"><span class="nav-part">L15</span><span>L15 中训练、SFT 与 RLHF/DPO</span></a>
+<a class="nav-link" href="../lec16-rlvr-grpo/"><span class="nav-part">L16</span><span>L16 RLVR 推理强化学习 (GRPO)</span></a>
+<a class="nav-link" href="../lec17-multimodality/"><span class="nav-part">L17</span><span>L17 多模态基础模型</span></a>
+<div class="sidebar-group-title">04 · 官方五大工程作业 (A1–A5)</div>
+<a class="nav-link" href="../asst1-basics/"><span class="nav-part">Asst 1</span><span>A1 BPE、Transformer 与 B200 榜单</span></a>
+<a class="nav-link" href="../asst2-systems/"><span class="nav-part">Asst 2</span><span>A2 FlashAttention-2 与 DDP/ZeRO</span></a>
+<a class="nav-link" href="../asst3-scaling/"><span class="nav-part">Asst 3</span><span>A3 Chinchilla 缩放定律拟合</span></a>
+<a class="nav-link" href="../asst4-data/"><span class="nav-part">Asst 4</span><span>A4 WARC 清洗与 MinHash 去重</span></a>
+<a class="nav-link" href="../asst5-alignment/"><span class="nav-part">Asst 5</span><span>A5 数学推理 GRPO 与 DPO 对齐</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">L08 · 交互精学版</div>
+        <h1 class="chapter-title">Lecture 8: 张量并行、流水线并行（1F1B）与 3D/ND 集群扩展</h1>
+        <p class="chapter-subtitle">Tatsunori Hashimoto · lecture_08.pdf：Megatron-LM TP、GPipe/1F1B 气泡模型、上下文并行与 4D 配比</p>
+        <div class="chapter-meta">
+          <span>原资料：<a href="https://github.com/stanford-cs336/lectures/blob/main/lecture_08.pdf" target="_blank" rel="noopener">L08 官方源码/讲义 ↗</a></span>
+          <span>·</span>
+          <a href="../../lec08-parallelism-3d/">切换至完整讲义版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>在 Lecture 5–7 中，我们依次打通了单卡算术强度与存储层次（L05）、算子融合与 Triton 核（L06）以及集合通信与数据并行 DDP / ZeRO（L07）。<strong>Lecture 8</strong> 要解决的是所有前沿大模型最终都会撞上的<strong>两堵系统高墙</strong>：</p>
+<ol>
+<li><strong>批大小缩放天花板（Critical Batch Size Wall）</strong>：纯数据并行要求全局批大小 $B \gg N_d$，否则每张卡分摊到的微批过小，通信时间无法被计算掩盖，且超出梯度噪声尺度 $\mathcal{B}$ 后增大 Batch Size 对收敛毫无帮助。</li>
+<li><strong>激活显存墙（Activation Memory Wall）</strong>：ZeRO-3 / FSDP 虽然把静态权重与优化器状态从 $16\Psi$ 压缩到了 $16\Psi / N_d$，但<strong>完全不减少任何激活值显存</strong>。在长序列或大模型下，每层 $sbh(34 + 5\frac{as}{h})$ 的激活值照样会让单卡 HBM 瞬间溢出。</li>
+</ol>
+<p>本精学指南将完整推导 <strong>Megatron-LM 张量并行与序列并行（TP + SP）的通信与激活公式</strong>、<strong>流水线并行（GPipe / 1F1B / 交错 1F1B / Zero-Bubble）的气泡率与在飞显存上限</strong>，以及 <strong>4D/5D 设备网格（Device Mesh）从 NVLink 到 InfiniBand 的拓扑映射法则</strong>。</p>
+<hr>
+<h2 id="1-从-ddpzero-到模型并行为什么静态切分不够用">1. 从 DDP/ZeRO 到模型并行：为什么静态切分不够用？</h2>
+<p>在 L07 与本讲前半部分（Slide 17–30）中，混合精度 AdamW 训练的静态显存为每参数 $16$ 字节（2B BF16 参数 + 2B BF16 梯度 + 4B FP32 主权重 + 8B Adam 一二阶动量）。利用集合通信等价分解 $\text{All-Reduce} \equiv \text{Reduce-Scatter} + \text{All-Gather}$，ZeRO 三阶段逐步将静态显存压缩至 $1/N_d$。</p>
+<p>下面通过交互账本直观对比不同数据并行度 $N_d$ 与模型参数量 $\Psi$ 下 DDP 与 ZeRO-1/2/3 的单卡静态显存与通信倍数：</p>
+<div data-widget="cs336-parallel-mem"></div>
+<p>然而，只要把“激活值显存”放入账本，纯数据并行立刻失效：</p>
+<ul>
+<li><strong>单卡动态峰值</strong> = $\text{静态分片显存} + \text{在飞微批激活显存}$。</li>
+<li>若使用 ZeRO-3 且把卡数扩到千卡（如 175B/530B 模型在 1536 卡上固定全局 Batch Size），每张卡分到的局部样本数 $b_{\text{local}}$ 极小，但每步前向和反向仍需跨机全量 <code>All-Gather</code> 全部权重（总通信量 $3\Psi$），<strong>计算耗时短于通信耗时</strong>，单卡算力利用率（MFU）直接雪崩。</li>
+</ul>
+<div class="callout"><p><strong>系统设计第一性原理：模型并行 vs ZeRO-3 的通信对象反转</strong>
+ZeRO-3（FSDP）在卡间<strong>保存静态权重分片、传输全量权重</strong>（通信量 $\propto \Psi$，与 Batch Size 无关）；而模型并行（TP / PP）在卡间<strong>固定保留各自负责的权重子集、只传输层间或矩阵边界的激活张量</strong>（通信量 $\propto b \cdot s \cdot h$）。当 $\Psi$ 极大而单卡微批 $b$ 较小时，传输激活值的代价远低于反复搬运参数！</p>
+</div>
+<hr>
+<h2 id="2-集群互联拓扑不对称性scale-up-域-vs-scale-out-域">2. 集群互联拓扑不对称性：Scale-Up 域 vs Scale-Out 域</h2>
+<p>理解多维并行配置的物理前提，是看清现代 GPU 节点内与节点间的硬件带宽鸿沟（Slide 06、09、12）：</p>
+<figure class="book-figure"><img src="../../assets/slides/lec08/slide-06.jpg" alt="Slide 06" loading="lazy" /><figcaption>Slide 06</figcaption></figure>
+<p>以典型的 8×H100 HGX 服务器为例：</p>
+<ul>
+<li><strong>节点内 Scale-Up 域（NVLink 4.0 + NVSwitch）</strong>：8 张 GPU 全互联，单卡双向带宽达 <strong>900 GB/s</strong>（单向 450 GB/s），延迟在微秒级；GB200 NVL72 则将这一高带宽域扩展至 72 卡机柜。</li>
+<li><strong>节点间 Scale-Out 域（InfiniBand NDR / RoCEv2）</strong>：每张 GPU 配套 1 张 400 Gbps（<strong>50 GB/s</strong> 单向）网卡（HCA），跨节点通信往往还要经过 Leaf/Spine 多级 Fat-Tree 交换机。<strong>节点内带宽比跨节点高出约 $9\times$–$18\times$</strong>。</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/slides/lec08/slide-08.jpg" alt="Slide 08" loading="lazy" /><figcaption>Slide 08</figcaption></figure>
+<p>同时牢记集合通信的带宽下界（Ring 算法，大规模张量体积为 $M$ 字节，参与卡数 $t$）：</p>
+<ul>
+<li><code>Reduce-Scatter</code> 传输量：$\frac{t-1}{t} M$</li>
+<li><code>All-Gather</code> 传输量：$\frac{t-1}{t} M$</li>
+<li><code>All-Reduce</code> 传输量：$\text{Reduce-Scatter} + \text{All-Gather} = 2\frac{t-1}{t} M$</li>
+</ul>
+<p>这个精确系数 $2\frac{t-1}{t}$ 是下面推导 TP 与 SP 通信开销的直接依据。</p>
+<hr>
+<h2 id="3-张量并行tp与序列并行sp的数学推导">3. 张量并行（TP）与序列并行（SP）的数学推导</h2>
+<h3 id="31-megatron-lm-列并行-行并行矩阵拆解">3.1 Megatron-LM 列并行 + 行并行矩阵拆解</h3>
+<figure class="book-figure"><img src="../../assets/slides/lec08/slide-41.jpg" alt="Slide 41" loading="lazy" /><figcaption>Slide 41</figcaption></figure>
+<p>考虑标准 Transformer 块的 <strong>MLP</strong> 与 <strong>Self-Attention</strong>（张量并行度为 $t$）：</p>
+<ol>
+<li>
+<p><strong>MLP 块</strong>：$Y = \text{GeLU}(XA)$，$Z = \text{Dropout}(YB)$，其中输入 $X \in \mathbb{R}^{(b \cdot s) \times h}$，$A \in \mathbb{R}^{h \times 4h}$，$B \in \mathbb{R}^{4h \times h}$。</p>
+<ul>
+<li><strong>第一层 ColumnParallel（按列切分 $A$）</strong>：将 $A = [A_1, A_2, \dots, A_t]$ 切分，每个 rank $i$ 持有 $A_i \in \mathbb{R}^{h \times \frac{4h}{t}}$。输入 $X$ 经过前向恒等算子 $f$ 复制到所有卡上，各卡独立计算 $Y_i = \text{GeLU}(X A_i) \in \mathbb{R}^{(b \cdot s) \times \frac{4h}{t}}$。<strong>因为 GeLU 是逐元素运算，$\text{GeLU}([XA_1, XA_2]) = [\text{GeLU}(XA_1), \text{GeLU}(XA_2)]$，无需通信！</strong></li>
+<li><strong>第二层 RowParallel（按行切分 $B$）</strong>：将 $B = \begin{bmatrix} B_1 \\ \vdots \\ B_t \end{bmatrix}$ 切分，rank $i$ 持有 $B_i \in \mathbb{R}^{\frac{4h}{t} \times h}$。各卡用局部 $Y_i$ 计算局部部分和 $Z_i = Y_i B_i \in \mathbb{R}^{(b \cdot s) \times h}$，随后通过算子 $g$ 执行一次 <strong><code>All-Reduce</code></strong> 求和得到完整输出 $Z = \sum_{i=1}^t Z_i$。</li>
+</ul>
+</li>
+<li>
+<p><strong>Self-Attention 块</strong>：按注意力头数 $a$ 切分（要求 $a$ 能被 $t$ 整除，且 GQA 下 $a_{\text{kv}}$ 也能被 $t$ 整除或复制）：</p>
+<ul>
+<li>$W_Q, W_K, W_V$ 采用 <strong>ColumnParallel</strong>，每卡独立算出 $a/t$ 个头的 Attention 输出 $Y_i \in \mathbb{R}^{(b \cdot s) \times \frac{h}{t}}$；</li>
+<li>输出投影 $W_O$ 采用 <strong>RowParallel</strong>，各卡算出部分和后通过一次 <strong><code>All-Reduce</code></strong> 汇总。</li>
+</ul>
+</li>
+<li>
+<p><strong>前反向算子 $f$ 与 $g$ 的共轭性</strong>：</p>
+<ul>
+<li>在前向传播中：$f$ 是<strong>恒等映射（Identity）</strong>，$g$ 是 <strong><code>All-Reduce</code></strong>。</li>
+<li>在反向传播中，链式法则使共轭算子对调：$g$ 的反向是<strong>恒等映射</strong>，而 $f$ 处因为输入 $X$ 曾被广播分叉给 $t$ 张卡，反向传播必须把各卡传回的 $\nabla_X^{(i)} L = \nabla_{XA_i} L \cdot A_i^T$ 求和汇总，因此 $f$ 的反向是 <strong><code>All-Reduce</code></strong>！</li>
+</ul>
+</li>
+</ol>
+<h3 id="32-通信量精确核算为什么-tp-必须锁死在节点内">3.2 通信量精确核算：为什么 TP 必须锁死在节点内？</h3>
+<p>每层 Transformer（1 个 Attention + 1 个 MLP）包含：</p>
+<ul>
+<li><strong>前向</strong>：2 次 <code>All-Reduce</code>（Attention 后 1 次 + MLP 后 1 次），每次张量元素数为 $b \cdot s \cdot h$；</li>
+<li><strong>反向</strong>：2 次 <code>All-Reduce</code>（MLP 入口 $f$ 反向 1 次 + Attention 入口 $f$ 反向 1 次）。</li>
+<li><strong>每层总通信元素数</strong>（共 4 次 <code>All-Reduce</code>）：
+\[\text{Comm}_{\text{TP, elems/layer}} = 4 \times 2 \frac{t-1}{t} b s h = 8 b s h \left(\frac{t-1}{t}\right)\]
+（以 BF16 占 2 字节计算，每层字节数为 <strong>$16 b s h \frac{t-1}{t}$ bytes</strong>！）</li>
+</ul>
+<p>对比流水线并行（PP）：PP 每经过 $L/p$ 层才在相邻两个 stage 间传递 1 次点对点边界激活（前向 $bsh$ 元素 + 反向 $bsh$ 元素，合计仅 $2 b s h$ 元素 = $4 b s h$ 字节，且没有 $(t-1)/t$ 集合扇出）。<strong>对于一个 80 层模型，PP=8 时整趟前反向仅跨界 7 次；而 TP=8 每经过 1 层就要阻塞同步 4 次 <code>All-Reduce</code>，总阻塞通信次数高达 $80 \times 4 = 320$ 次！</strong> 因此 TP 必须严格限制在节点内 NVLink 域（$t \le 8$，或 GB200 NVL72）。</p>
+<h3 id="33-序列并行sequence-parallelism-sp与激活显存线性化">3.3 序列并行（Sequence Parallelism, SP）与激活显存线性化</h3>
+<p>在没有 SP 的标准 TP 下（Korthikanti et al. 2022，Slide 46–49），每层 BF16 激活显存为：
+\[M_{\text{act, TP}} = sbh \left(10 + \frac{24}{t} + 5\frac{as}{ht}\right) \text{ bytes}\]
+其中未除以 $t$ 的 <strong>$10 sbh$</strong> 来自各卡完全重复计算的序列级逐点操作：</p>
+<ul>
+<li>两个 LayerNorm / RMSNorm 的输入：$2 \times (2 sbh) = 4 sbh$</li>
+<li>两个残差 Dropout（保存输入与 mask 或输出）：$2 sbh$</li>
+<li>Attention 与 MLP 的输入张量（用于权重梯度计算）：$4 sbh$</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/slides/lec08/slide-48.jpg" alt="Slide 48" loading="lazy" /><figcaption>Slide 48</figcaption></figure>
+<p><strong>SP 的核心变换</strong>：LayerNorm、Dropout、残差加法在隐藏维 $h$ 上互相耦合，但在<strong>序列维 $s$ 上完全独立</strong>！于是在这些“非 TP 区”里把张量按序列长度切分到 $t$ 张卡上（形状变为 $[b, s/t, h]$），并用 <strong><code>All-Gather</code> ($g$) + <code>Reduce-Scatter</code> ($\bar{g}$)</strong> 替换掉原本的 <strong><code>Identity</code> + <code>All-Reduce</code></strong>：</p>
+<pre><code class="hljs">【标准 TP（每块 1 次 All-Reduce，非 TP 区激活冗余 t 倍）】
+输入 X [b,s,h] ──▶ LayerNorm ──(f: Identity)──▶ ColParallel ──▶ RowParallel ──(g: All-Reduce)──▶ Dropout+Res [b,s,h]
+  (反向)        ◀──           ◀──(f': All-Reduce)──          ◀──           ◀──(g': Identity)──
+
+【TP + SP（相同通信总量，非 TP 区激活降至 1/t）】
+输入 X_i [b,s/t,h] ─▶ LayerNorm ─(g: All-Gather)─▶ ColParallel ─▶ RowParallel ─(ḡ: Reduce-Scatter)─▶ Dropout+Res [b,s/t,h]
+  (反向)           ◀─          ◀─(g': Reduce-Scatter)─         ◀─           ◀─(ḡ': All-Gather)────
+</code></pre>
+<p>验证总通信量完全守恒：</p>
+<ul>
+<li>前向：<code>All-Gather</code>（$\frac{t-1}{t} bsh$）+ <code>Reduce-Scatter</code>（$\frac{t-1}{t} bsh$）= $2\frac{t-1}{t} bsh$（与 1 次 <code>All-Reduce</code> 一字不差！）。</li>
+<li>反向：<code>All-Gather</code> + <code>Reduce-Scatter</code> = $2\frac{t-1}{t} bsh$。</li>
+<li><strong>不仅零额外通信代价，还可以把每层激活里的 $10 sbh$ 压缩为 $\frac{10}{t} sbh$</strong>！再配合 FlashAttention / 选择性重计算消除 $5\frac{as}{ht}$ 二次注意力缓存，每层激活显存最终达到理想的严格 $1/t$ 线性缩放：
+\[M_{\text{act, TP+SP+SAR}} = sbh \left(\frac{34}{t}\right) \text{ bytes}\]</li>
+</ul>
+<p>下面用 PyTorch 风格伪代码展示 <code>ColumnParallelLinear</code>、<code>RowParallelLinear</code> 与 SP 下自定 <code>autograd.Function</code> 的精确实现逻辑：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> torch
+<span class="hljs-keyword">import</span> torch.distributed <span class="hljs-keyword">as</span> dist
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">_CopyToModelParallelRegion</span>(torch.autograd.Function):
+    <span class="hljs-string">&quot;&quot;&quot;标准 TP 的算子 f：前向 Identity，反向 All-Reduce。&quot;&quot;&quot;</span>
+<span class="hljs-meta">    @staticmethod</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">ctx, x, tp_group</span>):
+        ctx.tp_group = tp_group
+        <span class="hljs-keyword">return</span> x
+
+<span class="hljs-meta">    @staticmethod</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">backward</span>(<span class="hljs-params">ctx, grad_output</span>):
+        dist.all_reduce(grad_output, op=dist.ReduceOp.SUM, group=ctx.tp_group)
+        <span class="hljs-keyword">return</span> grad_output, <span class="hljs-literal">None</span>
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">_ReduceFromModelParallelRegion</span>(torch.autograd.Function):
+    <span class="hljs-string">&quot;&quot;&quot;标准 TP 的算子 g：前向 All-Reduce，反向 Identity。&quot;&quot;&quot;</span>
+<span class="hljs-meta">    @staticmethod</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">ctx, x, tp_group</span>):
+        dist.all_reduce(x, op=dist.ReduceOp.SUM, group=ctx.tp_group)
+        <span class="hljs-keyword">return</span> x
+
+<span class="hljs-meta">    @staticmethod</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">backward</span>(<span class="hljs-params">ctx, grad_output</span>):
+        <span class="hljs-keyword">return</span> grad_output, <span class="hljs-literal">None</span>
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">_GatherFromSequenceParallelRegion</span>(torch.autograd.Function):
+    <span class="hljs-string">&quot;&quot;&quot;TP+SP 的算子 g：前向沿序列维 All-Gather，反向 Reduce-Scatter。&quot;&quot;&quot;</span>
+<span class="hljs-meta">    @staticmethod</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">ctx, x_shard, tp_group</span>):
+        ctx.tp_group = tp_group
+        world_size = dist.get_world_size(tp_group)
+        shards = [torch.empty_like(x_shard) <span class="hljs-keyword">for</span> _ <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(world_size)]
+        dist.all_gather(shards, x_shard.contiguous(), group=tp_group)
+        <span class="hljs-keyword">return</span> torch.cat(shards, dim=<span class="hljs-number">1</span>)  <span class="hljs-comment"># 沿 seq_len 维拼接 [b, s/t, h] -&gt; [b, s, h]</span>
+
+<span class="hljs-meta">    @staticmethod</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">backward</span>(<span class="hljs-params">ctx, grad_full</span>):
+        world_size = dist.get_world_size(ctx.tp_group)
+        chunks = <span class="hljs-built_in">list</span>(grad_full.chunk(world_size, dim=<span class="hljs-number">1</span>))
+        grad_shard = torch.empty_like(chunks[<span class="hljs-number">0</span>])
+        dist.reduce_scatter(grad_shard, [c.contiguous() <span class="hljs-keyword">for</span> c <span class="hljs-keyword">in</span> chunks], group=ctx.tp_group)
+        <span class="hljs-keyword">return</span> grad_shard, <span class="hljs-literal">None</span>
+</code></pre>
+<hr>
+<h2 id="4-流水线并行pp气泡时间占比与在飞微批显存推导">4. 流水线并行（PP）：气泡时间占比与在飞微批显存推导</h2>
+<p>当模型大到单机 8 卡装不下（例如 70B–405B 模型），我们就需要沿<strong>深度（层数 $L$）</strong>将模型切分到 $p$ 个流水线阶段（Stages）跨越 InfiniBand 扩展。</p>
+<h3 id="41-四种调度范式对比与气泡公式推导">4.1 四种调度范式对比与气泡公式推导</h3>
+<p>设一个全局 Step 包含 $m$ 个微批（Microbatches），共 $p$ 个阶段（Stage $0, 1, \dots, p-1$）。令每个微批在单个 Stage 上的前向耗时为 $t_F$、反向耗时为 $t_B$（通常反向算力是前向的 2 倍，即 $t_B \approx 2 t_F$；下面先按统一时隙单元 $(t_F + t_B)$ 或对齐时间槽推导气泡率）。</p>
+<figure class="book-figure"><img src="../../assets/slides/lec08/slide-34.jpg" alt="Slide 34" loading="lazy" /><figcaption>Slide 34</figcaption></figure>
+<h4>(1) 朴素逐层执行（Naive Layer-wise，$m=1$）</h4>
+<ul>
+<li>全程同一时刻只有 1 张 GPU 在工作，其余 $p-1$ 张全部空闲。</li>
+<li>有效计算时间：$t_{\text{comp}} = t_F + t_B$；总耗时长：$t_{\text{total}} = p(t_F + t_B)$。</li>
+<li><strong>气泡时间占比</strong>：$f_{\text{naive}} = \frac{p-1}{p}$（当 $p=8$ 时高达 <strong>87.5%</strong> 的算力被浪费！）。</li>
+</ul>
+<h4>(2) GPipe（All-Forward-All-Backward, AFAB）</h4>
+<ul>
+<li>Stage 0 连续执行完所有 $m$ 个微批的前向 $F_{0,0}\dots F_{0,m-1}$，随后等待同步再执行 $B_{0,m-1}\dots B_{0,0}$。</li>
+<li><strong>总时间拆解</strong>（观察任一 Stage，例如 Stage 0 或最后一级 Stage $p-1$）：
+<ul>
+<li>有效计算耗时：$t_{\text{comp}} = m(t_F + t_B)$；</li>
+<li>流水线填充与排空导致的前向气泡 + 反向气泡总计：$t_{\text{bubble}} = (p - 1)(t_F + t_B)$；</li>
+<li>单步总耗时：$t_{\text{total}} = (m + p - 1)(t_F + t_B)$。</li>
+</ul>
+</li>
+<li><strong>气泡时间占总时间比例</strong>：
+\[f_{\text{GPipe}} = \frac{p - 1}{m + p - 1}\]
+<em>(注：Slide 34 给出的是“气泡时间 / 有效计算时间”之比 $\frac{p-1}{m}$；当气泡较小时两者近似，精确换算关系为 $f_{\text{bubble}} = \frac{\text{ratio}}{1 + \text{ratio}} = \frac{p-1}{m+p-1}$。)</em></li>
+<li><strong>激活显存代价</strong>：在第一个反向开始前，Stage 0 已经把全部 $m$ 个微批的激活值攒在显存里，因此<strong>峰值在飞微批激活数 $= m$</strong>！要压低气泡必须增大 $m$（如 $m \ge 4p$），但增大 $m$ 又会直接撑爆显存，形成死锁。</li>
+</ul>
+<h4>(3) 1F1B（One-Forward-One-Backward）</h4>
+<p>为了打破 GPipe“压气泡就爆激活显存”的困境，<strong>1F1B</strong> 让微批一到达最后一个 Stage 就立刻开始反向释放激活：</p>
+<pre><code class="hljs">时间槽 ──▶  1   2   3   4   5   6   7   8   9  10  11  12  13  14  15  16  17  18
+Stage 0:   F1  F2  F3  F4  B1  F5  B2  F6  B3  [ ] [ ] [ ] B4  [ ] B5  [ ] B6
+Stage 1:   [ ] F1  F2  F3  F4  B1  F5  B2  F6  B3  [ ] B4  [ ] B5  [ ] B6  [ ]
+Stage 2:   [ ] [ ] F1  F2  F3  F4  B1  F5  B2  F6  B3  B4  B5  B6  [ ] [ ] [ ]
+Stage 3:   [ ] [ ] [ ] F1  B1  F2  B2  F3  B3  F4  B4  F5  B5  F6  B6  [ ] [ ]
+           |◄─ Warm-up ─►|◄────── Steady State (1F1B) ─────►|◄─ Cooldown ─►|
+</code></pre>
+<p><em>(注：上图为 $p=4, m=6$ 时考虑 $t_B \approx 2 t_F$ 或等宽时隙抽象下的 1F1B 调度示意，可见 Stage 0 最多同时缓存 $p=4$ 个微批的激活 F1–F4，一旦执行完 F4 紧接着做 B1 就能立即释放微批 1 的激活！)</em></p>
+<ul>
+<li><strong>气泡时间占比</strong>：与 GPipe <strong>完全相同</strong>，$f_{\text{1F1B}} = \frac{p - 1}{m + p - 1}$。</li>
+<li><strong>峰值在飞微批激活数</strong>：Stage $i$ 在 Warm-up 阶段最多前向堆积 <strong>$p - i$</strong> 个微批（Stage 0 最多 <strong>$p$</strong> 个），与微批总数 $m$ <strong>彻底解耦</strong>！只要 $p$ 固定，哪怕把 $m$ 开到 128 来压低气泡，单卡激活显存上限也锁死在 $p$ 份微批。</li>
+</ul>
+<h4>(4) 交错 1F1B（Interleaved 1F1B / Virtual Pipeline Parallelism）</h4>
+<ul>
+<li>将每个物理设备分配 $v$ 个虚拟阶段（Virtual Stages，总计 $v \cdot p$ 个模型块，每块仅含 $L / (v \cdot p)$ 层）。</li>
+<li>单个模型块的耗时缩小为 $t_F / v$ 与 $t_B / v$，因此流水线填充与排空的单步气泡也缩小为原来的 $1/v$：
+\[f_{\text{Interleaved}} = \frac{\frac{p - 1}{v}}{m + \frac{p - 1}{v}} = \frac{p - 1}{v \cdot m + p - 1}\]</li>
+<li><strong>通信与显存代价</strong>：微批激活要在 $p$ 个设备环上绕行 $v$ 圈，<strong>点对点 P2P 通信量放大 $v$ 倍</strong>；在飞微批峰值显存也会略增为 $(1 + \frac{p-1}{v \cdot p}) \dots$ 约与 $p$ 同阶（微批块更小但跨轮次留存）。</li>
+</ul>
+<h4>(5) Zero-Bubble（ZB-H1 / ZB-H2）</h4>
+<figure class="book-figure"><img src="../../assets/slides/lec08/slide-38.jpg" alt="Slide 38" loading="lazy" /><figcaption>Slide 38</figcaption></figure>
+<p>将传统 Backward 拆解为：</p>
+<ul>
+<li><strong>$B$（Activation Gradient）</strong>：$\nabla_x L = W^T \nabla_z L$，必须串行传给上一级 Stage；</li>
+<li><strong>$W$（Weight Gradient）</strong>：$\nabla_W L = \nabla_z L \cdot x^T$，只写本地权重梯度缓冲区，<strong>完全无阶段间依赖</strong>。
+利用自由悬浮的 $W$ 任务填满尾部与头部气泡（Slide 38），在可容纳约 $2p$ 份激活缓存的条件下（ZB-H2）可将气泡率压至接近 <strong>0%</strong>。</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">流水线调度算法</th>
+<th style="text-align:center">气泡占比 $f_{\text{bubble}}$</th>
+<th style="text-align:center">Stage 0 在飞微批激活峰值</th>
+<th style="text-align:center">P2P 跨阶段通信量</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>朴素逐层</strong></td>
+<td style="text-align:center">$\frac{p-1}{p}$</td>
+<td style="text-align:center">$1$</td>
+<td style="text-align:center">$1\times$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPipe (AFAB)</strong></td>
+<td style="text-align:center">$\frac{p-1}{m+p-1}$</td>
+<td style="text-align:center"><strong>$m$（随微批线性爆炸）</strong></td>
+<td style="text-align:center">$1\times$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>标准 1F1B</strong></td>
+<td style="text-align:center">$\frac{p-1}{m+p-1}$</td>
+<td style="text-align:center"><strong>$p$（与 $m$ 解耦）</strong></td>
+<td style="text-align:center">$1\times$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>交错 1F1B ($v$ 块)</strong></td>
+<td style="text-align:center"><strong>$\frac{p-1}{v \cdot m + p - 1}$</strong></td>
+<td style="text-align:center">$\approx p$（略大于 1F1B）</td>
+<td style="text-align:center"><strong>$v\times$</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Zero-Bubble (ZB-H2)</strong></td>
+<td style="text-align:center"><strong>$\approx 0$</strong></td>
+<td style="text-align:center">$\approx 2p$（延迟调度 $W$ 需多存 $x$）</td>
+<td style="text-align:center">$1\times$</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="5-上下文并行cp与专家并行ep的工程要点">5. 上下文并行（CP）与专家并行（EP）的工程要点</h2>
+<h3 id="51-上下文并行cp-ring-attention">5.1 上下文并行（CP / Ring Attention）</h3>
+<p>当序列长度达到 $128\text{K}$–$1\text{M}$ 时，即便开启 TP+SP（最多 $t=8$），单卡序列长度 $S/8$ 依然高达 $16\text{K}$–$128\text{K}$，FSDP/TP 无法继续扩展序列维。<strong>Context Parallelism（CP）</strong> 将输入序列在所有层（包括 Attention 与 MLP）按 $S \to S/cp$ 切分：</p>
+<ul>
+<li><strong>MLP 与 Norm 层</strong>：天然无序列耦合，各卡独立计算。</li>
+<li><strong>Self-Attention 层</strong>：各卡持有局部 $Q_i \in \mathbb{R}^{b \times \frac{S}{cp} \times h}$，在 $cp$ 张卡组成的逻辑环上用 $cp - 1$ 步异步发送/接收 $(K_j, V_j)$ 块，利用在线 Softmax（与 FlashAttention 完全相同的统计量重缩放）逐步累加局部注意力输出。</li>
+<li><strong>GQA 红利</strong>：由于现代大模型普遍采用 Grouped-Query Attention（如 8 个 KV 头对应 64 个 Q 头），环形传递的 $(K_j, V_j)$ 张量体积仅为完整激活的 $\frac{n_{\text{kv}}}{n_q} = \frac{1}{8}$，因此 CP 可以轻松跨出单机扩展到 16–64 卡（如 Llama 3 长文本阶段的 <code>CP=16</code>，Nemotron 3 的 <code>CP=64</code>）。</li>
+</ul>
+<h3 id="52-专家并行ep与-moe-parallel-folding">5.2 专家并行（EP）与 MoE Parallel Folding</h3>
+<figure class="book-figure"><img src="../../assets/slides/lec08/slide-53.jpg" alt="Slide 53" loading="lazy" /><figcaption>Slide 53</figcaption></figure>
+<p>对于 MoE 模型，每层 FFN 由 $E$ 个稀疏专家组成。为什么 Megatron Core 强调 <strong>Guideline 4（MoE 优先用 EP 而非 TP）</strong>？</p>
+<ul>
+<li>设输入 token 数为 $T$，Top-$k$ 路由，隐藏维 $h \to d_{\text{ffn}}$。若用 TP切分专家，每个专家本地 GEMM 尺寸缩水为 $\frac{d_{\text{ffn}}}{t}$，容易掉入算术强度不足的访存瓶颈；而 <strong>EP 把完整专家矩阵留在单卡，通过 <code>All-to-All Dispatch / Combine</code> 仅传输激活向量的路由副本</strong>。</li>
+<li><strong>并行折叠（Parallel Folding）</strong>：由于 Attention 没有专家概念（渴望大 TP/CP），而 MoE MLP 渴望大 EP、小 ETP（常设 $\text{ETP}=1$），Megatron Core 将两组并行网解耦：
+\[\text{Attention 网格} = \text{TP} \times \text{CP} \times \text{DP} \times \text{PP}, \qquad \text{MoE 网格} = \text{ETP} \times \text{EP} \times \text{EDP} \times \text{PP}\]</li>
+<li><strong>前沿重叠技巧（DeepSeek-V3）</strong>：DeepSeek-V3 在跨 8 个节点的 64 卡上跑 <code>EP=64</code> 而不设 <code>TP</code>（$TP=1$），为了掩盖跨节点 <code>All-to-All</code> 的巨大开销，把单个微批的计算拆分为两个半微批交错跑在 DualPipe / 1F1B 调度上（<code>1F1B A2A Overlap</code>），让微批 A 的 <code>All-to-All</code> 与微批 B 的 Attention/MLP GEMM 并行。</li>
+</ul>
+<hr>
+<h2 id="6-4d5d-设备网格映射规则与前沿实战解剖">6. 4D/5D 设备网格映射规则与前沿实战解剖</h2>
+<figure class="book-figure"><img src="../../assets/slides/lec08/slide-66.jpg" alt="Slide 66" loading="lazy" /><figcaption>Slide 66</figcaption></figure>
+<p>当同时开启 TP、CP、PP、DP（以及 MoE 的 EP）时，<strong>物理集群上的 Rank 编号顺序决定了哪一维吃高速 NVLink，哪一维吃慢速 InfiniBand</strong>。</p>
+<h3 id="61-设备网格device-mesh嵌套黄金法则">6.1 设备网格（Device Mesh）嵌套黄金法则</h3>
+<p>PyTorch <code>DeviceMesh</code> 与 Megatron-LM 统一遵循<strong>“通信越频繁、阻塞越强、带宽要求越高的维度放最内层（连续 Rank）”</strong>的嵌套规则：</p>
+<p>\[\text{Device Mesh 轴序（由外到内）} = [\text{DP / FSDP}] \times [\text{PP}] \times [\text{CP}] \times [\text{TP}]\]</p>
+<p>在 8 卡单机节点 + InfiniBand 集群中，Rank 步长（Stride）与物理链路的映射关系如下：</p>
+<ol>
+<li><strong>最内层 <code>TP</code>（步长 = 1，Rank 0–7）</strong>：严格锁在<strong>同一台服务器内部</strong>，独享 900 GB/s NVLink/NVSwitch。</li>
+<li><strong>次内层 <code>CP</code>（步长 = TP）</strong>：若 $TP \times CP \le 8$ 仍在机内；若长文本需要 $CP=16$，则仅跨相邻少数交换机端口（如 2 台或 16 台机器的一小段子域），且依靠在线 Softmax 计算掩盖环形 KV 传递。</li>
+<li><strong>次外层 <code>PP</code>（步长 = TP × CP）</strong>：跨多台机器，但只有紧邻 Stage 间存在微弱的<strong>点对点 P2P</strong> 边界通信（$2bsh$ bytes），对跨节点交换机对分带宽毫无压力。</li>
+<li><strong>最外层 <code>DP / FSDP</code>（步长 = TP × CP × PP）</strong>：跨越整个数据中心多级 Fat-Tree 网络，但梯度 <code>All-Reduce</code> / <code>Reduce-Scatter</code> 只在局部微批全部累积完之后才触发一次（或通过计算流/通信流异步预取），最能容忍高延迟与多跳网络。</li>
+</ol>
+<div class="callout"><p><strong>为什么绝不能把 DP 放最内层、把 TP 放最外层？</strong>
+若把 TP 放在最外层（步长 = 集群总卡数 / 8），那么每一次 Attention 和 MLP 的阻塞式 <code>All-Reduce</code> 都必须穿过整个数据中心的 Spine 核心交换机；而原本完全可以靠异步预取隐藏的 DP 通信却占用了宝贵的机内 NVLink，导致训练吞吐直接暴跌 50% 以上！</p>
+</div>
+<h3 id="62-真实万卡集群账本llama-31-405b">6.2 真实万卡集群账本：Llama 3.1 405B</h3>
+<p>对照 Slide 66 的 Llama 3.1 405B 预训练第二阶段（16,384 张 H100，序列长度 8,192，全局 16M tokens）：</p>
+<ul>
+<li>总卡数验证：$TP \times CP \times PP \times DP = 8 \times 1 \times 16 \times 128 = \mathbf{16,384\text{ GPUs}}$。</li>
+<li>为什么 $PP=16$？405B 参数在 BF16+ZeRO-1 下的权重（$2\Psi \approx 810\text{ GB}$）与优化器分片跨 <code>TP=8, PP=16</code> 后，每张卡仅需存放 $405\text{B} / (8 \times 16) \approx \mathbf{3.16\text{B}}$ 参数（权重仅 6.3 GB），彻底留出空间容纳激活值并允许更大的微批/DP 并发。</li>
+<li>为什么长上下文阶段（131,072 tokens）改为 <code>TP=8, CP=16, PP=16, DP=8</code>？总卡数依然是 $8 \times 16 \times 16 \times 8 = 16,384$，但序列暴增 $16\times$ 后，用 <code>DP</code> 的 16 倍预算换取 <code>CP=16</code>，使每张卡处理的有效序列长度恒定维持在 $131,072 / 16 = 8,192$ tokens，完美复用了原有显存预算！</li>
+</ul>
+<hr>
+<h2 id="7-深度推导与工程自测题">7. 深度推导与工程自测题</h2>
+<details class="problem-details"><summary>自测题 1：计算 Llama 3 405B 单层在 TP=8 下的激活显存与 NVLink 通信时间</summary><div class="details-body"><p><strong>题目</strong>：设模型配置近似 Llama 3 405B：$h = 16384$，注意力头数 $a = 128$，微批大小 $b = 1$，序列长度 $s = 8192$，张量并行度 $t = 8$（跑在单机 8×H100 NVLink 上，单向有效集合带宽约为 $B_{\text{NVLink}} = 350\text{ GB/s}$）。</p>
+<ol>
+<li>分别计算开启 <strong>仅 TP</strong> 与 <strong>TP + SP + 选择性激活重计算（FlashAttention）</strong> 时，<strong>单个 Transformer 层</strong>每张 GPU 需保存的激活显存大小（单位：GB，按 $1\text{ GB} = 10^9\text{ B}$）。</li>
+<li>计算该层在前向 + 反向过程中，<strong>TP+SP</strong> 每张 GPU 经历的集合通信总传输字节数与通信耗时（单位：ms）。</li>
+</ol>
+<p><strong>解答</strong>：</p>
+<ol>
+<li>
+<p><strong>单层激活显存</strong>：
+先算基础乘积 $s \cdot b \cdot h = 8192 \times 1 \times 16384 = 1.342 \times 10^8$。
+注意计算 $\frac{as}{ht} = \frac{128 \times 8192}{16384 \times 8} = 8$。</p>
+<ul>
+<li><strong>仅 TP（无 SP、无 FlashAttention）</strong>：
+\[M_{\text{TP}} = sbh\left(10 + \frac{24}{8} + 5 \times 8\right) = 1.342 \times 10^8 \times (10 + 3 + 40) = 1.342 \times 10^8 \times 53 \approx \mathbf{7.11\text{ GB/层}}\]
+（可见二次注意力项 $40 sbh$ 与冗余的 $10 sbh$ 占据了绝对大头！）</li>
+<li><strong>TP + SP + 选择性激活重计算（FlashAttention）</strong>：
+\[M_{\text{TP+SP+SAR}} = sbh\left(\frac{34}{8}\right) = 1.342 \times 10^8 \times 4.25 \approx \mathbf{0.57\text{ GB/层}}\]
+激活显存直接暴降 <strong>$12.5\times$</strong>！如果该 Stage 负责 $L/p = 126 / 16 \approx 8$ 层且在飞微批上限为 $p = 16$，则总激活峰值仅 $0.57 \times 8 \times 16 \approx 73\text{ GB}$（还可通过虚拟流水线与局部微批进一步压至 80GB HBM 安全线内）。</li>
+</ul>
+</li>
+<li>
+<p><strong>单层通信量与 NVLink 耗时</strong>：</p>
+<ul>
+<li>无论是否开启 SP，每层（1 次 Attn + 1 次 MLP）共等价于 4 次 <code>All-Reduce</code>（即 4 组 <code>All-Gather + Reduce-Scatter</code>），在 BF16（2 字节）下每卡实际发送字节数为：
+\[\text{Bytes} = 16 \cdot b \cdot s \cdot h \cdot \frac{t-1}{t} = 16 \times 1.342 \times 10^8 \times \frac{7}{8} \approx \mathbf{1.88\text{ GB}}\]</li>
+<li>在 $350\text{ GB/s}$ 有效 NVLink 带宽下，理论通信耗时：
+\[T_{\text{comm}} = \frac{1.88\text{ GB}}{350\text{ GB/s}} \approx \mathbf{5.37\text{ ms/层}}\]</li>
+<li>若把这 $1.88\text{ GB}$ 放到跨节点 InfiniBand（$50\text{ GB/s}$）上，单层光通信就要耗时 <strong>$37.6\text{ ms}$</strong>（$7\times$ 恶化），这从定量上解释了为何 TP 绝不能跨出高带宽节点域！</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 2：GPipe vs 1F1B vs 交错 1F1B 的气泡率与显存峰值计算</summary><div class="details-body"><p><strong>题目</strong>：某集群采用流水线并行 $p = 8$，微批数量 $m = 32$。已知在无并行切分约束下，单个微批的单层前反向激活缓存合计为 $1.2\text{ GB}$/stage。</p>
+<ol>
+<li>分别计算 <strong>GPipe</strong>、<strong>标准 1F1B</strong> 与 <strong>交错 1F1B（$v = 4$ 个虚拟阶段）</strong> 的流水线气泡时间占总步时间的比例 $f_{\text{bubble}}$。</li>
+<li>分别计算 GPipe 与标准 1F1B 下，<strong>Stage 0</strong> 在单卡上所需的峰值激活显存总量。</li>
+</ol>
+<p><strong>解答</strong>：</p>
+<ol>
+<li>
+<p><strong>气泡时间占比</strong>：</p>
+<ul>
+<li><strong>GPipe</strong>：
+\[f_{\text{GPipe}} = \frac{p - 1}{m + p - 1} = \frac{8 - 1}{32 + 8 - 1} = \frac{7}{39} \approx \mathbf{17.95\%}\]</li>
+<li><strong>标准 1F1B</strong>：气泡形态与总槽位数与 GPipe 严格一致，因此：
+\[f_{\text{1F1B}} = \frac{7}{39} \approx \mathbf{17.95\%}\]</li>
+<li><strong>交错 1F1B（$v = 4$）</strong>：每个物理阶段拆成 4 块交错运行（注意 $m = 32$ 为 $p = 8$ 的整数倍）：
+\[f_{\text{Interleaved}} = \frac{p - 1}{v \cdot m + p - 1} = \frac{7}{4 \times 32 + 7} = \frac{7}{135} \approx \mathbf{5.19\%}\]
+气泡率从近 18% 直接压低到 5% 左右（代价是阶段间点对点激活通信量变成 $4\times$）。</li>
+</ul>
+</li>
+<li>
+<p><strong>Stage 0 峰值激活显存</strong>：</p>
+<ul>
+<li><strong>GPipe</strong>：Stage 0 必须跑完所有 32 个微批的前向才会迎来第一个反向释放，因此峰值缓存 $= 32 \times 1.2\text{ GB} = \mathbf{38.4\text{ GB}}$。</li>
+<li><strong>标准 1F1B</strong>：Stage 0 在 Warm-up 跑完 $p = 8$ 个微批后即进入稳态 1F1B 边算边释放，因此峰值缓存 $= 8 \times 1.2\text{ GB} = \mathbf{9.6\text{ GB}}$（节省 <strong>$4\times$</strong> 激活显存！）。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 3：为 1024 卡 H100 集群设计 4D 并行设备网格（200B Dense 模型，128K 长上下文）</summary><div class="details-body"><p><strong>题目</strong>：你拥有 128 台服务器，每台配 8 张 H100 80GB GPU（总计 $128 \times 8 = 1024$ GPUs），机内 NVLink 900 GB/s，机间 IB 400 Gbps（50 GB/s）。现需在 <strong>128K（$131,072$）长上下文</strong>下训练一个 <strong>200B 稠密模型</strong>（约 100 层，$h=12288$，BF16 + ZeRO-1 优化器，每卡最大允许约 3.2B 参数静态模型切片以留足激活空间）。全局 Batch Size 为 $16\text{M}$ tokens（即 $128$ 条 128K 序列）。请给出最优的 <code>[DP, PP, CP, TP]</code> 维度组合与物理拓扑排布理由。</p>
+<p><strong>解答</strong>：</p>
+<ol>
+<li><strong>确定 <code>TP</code></strong>：由于机内正好有 8 卡 NVLink，且 $200\text{B}$ 模型极宽（$h=12288$），优先吃满节点内高带宽域，取 <strong><code>TP = 8</code></strong>（Rank 步长 1，完全留在单机内）。</li>
+<li><strong>确定 <code>PP</code></strong>：按静态显存预算，总参数 200B，经过 <code>TP=8</code> 后剩余 $200/8 = 25\text{B}$/stage。若要每卡静态参数切片 $\le 3.2\text{B}$，至少需要 $PP \ge 25 / 3.2 \approx 7.8$，取对齐 2 的幂次 <strong><code>PP = 8</code></strong>（或若层数允许取 10/8；假设 96–104 层取 $PP = 8$，每卡持 $200 / (8 \times 8) \approx 3.125\text{B}$ 参数，在 ZeRO-1 下静态权重+梯度约 $12.5\text{ GB}$ + 分片优化器状态 $< 6\text{ GB}$）。</li>
+<li><strong>权衡 <code>CP</code> 与 <code>DP</code></strong>：
+<ul>
+<li>剩余可用并行度预算 $= 1024 / (TP \times PP) = 1024 / 64 = \mathbf{16}$。</li>
+<li>因为序列长达 <strong>128K</strong>，若 $CP = 1$，单卡在 TP=8+SP 下每层激活仍需处理 $131072 / 8 = 16384$ tokens/微批，且跨 $PP=8$ 在飞 $p=8$ 份微批叠加，极易 OOM；此外全局序列数共有 128 条。</li>
+<li>若将剩余 16 拆分为 <strong><code>CP = 4, DP = 4</code></strong> 或 <strong><code>CP = 8, DP = 2</code></strong>：
+<ul>
+<li>选 <strong><code>CP = 8, DP = 2</code></strong> 时：每条 128K 序列先经过 $CP=8$ 切分成 $16\text{K}$，再经由节点内 $TP=8+SP$ 切分，激活显存彻底安全；同时每个 DP 组分配到 $128 / 2 = 64$ 条序列，正好作为 $m = 64$ 个微批喂给 $PP = 8$ 的流水线（$f_{\text{1F1B}} = \frac{7}{64+7} \approx 9.9\%$，若再开 $v=2$ 交错 1F1B 可压至 <strong>$5.2\%$</strong>！）。</li>
+<li>若选 <strong><code>CP = 4, DP = 4</code></strong>（配合局部选择性重计算）：每个 DP 组分配 $m = 128/4 = 32$ 个微批（1F1B 气泡 $7/39 \approx 18\%$，交错 $v=2$ 后为 $9.9\%$），在激活显存允许的前提下有更大的 DP 与更少 CP 跨机环通信。实际工程中通常取 <strong><code>[DP=2, PP=8, CP=8, TP=8]</code></strong> 或 <strong><code>[DP=4, PP=8, CP=4, TP=8]</code></strong> 并通过显存分析器实测确定。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>物理设备网格排布（由内到外）</strong>：
+<code>Mesh = [DP, PP, CP, TP]</code>，即每台 8 卡机器内部构成完整的 <code>TP=8</code> 组；每 4 或 8 台相邻节点构成 <code>CP</code> 环形注意力组；再往上跨越 8 个 <code>CP</code> 域串联 <code>PP=8</code> 点对点流水线；最后最外层通过 <code>DP</code> 组跑异步 ZeRO-1 <code>Reduce-Scatter + All-Gather</code>。</li>
+</ol>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec07-parallelism-collectives/"><span class="pager-dir">← 上一章 (L07)</span><span class="pager-title">L07 集合通信与 DDP/ZeRO</span></a>
+        <a class="pager-card next" href="../lec09-scaling-laws-isoflop/"><span class="pager-dir">下一章 (L09) →</span><span class="pager-title">L09 Scaling Laws 与 IsoFLOP</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-从-ddpzero-到模型并行为什么静态切分不够用">1. 从 DDP/ZeRO 到模型并行：为什么静态切分不够用？</a></li><li class="toc-h2"><a href="#2-集群互联拓扑不对称性scale-up-域-vs-scale-out-域">2. 集群互联拓扑不对称性：Scale-Up 域 vs Scale-Out 域</a></li><li class="toc-h2"><a href="#3-张量并行tp与序列并行sp的数学推导">3. 张量并行（TP）与序列并行（SP）的数学推导</a></li><li class="toc-h3"><a href="#31-megatron-lm-列并行-行并行矩阵拆解">3.1 Megatron-LM 列并行 + 行并行矩阵拆解</a></li><li class="toc-h3"><a href="#32-通信量精确核算为什么-tp-必须锁死在节点内">3.2 通信量精确核算：为什么 TP 必须锁死在节点内？</a></li><li class="toc-h3"><a href="#33-序列并行sequence-parallelism-sp与激活显存线性化">3.3 序列并行（Sequence Parallelism, SP）与激活显存线性化</a></li><li class="toc-h2"><a href="#4-流水线并行pp气泡时间占比与在飞微批显存推导">4. 流水线并行（PP）：气泡时间占比与在飞微批显存推导</a></li><li class="toc-h3"><a href="#41-四种调度范式对比与气泡公式推导">4.1 四种调度范式对比与气泡公式推导</a></li><li class="toc-h2"><a href="#5-上下文并行cp与专家并行ep的工程要点">5. 上下文并行（CP）与专家并行（EP）的工程要点</a></li><li class="toc-h3"><a href="#51-上下文并行cp-ring-attention">5.1 上下文并行（CP / Ring Attention）</a></li><li class="toc-h3"><a href="#52-专家并行ep与-moe-parallel-folding">5.2 专家并行（EP）与 MoE Parallel Folding</a></li><li class="toc-h2"><a href="#6-4d5d-设备网格映射规则与前沿实战解剖">6. 4D/5D 设备网格映射规则与前沿实战解剖</a></li><li class="toc-h3"><a href="#61-设备网格device-mesh嵌套黄金法则">6.1 设备网格（Device Mesh）嵌套黄金法则</a></li><li class="toc-h3"><a href="#62-真实万卡集群账本llama-31-405b">6.2 真实万卡集群账本：Llama 3.1 405B</a></li><li class="toc-h2"><a href="#7-深度推导与工程自测题">7. 深度推导与工程自测题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>
